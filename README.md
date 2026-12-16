@@ -21,7 +21,7 @@ cargo run --release -- scene/room.sketchcraft
 - [x] set the brightness from the picture
 - [x] know what each surface is made of, and give it that material
 - [x] curtains that let light through
-- [ ] bring the sun in through the windows
+- [x] bring the sun in through the windows
 - [x] light the lamps
 - [ ] softer edges and plumper cushions
 - [ ] a window to do it all in

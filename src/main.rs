@@ -4,6 +4,7 @@ mod denoise;
 mod look;
 mod materials;
 mod model;
+mod sun;
 mod surfaces;
 mod trace;
 
@@ -21,7 +22,8 @@ const HELP: &str = "rendercraft <model.sketchcraft> [options]
   --eye X,Y,Z --target X,Y,Z --fov DEGREES    or your own (metres)
   --size 1280x720
   --samples 256         more is slower and has less grain
-  --sun DIRECTION,HEIGHT    degrees from north, and above the horizon
+  --sun DIRECTION,HEIGHT    degrees from north, and above the horizon (if you don't say, it finds a good
+                        place: through a window, indoors)
   --exposure 1          2 is twice as bright as it would be, 0.5 half";
 
 struct Args {
@@ -33,7 +35,7 @@ struct Args {
     fov: Option<f64>,
     size: [u32; 2],
     samples: u32,
-    sun: Option<[f64; 2]>,
+    sun: Option<[f32; 2]>,
     exposure: f32,
 }
 
@@ -91,9 +93,15 @@ fn run() -> Result<()> {
 
     let camera = Camera { eye: DVec3::from(cam.eye).as_vec3(), target: DVec3::from(cam.target).as_vec3(), fov: cam.fov as f32, lens: 0.0, focus: None };
     let mut light = Light::default();
-    if let Some([direction, height]) = a.sun {
-        light.sun = sketchcraft::pt::sun_dir(direction, height).as_vec3();
-    }
+    light.sun = match a.sun {
+        Some([direction, height]) => sun::toward(direction, height),
+        None => {
+            let p = sun::place(&scene, &camera, a.size[0] as f32 / a.size[1] as f32);
+            let direction = p.sun.x.atan2(p.sun.y).to_degrees().rem_euclid(360.0);
+            println!("{}: --sun {direction:.0},{:.0}", if p.indoors { "indoors, with the sun coming in" } else { "outdoors" }, p.sun.z.asin().to_degrees());
+            p.sun
+        }
+    };
     let t = Instant::now();
     let [width, height] = a.size;
     // a small, quick picture first, to see how bright this is

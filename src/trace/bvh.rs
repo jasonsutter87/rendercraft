@@ -140,6 +140,39 @@ impl Bvh {
         Bvh { nodes, tris }
     }
 
+    /// The nearest thing a ray meets: how far, and which triangle. For the few rays asked here; the card draws.
+    pub fn hit(&self, o: Vec3, d: Vec3) -> Option<(f32, usize)> {
+        let inv = d.map(|v| 1.0 / if v.abs() < 1e-9 { 1e-9 } else { v });
+        let reach = |n: &Node, far: f32| {
+            let (a, b) = ((n.b.lo - o) * inv, (n.b.hi - o) * inv);
+            let (near, end) = (a.min(b).max_element(), a.max(b).min_element());
+            end >= near.max(0.0) && near < far
+        };
+        let mut best: Option<(f32, usize)> = None;
+        let mut todo = vec![0usize];
+        while let Some(n) = todo.pop().and_then(|i| self.nodes.get(i)) {
+            let far = best.map_or(f32::MAX, |b| b.0);
+            if !reach(n, far) {
+                continue;
+            }
+            if n.count == 0 && !self.tris.is_empty() {
+                todo.extend([n.start as usize, n.start as usize + 1]);
+            }
+            for i in n.start as usize..(n.start + n.count) as usize {
+                let t = &self.tris[i];
+                let p = d.cross(t.e2);
+                let k = 1.0 / t.e1.dot(p);
+                let s = o - t.a;
+                let q = s.cross(t.e1);
+                let (u, v, at) = (s.dot(p) * k, d.dot(q) * k, t.e2.dot(q) * k);
+                if u >= 0.0 && v >= 0.0 && u + v <= 1.0 && at > 1e-4 && at < best.map_or(f32::MAX, |b| b.0) {
+                    best = Some((at, i));
+                }
+            }
+        }
+        best
+    }
+
     /// Levels of boxes in boxes.
     pub fn depth(&self) -> usize {
         let (mut deepest, mut todo) = (0, vec![(0usize, 1usize)]);

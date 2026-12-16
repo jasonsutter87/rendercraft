@@ -41,7 +41,7 @@ pub fn finish(kind: Kind, color: Vec3, floor: bool) -> Finish {
         Kind::Wood => f(0.42, 0.0, 0.0, 0.0005, grain!("Wood049", 0.8, 0.8, 0.8)),
         Kind::Cloth => f(0.9, 0.0, 0.6, 0.0022, grain!("Fabric030", 0.4, 0.4, 0.9)),
         Kind::Carpet => f(1.0, 0.0, 0.5, 0.012, grain!("Carpet016", 0.8, 0.8, 2.0)),
-        Kind::Plaster => f(0.85, 0.0, 0.0, 0.004, grain!("Plaster001", 2.0, 2.0, 0.35)),
+        Kind::Plaster => f(0.85, 0.0, 0.0, 0.0015, grain!("Plaster001", 2.0, 2.0, 0.35)),
         Kind::Concrete | Kind::Brick => f(0.8, 0.0, 0.0, 0.004, grain!("Concrete034", 2.2, 1.1, 1.5)),
         Kind::Stone if light < 0.12 => f(0.12, 0.0, 0.0, 0.0, grain!("Marble006", 1.0, 1.0, 0.4)),
         Kind::Stone => f(0.14, 0.0, 0.0, 0.0, grain!("Marble012", 1.0, 1.0, 0.6)),
