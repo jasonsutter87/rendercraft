@@ -27,7 +27,6 @@ pub struct Card {
 /// A scene in the card's memory.
 pub struct Uploaded {
     tables: [wgpu::Buffer; 5],
-    ground_z: f32,
     triangles: u32,
     /// how many, and where in the table of materials
     lamps: [u32; 2],
@@ -159,7 +158,7 @@ impl Card {
         let st = wgpu::BufferUsages::STORAGE;
         let tables = [self.buffer(&bytes(&nodes), st)?, self.buffer(&bytes(&tris), st)?, self.buffer(&bytes(&corners), st)?, self.buffer(&bytes(&mats), st)?, self.buffer(&texels, st)?];
         self.fine()?;
-        Ok(Uploaded { tables, ground_z: s.ground_z, triangles: s.bvh.tris.len() as u32, lamps: [lamps.len() as u32, lamps_at] })
+        Ok(Uploaded { tables, triangles: s.bvh.tris.len() as u32, lamps: [lamps.len() as u32, lamps_at] })
     }
 
     pub fn start(&self, up: &Uploaded, camera: &Camera, light: &Light, shot: &Shot) -> Result<Job<'_>> {
@@ -180,11 +179,11 @@ impl Card {
         let fixed = vec![
             v4(camera.eye, (camera.fov.to_radians() * 0.5).tan()),
             v4(fwd, w as f32 / h as f32),
-            v4(right, up.ground_z),
+            v4(right, 0.0),
             v4(up_, light.sky),
             v4(light.sun.normalize(), (light.sun_size.to_radians() * 0.5).cos()),
-            v4(light.sun_strength, if light.ground.is_some() { 1.0 } else { 0.0 }),
-            v4(light.ground.unwrap_or_default(), shot.cap),
+            v4(light.sun_strength, shot.cap),
+            [light.air, 0.0, 0.0, 0.0],
         ];
         let lens = [camera.lens, camera.focus.unwrap_or(camera.eye.distance(camera.target)).max(0.01), 0.0, bits(up.triangles)];
         let fixed = [fixed, vec![lens, [bits(up.lamps[0]), bits(up.lamps[1]), 0.0, 0.0]]].concat();
@@ -271,7 +270,7 @@ mod tests {
                 corners.push(Corners { normals: [e1.cross(e2).normalize(); 3], uv: Default::default() });
             }
         }
-        let up = card.upload(&Scene { bvh: Bvh::build(tris), lamps, corners, mats, pictures: vec![], ground_z: -100.0 }).unwrap();
+        let up = card.upload(&Scene { bvh: Bvh::build(tris), lamps, corners, mats, pictures: vec![] }).unwrap();
         let mut job = card.start(&up, &camera, &light, &Shot { width: 32, height: 32, bounces: 40, cap: f32::MAX }).unwrap();
         job.add(256).unwrap();
         let s = job.sums().unwrap();
@@ -279,7 +278,7 @@ mod tests {
     }
 
     fn even_sky(sun: f32) -> Light {
-        Light { sun: Vec3::Z, sun_strength: Vec3::splat(sun), sky: 0.0, ground: None, ..Default::default() }
+        Light { sun: Vec3::Z, sun_strength: Vec3::splat(sun), sky: 0.0, air: 0.0, ..Default::default() }
     }
 
     /// A lit sheet looks as bright from below as the light it lets through, and what it lets through it doesn't send back.

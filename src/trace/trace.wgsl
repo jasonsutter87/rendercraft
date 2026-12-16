@@ -3,11 +3,11 @@
 struct Params {
   eye: vec4f,      // w: tan of half the view angle, up and down
   fwd: vec4f,      // w: width / height
-  right: vec4f,    // w: ground height
+  right: vec4f,
   up: vec4f,       // w: the sky's strength
   sun: vec4f,      // w: cosine of half the angle it covers
-  sun_e: vec4f,    // w: 1 with a ground
-  ground: vec4f,   // w: the most light one path may bring (keeps bright specks out)
+  sun_e: vec4f,    // w: the most light one path may bring (keeps bright specks out)
+  air: vec4f,      // x: how far one sees through the haze (metres)
   size: vec4u,     // width, height, bounces, seed
   job: vec4u,      // first row, rows, first sample, samples
   lens: vec4f,     // radius, distance in focus, _, triangles (bits)
@@ -121,7 +121,7 @@ fn closest(o: vec3f, d: vec3f, far: f32, shadow: bool) -> Hit {
 }
 
 /// what a pane lets through, of the light that isn't mirrored
-fn pane(color: vec3f) -> vec3f { return mix(vec3f(0.96), color, 0.12); }
+fn pane(color: vec3f) -> vec3f { return pow(max(color, vec3f(0.002)), vec3f(0.1)); }
 /// how much of the light a pane (two surfaces) mirrors, met at this cosine
 fn mirrored(c: f32) -> f32 {
   let x = clamp(1.0 - c, 0.0, 1.0);
@@ -252,11 +252,13 @@ fn bsdf(s: Surf, wo: vec3f, wi: vec3f, p_spec: f32) -> vec4f {
 }
 
 fn sky(d: vec3f) -> vec3f {
-  let base = mix(vec3f(0.70, 0.78, 0.90), vec3f(0.18, 0.34, 0.75), sqrt(max(d.z, 0.0)));
+  // pale at the horizon, where there is most air to look through, and deep blue overhead
+  let z = max(d.z, 0.0);
+  let base = mix(vec3f(0.10, 0.22, 0.56), vec3f(0.80, 0.88, 1.0), exp(-4.2 * z));
   let g = max(dot(d, P.sun.xyz), 0.0);
-  let g2 = g * g;
-  let g4 = g2 * g2;
-  return (base + vec3f(1.0, 0.9, 0.75) * (g4 * g4 * 0.5)) * 0.55 * P.up.w;
+  let low = 1.0 - clamp(P.sun.z * 1.6, 0.0, 1.0);
+  let glow = pow(g, 6.0) * 0.28 + pow(g, 90.0) * 1.1;
+  return (base + mix(vec3f(1.0, 0.95, 0.85), vec3f(1.0, 0.75, 0.45), low) * glow) * 0.75 * P.up.w;
 }
 
 // ---- lamps: 4 entries each in `mats`
@@ -302,7 +304,7 @@ struct Path { light: vec3f, albedo: vec3f, normal: vec3f, missed: f32 }
 
 fn capped(l: vec3f) -> vec3f {
   let top = max(l.x, max(l.y, l.z));
-  return l * select(1.0, P.ground.w / top, top > P.ground.w);
+  return l * select(1.0, P.sun_e.w / top, top > P.sun_e.w);
 }
 
 fn trace(o0: vec3f, d0: vec3f) -> Path {
@@ -315,15 +317,16 @@ fn trace(o0: vec3f, d0: vec3f) -> Path {
   var bounce = 0u;
   for (var step = 0u; step < P.size.z + 8u && bounce < P.size.z; step++) {
     let hit = closest(o, d, FAR, false);
-    var tg = FAR;
-    if (d.z < -1e-6 && P.sun_e.w > 0.5) { tg = (P.right.w - o.z) / d.z; }
     var s: Surf;
-    var t = tg;
-    if (hit.tri != NONE && hit.t < tg) {
-      t = hit.t;
+    let t = hit.t;
+    if (hit.tri != NONE) {
       s = surface(hit, d);
-    } else if (tg > 1e-4 && tg < FAR) {
-      s = Surf(vec3f(0.0, 0.0, 1.0), vec3f(0.0, 0.0, 1.0), 0u, P.ground.xyz, 0.9, 0.0, 0.0, 0.0, 0.0);
+      if (P.air.x > 0.0 && t > 30.0) {
+        // the air between
+        let haze = 1.0 - exp(-(t - 30.0) / P.air.x);
+        out.light += capped(beta * haze * sky(normalize(vec3f(d.xy, 0.01))));
+        beta *= 1.0 - haze;
+      }
     } else {
       if (step == 0u) { out.missed = 1.0; }
       var l = sky(d);
@@ -340,6 +343,12 @@ fn trace(o0: vec3f, d0: vec3f) -> Path {
         first = false;
         if (step == 0u) { out.normal = s.n; out.albedo = vec3f(1.0); }
       } else { beta *= pane(s.albedo); }
+      if (step == 0u && max(s.albedo.x, max(s.albedo.y, s.albedo.z)) < 0.1) {
+        // dark glass is seen for itself more than for what's behind it
+        out.normal = s.n;
+        out.albedo = vec3f(0.5);
+        first = false;
+      }
       o = p + d * 1e-3;
       continue;
     }

@@ -57,9 +57,22 @@ pub fn finish(kind: Kind, color: Vec3, floor: bool) -> Finish {
         Kind::Leaf => f(0.4, 0.0, 0.0, 0.0, None),
         Kind::Skin => f(0.5, 0.0, 0.1, 0.0, None),
         Kind::Rubber => f(0.65, 0.0, 0.0, 0.0, None),
+        Kind::Gloss => f(0.07, 0.0, 0.0, 0.0, None),
         Kind::Paint => f(0.38, 0.0, 0.0, 0.0, None),
         Kind::Glass | Kind::Glow => f(0.1, 0.0, 0.0, 0.0, None),
     }
+}
+
+/// What a model stands on.
+pub fn ground(grass: bool) -> Finish {
+    if grass {
+        Finish { rough: 1.0, metal: 0.0, sheen: 0.0, depth: 0.03, grain: grain!("Grass004", 1.8, 1.8, 0.9) }
+    } else {
+        Finish { rough: 0.6, metal: 0.0, sheen: 0.0, depth: 0.0, grain: grain!("Concrete034", 5.0, 2.5, 0.8) }
+    }
+}
+pub fn ground_color(grass: bool) -> Vec3 {
+    if grass { Vec3::new(0.085, 0.125, 0.03) } else { Vec3::new(0.42, 0.41, 0.39) }
 }
 
 impl Finish {

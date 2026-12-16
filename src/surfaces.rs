@@ -28,6 +28,8 @@ pub enum Kind {
     Water,
     Skin,
     Rubber,
+    /// paint under lacquer: a car's
+    Gloss,
     Paint,
 }
 use Kind::*;
@@ -127,7 +129,12 @@ pub fn kind_of(material: &str, props: Option<&Material>, color: [f32; 3], names:
     if !called.iter().all(|w| has(COLOURS, w)) {
         let clear = props.is_none_or(|m| m.glass != Some(false));
         if let Some((k, _)) = MATERIALS.iter().find(|(k, list)| (clear || *k != Glass) && called.iter().any(|w| has(list, w))) {
-            return if rug && *k == Cloth { Carpet } else { *k };
+            let car = called.iter().any(|w| has("car vehicle automotive lacquer gloss glossy", w));
+            return match k {
+                Cloth if rug => Carpet,
+                Paint if car => Gloss,
+                _ => *k,
+            };
         }
     }
     let (rough, metal) = (props.and_then(|m| m.roughness), props.and_then(|m| m.metalness));
@@ -198,7 +205,7 @@ mod tests {
 
     #[test]
     fn the_materials_name_says_it() {
-        for (name, kind) in [("walnut", Wood), ("oak floor", Wood), ("castIron", Iron), ("darkGlass", Glass), ("brass", Brass), ("linen", Cloth), ("Stainless steel", Chrome), ("porcelain", Ceramic), ("Quartz", Stone), ("wall paint", Plaster), ("paintedWhite", Paint), ("signalRed", Paint), ("", Paint)] {
+        for (name, kind) in [("walnut", Wood), ("oak floor", Wood), ("castIron", Iron), ("darkGlass", Glass), ("brass", Brass), ("linen", Cloth), ("Stainless steel", Chrome), ("porcelain", Ceramic), ("Quartz", Stone), ("wall paint", Plaster), ("paintedWhite", Paint), ("Car paint", Gloss), ("Car tire", Rubber), ("signalRed", Paint), ("", Paint)] {
             assert_eq!(named(name), kind, "{name}");
         }
     }

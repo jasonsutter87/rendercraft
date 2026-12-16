@@ -29,7 +29,7 @@ cargo run --release -- scene/room.sketchcraft
 - [x] bring the sun in through the windows
 - [x] light the lamps
 - [x] softer edges and plumper cushions
-- [ ] a better sky and ground outdoors
+- [x] a better sky and ground outdoors
 - [ ] a window to do it all in
 
 ## Credits

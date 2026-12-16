@@ -50,10 +50,15 @@ fn in_view(s: &Scene, c: &Camera, aspect: f32) -> Vec<(Vec3, Vec3)> {
         (view * Vec3::new(x * tan * aspect, y * tan, 1.0)).normalize()
     });
     let seen = rays.filter_map(|d| {
+        // (the ground is the last thing added, and its sides are kilometres long)
+        let ground = |t: &crate::trace::Tri| t.e1.length_squared() > 1e7;
         let mut o = c.eye;
         for _ in 0..8 {
             let (t, i) = s.bvh.hit(o, d)?;
             let tri = &s.bvh.tris[i];
+            if ground(tri) {
+                return None;
+            }
             o += d * t;
             if s.mats[tri.mat as usize].kind != Kind::Glass {
                 let n = tri.e1.cross(tri.e2).normalize_or_zero();
@@ -71,7 +76,7 @@ pub fn place(s: &Scene, c: &Camera, aspect: f32) -> Place {
     let walled = sphere(200).filter(|d| !open(s, c.eye, *d)).count();
     let up = [Vec3::Z, Vec3::new(0.3, 0.1, 1.0), Vec3::new(-0.2, 0.3, 1.0), Vec3::new(0.0, -0.4, 1.0)];
     let roofed = up.iter().filter(|d| !open(s, c.eye, d.normalize())).count() >= 3;
-    let indoors = roofed && walled > 120;
+    let indoors = roofed && walled > 150;
     let looking = {
         let d = c.target - c.eye;
         d.x.atan2(d.y).to_degrees()

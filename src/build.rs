@@ -245,12 +245,14 @@ impl<'a> Curves<'a> {
     }
 }
 
+/// How far the ground goes (metres): past where the haze hides it.
+const GROUND: f64 = 6000.0;
+
 pub fn scene(from: &model::Scene) -> Scene {
     let mut pics = Pictures::default();
     let mut mats = Vec::new();
     let mut by_look = HashMap::new();
     let (mut tris, mut corners) = (Vec::new(), Vec::new());
-    let mut ground_z = f32::MAX;
 
     let kinds: Vec<(surfaces::Kind, bool, bool)> = from.surfaces.iter().map(|s| {
         let name = s.material.as_deref().unwrap_or_default();
@@ -302,7 +304,6 @@ pub fn scene(from: &model::Scene) -> Scene {
         let list = drawn.unwrap_or_else(|| sketchcraft::geom::triangulate(&s.outer, &s.holes, s.normal).into_iter().map(|t| (t, t.map(|p| curves.normal(s, p)))).collect());
         for (t, normals) in list {
             let [a, b, c] = t.map(|p: DVec3| p.as_vec3());
-            ground_z = ground_z.min(a.z).min(b.z).min(c.z);
             if (b - a).cross(c - a).try_normalize().is_none() {
                 continue;
             }
@@ -316,6 +317,24 @@ pub fn scene(from: &model::Scene) -> Scene {
             corners.push(Corners { normals, uv });
         }
     }
+    // something to stand on: grass round a building, a plain floor under anything smaller
+    let (lo, hi) = from.surfaces.iter().flat_map(|s| &s.outer).fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
+    if lo.is_finite() {
+        let grass = (hi - lo).truncate().max_element() > 6.0;
+        let g = materials::ground(grass);
+        let picture = pics.make("ground".into(), |_| g.grain.as_ref().and_then(|g| g.load()));
+        let size = g.grain.as_ref().map_or([1.0; 2], |g| g.size);
+        let normal_map = picture.filter(|_| g.depth > 0.0).and_then(|p| pics.make("ground (bumps)".into(), |all| Some(materials::bumps(&all[p as usize], size, g.depth))));
+        mats.push(Mat { color: materials::ground_color(grass) * if picture.is_some() { materials::GRAIN_TOP } else { 1.0 }, rough: g.rough, picture, normal_map, ..Default::default() });
+        // (just under the model, whose own floor may be as low)
+        let m = ((lo + hi) * 0.5).with_z(lo.z - 0.002);
+        let at = |x: f64, y: f64| m + DVec3::new(x, y, 0.0) * GROUND;
+        for t in [[at(-1.0, -1.0), at(1.0, -1.0), at(1.0, 1.0)], [at(-1.0, -1.0), at(1.0, 1.0), at(-1.0, 1.0)]] {
+            let [a, b, c] = t.map(|p| p.as_vec3());
+            tris.push(Tri { a, e1: b - a, e2: c - a, mat: mats.len() as u32 - 1, id: corners.len() as u32 });
+            corners.push(Corners { normals: [Vec3::Z; 3], uv: t.map(|p| Vec2::new(((p.x - m.x) / size[0] as f64) as f32, ((p.y - m.y) / size[1] as f64) as f32)) });
+        }
+    }
     let mut lamps = bulbs(from);
     for t in &tris {
         let m: &Mat = &mats[t.mat as usize];
@@ -323,5 +342,5 @@ pub fn scene(from: &model::Scene) -> Scene {
             lamps.push(Lamp::Face { a: t.a, e1: t.e1, e2: t.e2, light: m.color * m.glow });
         }
     }
-    Scene { lamps, bvh: Bvh::build(tris), corners, mats, pictures: pics.list, ground_z: if ground_z == f32::MAX { 0.0 } else { ground_z } }
+    Scene { lamps, bvh: Bvh::build(tris), corners, mats, pictures: pics.list }
 }

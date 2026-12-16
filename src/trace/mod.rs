@@ -86,8 +86,6 @@ pub struct Scene {
     pub corners: Vec<Corners>,
     pub mats: Vec<Mat>,
     pub pictures: Vec<Picture>,
-    /// the height the ground is at
-    pub ground_z: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -110,13 +108,13 @@ pub struct Light {
     /// degrees across; the real one is half a degree
     pub sun_size: f32,
     pub sky: f32,
-    /// the ground's colour (None: no ground)
-    pub ground: Option<Vec3>,
+    /// how far one sees through the air (metres; 0: for ever)
+    pub air: f32,
 }
 
 impl Default for Light {
     fn default() -> Self {
-        Light { sun: Vec3::new(0.4, -0.6, 0.7).normalize(), sun_strength: Vec3::new(1.0, 0.92, 0.82) * 6.0, sun_size: 1.0, sky: 1.0, ground: Some(Vec3::new(0.30, 0.30, 0.27)) }
+        Light { sun: Vec3::new(0.4, -0.6, 0.7).normalize(), sun_strength: Vec3::new(1.0, 0.92, 0.82) * 6.0, sun_size: 1.0, sky: 1.0, air: 600.0 }
     }
 }
 

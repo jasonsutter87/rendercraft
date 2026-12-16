@@ -72,6 +72,15 @@ fn args() -> Result<Args> {
     Ok(a)
 }
 
+/// A model without a saved view is seen from a corner, about as high as a person would.
+fn from_the_corner(model: &sketchcraft::Model) -> CameraSpec {
+    let (lo, hi) = model.world_bounds().unwrap_or((DVec3::splat(-1.0), DVec3::splat(1.0)));
+    let (middle, far) = ((lo + hi) * 0.5, ((hi - lo).length() * 0.5).max(0.05));
+    let fov: f64 = 32.0;
+    let eye = middle + DVec3::new(1.0, -1.25, 0.34).normalize() * far / (fov.to_radians() * 0.5).sin() * 0.82;
+    CameraSpec { eye: eye.to_array(), target: (middle - DVec3::Z * far * 0.04).to_array(), fov }
+}
+
 fn run() -> Result<()> {
     let a = args()?;
     let model = model::open(&a.model)?;
@@ -83,7 +92,7 @@ fn run() -> Result<()> {
         Some(v) => v.clone(),
         None => model.views.first().map_or("iso".into(), |v| v.name.clone()),
     };
-    let saved = camera_for(&model, &RenderOpts { view, ..Default::default() });
+    let saved = if a.view.is_none() && model.views.is_empty() { from_the_corner(&model) } else { camera_for(&model, &RenderOpts { view, ..Default::default() }) };
     let cam = CameraSpec { eye: a.eye.unwrap_or(saved.eye), target: a.target.unwrap_or(saved.target), fov: a.fov.unwrap_or(saved.fov) };
 
     let t = Instant::now();
