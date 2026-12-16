@@ -1,6 +1,6 @@
-# RenderCraft
-
-Realistic pictures from plain SketchCraft models. One program: it doesn't need SketchCraft or Blender.
+<p align="center"><img src="brand/imagery/raccoon-tile.svg" width="140" alt=""></p>
+<h1 align="center">RenderCraft</h1>
+<p align="center"><b>Your model, in good light.</b><br>Realistic pictures from plain SketchCraft and SketchUp models. Free, open source, and one program: it doesn't need SketchCraft or Blender.</p>
 
 ![A living room with sun coming in through the curtains](docs/room.jpg)
 
@@ -48,9 +48,12 @@ packaging/mac.sh                                     # the Mac app, in dist/
 - [x] a window to do it all in
 - [x] a ceiling for rooms drawn without one
 - [x] an app to download (Mac, Windows, Linux)
+- [x] a window that's a pleasure to use, light or dark
+- [ ] one click from SketchCraft
 - [ ] detailed furniture and trees in place of simple ones
 - [ ] light a scene with a model's own HDRI
 
 ## Credits
 
-Furniture: SketchCraft Warehouse, CC0. Surface pictures: [ambientCG](https://ambientcg.com), CC0.
+Furniture: SketchCraft Warehouse, CC0. Surface pictures: [ambientCG](https://ambientcg.com), CC0. Type: Hanken Grotesk, SIL Open Font License.
+The raccoon is drawn by [`brand/raccoon.py`](brand/raccoon.py), in the hand of SketchCraft's beaver.

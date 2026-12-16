@@ -6,6 +6,7 @@ root = Path(__file__).parent.parent
 meta = json.loads(subprocess.run(["cargo", "metadata", "--format-version", "1", "--locked"], cwd=root, check=True, capture_output=True).stdout)
 print("RenderCraft is made with the work below.\n")
 print((root / "assets/CREDITS.md").read_text(encoding="utf-8"))
+print((root / "assets/HankenGrotesk-OFL.txt").read_text(encoding="utf-8"))
 for f in ("NOTICE.md", "LICENSE.txt"):
     print((root / "src/denoise" / f).read_text(encoding="utf-8"))
 for p in sorted(meta["packages"], key=lambda p: p["name"]):
