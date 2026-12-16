@@ -4,6 +4,7 @@ mod denoise;
 mod look;
 mod materials;
 mod model;
+mod soften;
 mod sun;
 mod surfaces;
 mod trace;

@@ -27,6 +27,8 @@ pub struct Surface {
 pub struct Scene {
     pub surfaces: Vec<Surface>,
     pub materials: HashMap<String, Material>,
+    /// the ends of edges that are only there to make a curve
+    pub soft: Vec<DVec3>,
 }
 
 const UNPAINTED: [f32; 3] = [0.95, 0.94, 0.91];
@@ -69,7 +71,8 @@ pub fn read(model: &Model, eye: DVec3) -> Scene {
         face.material = material.clone();
         Surface { outer: face.outer.clone(), holes: face.holes.clone(), normal: face.normal, names, material, color, face }
     });
-    Scene { surfaces: surfaces.collect(), materials }
+    let soft = model.world_edges().iter().filter(|e| e.soft).flat_map(|e| [e.a, e.b]).collect();
+    Scene { surfaces: surfaces.collect(), materials, soft }
 }
 
 /// The engine lays faces out in the world, but doesn't say which group inside a component each came from. So each face

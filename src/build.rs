@@ -1,10 +1,12 @@
 //! From a model's surfaces to what the tracer draws: triangles and materials.
 
+use crate::soften::{soften, Edge, Face};
 use crate::{materials, model, surfaces};
 use crate::trace::{Bvh, Corners, Kind, Lamp, Mat, Picture, Scene, Tri};
 use glam::{DVec3, Vec2, Vec3};
+use sketchcraft::model::Id;
 use sketchcraft::texmap::{decode_capped, FaceMap};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
 pub fn linear(c: [f32; 3]) -> Vec3 {
@@ -187,16 +189,108 @@ fn is_floor(s: &model::Surface) -> bool {
     said && s.normal.z.abs() > 0.9 && (hi - lo).truncate().min_element() > 1.0
 }
 
+/// Which piece a surface belongs to: the faces of one group, or of one part of a component.
+fn piece(s: &model::Surface) -> (Id, &[String]) {
+    (if s.face.face.is_some() { s.face.group.unwrap_or(0) } else { s.face.owner }, &s.names)
+}
+
+/// How the edges of a box of this are: None to leave them sharp.
+fn edge_of(kind: surfaces::Kind, thin: bool, floor: bool) -> Option<Edge> {
+    use surfaces::Kind::*;
+    match kind {
+        _ if thin || floor => None,
+        Cloth | Leather => Some(Edge::Plump),
+        Wood | Paint | Metal | Chrome | Brass | Iron => Some(Edge::Round(0.0025)),
+        Stone | Ceramic => Some(Edge::Round(0.004)),
+        // (walls and floors meet without a gap, and must go on doing so)
+        _ => None,
+    }
+}
+
+/// Boxes longer than this are parts of a building more often than things in it.
+const LONGEST_THING: f64 = 3.2;
+/// Past this many boxes there is too much to see any one edge.
+const MOST_BOXES: usize = 4000;
+
+/// Corners closer than this are one.
+fn spot(p: DVec3) -> [i64; 3] {
+    (p * 2e4).round().as_i64vec3().to_array()
+}
+
+/// What a corner of a curved surface faces: the average of the faces that meet there, leaving out those past a real edge.
+struct Curves<'a> {
+    meet: HashMap<((Id, &'a [String]), [i64; 3]), Vec<DVec3>>,
+    /// corners on an edge the model says is inside a curve
+    soft: HashSet<[i64; 3]>,
+}
+
+impl<'a> Curves<'a> {
+    fn of(from: &'a model::Scene) -> Curves<'a> {
+        let mut meet: HashMap<_, Vec<DVec3>> = HashMap::new();
+        for s in &from.surfaces {
+            let n = s.normal.normalize_or_zero();
+            for p in &s.outer {
+                meet.entry((piece(s), spot(*p))).or_default().push(n);
+            }
+        }
+        Curves { meet, soft: from.soft.iter().map(|p| spot(*p)).collect() }
+    }
+
+    fn normal(&self, s: &'a model::Surface, p: DVec3) -> Vec3 {
+        let n = s.normal.normalize_or_zero();
+        let at = spot(p);
+        let within: f64 = if self.soft.contains(&at) { 0.5 } else { 0.85 };
+        let sum: DVec3 = self.meet.get(&(piece(s), at)).into_iter().flatten().filter(|m| m.dot(n) > within).sum();
+        sum.normalize_or(n).as_vec3()
+    }
+}
+
 pub fn scene(from: &model::Scene) -> Scene {
     let mut pics = Pictures::default();
     let mut mats = Vec::new();
     let mut by_look = HashMap::new();
     let (mut tris, mut corners) = (Vec::new(), Vec::new());
     let mut ground_z = f32::MAX;
-    for s in &from.surfaces {
+
+    let kinds: Vec<(surfaces::Kind, bool, bool)> = from.surfaces.iter().map(|s| {
         let name = s.material.as_deref().unwrap_or_default();
         let kind = surfaces::kind_of(name, from.materials.get(name), s.color, &s.names);
-        let (thin, floor) = (surfaces::thin(kind, &s.names), kind == surfaces::Kind::Wood && is_floor(s));
+        (kind, surfaces::thin(kind, &s.names), kind == surfaces::Kind::Wood && is_floor(s))
+    }).collect();
+
+    // boxes are drawn softer than they are
+    let mut pieces: HashMap<_, Vec<usize>> = HashMap::new();
+    for (i, s) in from.surfaces.iter().enumerate() {
+        pieces.entry(piece(s)).or_default().push(i);
+    }
+    let mut drawn: Vec<Option<Vec<([DVec3; 3], [Vec3; 3])>>> = from.surfaces.iter().map(|_| None).collect();
+    let mut softened = 0;
+    for (key, list) in &pieces {
+        let (kind, thin, floor) = kinds[list[0]];
+        let Some(edge) = edge_of(kind, thin, floor).filter(|_| list.len() <= 14) else { continue };
+        let faces: Vec<Face> = list.iter().map(|i| &from.surfaces[*i]).map(|s| (&s.outer[..], &s.holes[..], s.normal)).collect();
+        let (lo, hi) = faces.iter().flat_map(|f| f.0).fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
+        let odd = list.iter().any(|i| kinds[*i].0 != kind);
+        if odd || (hi - lo).length() > LONGEST_THING || softened >= MOST_BOXES {
+            continue;
+        }
+        let mut h = std::hash::DefaultHasher::new();
+        (key, spot(lo)).hash(&mut h);
+        if let Some(patches) = soften(&faces, edge, h.finish()) {
+            softened += 1;
+            for i in list {
+                drawn[*i] = Some(vec![]);
+            }
+            for p in patches {
+                drawn[list[p.of]].get_or_insert_default().extend(p.triangles);
+            }
+        }
+    }
+
+    let curves = Curves::of(from);
+    for ((s, (kind, thin, floor)), drawn) in from.surfaces.iter().zip(&kinds).zip(drawn) {
+        let (kind, thin, floor) = (*kind, *thin, *floor);
+        let name = s.material.as_deref().unwrap_or_default();
         let (i, ours) = *by_look.entry((name, s.color.map(f32::to_bits), kind, thin, floor)).or_insert_with(|| {
             let (m, lay) = mat(s, kind, thin, floor, from, &mut pics);
             mats.push(m);
@@ -204,17 +298,22 @@ pub fn scene(from: &model::Scene) -> Scene {
         });
         let ours = ours.map(|l| lay_on(&l, s));
         let lay = s.material.as_ref().and_then(|n| from.materials.get(n)).and_then(|m| m.texture.as_ref()).map(|t| FaceMap::of(t, &s.face));
-        for t in sketchcraft::geom::triangulate(&s.outer, &s.holes, s.normal) {
+        let soft = drawn.is_some();
+        let list = drawn.unwrap_or_else(|| sketchcraft::geom::triangulate(&s.outer, &s.holes, s.normal).into_iter().map(|t| (t, t.map(|p| curves.normal(s, p)))).collect());
+        for (t, normals) in list {
             let [a, b, c] = t.map(|p: DVec3| p.as_vec3());
             ground_z = ground_z.min(a.z).min(b.z).min(c.z);
-            let Some(n) = (b - a).cross(c - a).try_normalize() else { continue };
+            if (b - a).cross(c - a).try_normalize().is_none() {
+                continue;
+            }
             let uv = t.map(|p| match (&ours, &lay) {
                 (Some(ours), _) => ours(p),
+                (None, Some(l)) if soft => Vec2::from(l.uv(p).map(|v| v as f32)),
                 (None, Some(l)) => Vec2::from(l.uv_in(t, p).map(|v| v as f32)),
                 _ => Vec2::ZERO,
             });
             tris.push(Tri { a, e1: b - a, e2: c - a, mat: i, id: corners.len() as u32 });
-            corners.push(Corners { normals: [n; 3], uv });
+            corners.push(Corners { normals, uv });
         }
     }
     let mut lamps = bulbs(from);
