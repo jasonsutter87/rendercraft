@@ -1,7 +1,7 @@
 //! From a model's surfaces to what the tracer draws: triangles and materials.
 
 use crate::{materials, model, surfaces};
-use crate::trace::{Bvh, Corners, Kind, Mat, Picture, Scene, Tri};
+use crate::trace::{Bvh, Corners, Kind, Lamp, Mat, Picture, Scene, Tri};
 use glam::{DVec3, Vec2, Vec3};
 use sketchcraft::texmap::{decode_capped, FaceMap};
 use std::collections::HashMap;
@@ -149,6 +149,37 @@ fn lay_on(l: &Lay, s: &model::Surface) -> impl Fn(DVec3) -> Vec2 {
     move |p| Vec2::new((p.dot(u) / size[0] as f64) as f32, (p.dot(v) / size[1] as f64) as f32) + shift
 }
 
+/// More glowing triangles than this, and the rest are found only by chance.
+const MOST_LAMPS: usize = 20_000;
+/// What a household bulb sends each way. (The sun gives 6, so in life this would be a tenth of it; but a lamp that is on in
+/// a photograph is there to be seen.)
+const BULB: f32 = 0.04;
+const WARM: Vec3 = Vec3::new(1.0, 0.78, 0.54);
+
+/// A bulb in every lampshade, and under every light in the ceiling. SketchCraft's lamps have none.
+fn bulbs(from: &model::Scene) -> Vec<Lamp> {
+    let mut shades: HashMap<_, (DVec3, DVec3, bool)> = HashMap::new();
+    for s in &from.surfaces {
+        let Some(fitting) = surfaces::lamp(&s.names) else { continue };
+        let which = (s.face.group.unwrap_or(s.face.owner), &s.names);
+        let b = shades.entry(which).or_insert((DVec3::INFINITY, DVec3::NEG_INFINITY, fitting == surfaces::Fitting::Ceiling));
+        for p in &s.outer {
+            (b.0, b.1) = (b.0.min(*p), b.1.max(*p));
+        }
+    }
+    let mut out: Vec<Lamp> = shades.into_values().map(|(lo, hi, ceiling)| {
+        let (middle, size) = ((lo + hi) * 0.5, hi - lo);
+        let at = if ceiling { middle.with_z(lo.z - 0.04) } else { middle };
+        Lamp::Ball { at: at.as_vec3(), radius: (size.max_element() * 0.12).clamp(0.01, 0.05) as f32, light: WARM * BULB * if ceiling { 2.0 } else { 1.0 } }
+    }).collect();
+    // (a map has no order of its own, and the same model should make the same picture)
+    out.sort_by(|a, b| match (a, b) {
+        (Lamp::Ball { at: a, .. }, Lamp::Ball { at: b, .. }) => a.to_array().partial_cmp(&b.to_array()).unwrap_or(std::cmp::Ordering::Equal),
+        _ => std::cmp::Ordering::Equal,
+    });
+    out
+}
+
 /// Called a floor, or wide and level enough to be one.
 fn is_floor(s: &model::Surface) -> bool {
     let said = s.names.iter().chain(&s.material).flat_map(|n| surfaces::words(n)).any(|w| w.starts_with("floor") && w != "floorlamp");
@@ -186,5 +217,12 @@ pub fn scene(from: &model::Scene) -> Scene {
             corners.push(Corners { normals: [n; 3], uv });
         }
     }
-    Scene { bvh: Bvh::build(tris), corners, mats, pictures: pics.list, ground_z: if ground_z == f32::MAX { 0.0 } else { ground_z } }
+    let mut lamps = bulbs(from);
+    for t in &tris {
+        let m: &Mat = &mats[t.mat as usize];
+        if m.kind == Kind::Light && lamps.len() < MOST_LAMPS {
+            lamps.push(Lamp::Face { a: t.a, e1: t.e1, e2: t.e2, light: m.color * m.glow });
+        }
+    }
+    Scene { lamps, bvh: Bvh::build(tris), corners, mats, pictures: pics.list, ground_z: if ground_z == f32::MAX { 0.0 } else { ground_z } }
 }

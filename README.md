@@ -19,10 +19,10 @@ cargo run --release -- scene/room.sketchcraft
 - [x] open any SketchCraft model
 - [x] draw it on the graphics card
 - [x] set the brightness from the picture
-- [ ] know what each surface is made of, and give it that material
-- [ ] curtains that let light through
+- [x] know what each surface is made of, and give it that material
+- [x] curtains that let light through
 - [ ] bring the sun in through the windows
-- [ ] light the lamps
+- [x] light the lamps
 - [ ] softer edges and plumper cushions
 - [ ] a window to do it all in
 

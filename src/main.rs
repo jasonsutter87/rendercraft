@@ -106,7 +106,8 @@ fn run() -> Result<()> {
     job.add(a.samples.max(1))?;
     let sums = job.sums()?;
     let clean = sums.clean();
-    let exposure = look::exposure(&clean, &sums.open_sky()) * a.exposure;
+    let sky = sums.open_sky();
+    let exposure = look::balance(&clean, &sums.colours(), &sky) * look::exposure(&clean, &sky) * a.exposure;
     let out = a.out.unwrap_or_else(|| a.model.with_extension("png"));
     look::picture(&clean, width, height, exposure).save(&out).with_context(|| format!("couldn't write {}", out.display()))?;
     println!("{} in {:.0} s", out.display(), t.elapsed().as_secs_f32());

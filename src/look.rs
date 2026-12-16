@@ -26,6 +26,24 @@ pub fn exposure(light: &[Vec3], sky: &[f32]) -> f32 {
     (aim - mean + keep * (mean - aim)).clamp(-12.0, 14.0).exp2()
 }
 
+/// What to multiply by so the light looks white, most of the way, as an eye or a camera gets used to it. `light` and `albedo`
+/// are of the same pixels: one over the other is the light itself, whatever colour it falls on.
+pub fn balance(light: &[Vec3], albedo: &[Vec3], sky: &[f32]) -> Vec3 {
+    let mut sum = Vec3::ZERO;
+    for ((l, a), s) in light.iter().zip(albedo).zip(sky) {
+        if *s < 0.5 && a.min_element() > 0.04 {
+            let on = *l / *a;
+            // (each pixel counts the same, however bright)
+            sum += on / luminance(on).max(1e-6);
+        }
+    }
+    if sum.min_element() <= 0.0 {
+        return Vec3::ONE;
+    }
+    let by = (luminance(sum) / sum).powf(0.65).clamp(Vec3::splat(0.5), Vec3::splat(2.0));
+    by / luminance(by)
+}
+
 /// AgX, the film look of recent Blender versions, which keeps bright colours from going neon: Troy Sobotka's, in Benjamin
 /// Wrensch's short form (https://iolite-engine.com/blog_posts/minimal_agx_implementation, MIT).
 fn film(light: Vec3) -> Vec3 {
@@ -39,10 +57,10 @@ fn film(light: Vec3) -> Vec3 {
     // a little more contrast and colour than plain AgX, which is meant to be graded
     let x = x.max(Vec3::ZERO).powf(1.18);
     let grey = Vec3::splat(luminance(x));
-    (OUT * (grey + (x - grey) * 1.22)).clamp(Vec3::ZERO, Vec3::ONE)
+    (OUT * (grey + (x - grey) * 1.02)).clamp(Vec3::ZERO, Vec3::ONE)
 }
 
-pub fn picture(light: &[Vec3], width: u32, height: u32, exposure: f32) -> RgbImage {
+pub fn picture(light: &[Vec3], width: u32, height: u32, exposure: Vec3) -> RgbImage {
     // (AgX's curve is already bent for a screen)
     let px = light.iter().flat_map(|l| film(*l * exposure).to_array()).map(|c| (c * 255.0 + 0.5) as u8);
     RgbImage::from_raw(width, height, px.collect()).unwrap_or_else(|| RgbImage::from_pixel(width, height, Rgb([0; 3])))
