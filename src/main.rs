@@ -20,7 +20,7 @@ const HELP: &str = "rendercraft <model.sketchcraft> [options]
   --size 1280x720
   --samples 256         more is slower and has less grain
   --sun DIRECTION,HEIGHT    degrees from north, and above the horizon
-  --exposure 1          brighter or darker";
+  --exposure 1          2 is twice as bright as it would be, 0.5 half";
 
 struct Args {
     model: PathBuf,
@@ -94,11 +94,19 @@ fn run() -> Result<()> {
     }
     let t = Instant::now();
     let [width, height] = a.size;
-    let mut job = card.start(&up, &camera, &light, &Shot { width, height, bounces: 12, cap: 40.0 })?;
+    // a small, quick picture first, to see how bright this is
+    let (w, h) = (width.div_ceil(5), height.div_ceil(5));
+    let mut quick = card.start(&up, &camera, &light, &Shot { width: w, height: h, bounces: 12, cap: f32::MAX })?;
+    quick.add(48)?;
+    let sums = quick.sums()?;
+    let guess = look::exposure(&sums.clean(), &sums.open_sky());
+    let mut job = card.start(&up, &camera, &light, &Shot { width, height, bounces: 12, cap: 12.0 / guess })?;
     job.add(a.samples.max(1))?;
-    let clean = job.sums()?.clean();
+    let sums = job.sums()?;
+    let clean = sums.clean();
+    let exposure = look::exposure(&clean, &sums.open_sky()) * a.exposure;
     let out = a.out.unwrap_or_else(|| a.model.with_extension("png"));
-    look::picture(&clean, width, height, a.exposure).save(&out).with_context(|| format!("couldn't write {}", out.display()))?;
+    look::picture(&clean, width, height, exposure).save(&out).with_context(|| format!("couldn't write {}", out.display()))?;
     println!("{} in {:.0} s", out.display(), t.elapsed().as_secs_f32());
     Ok(())
 }

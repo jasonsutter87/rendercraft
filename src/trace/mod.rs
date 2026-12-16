@@ -92,7 +92,7 @@ pub struct Light {
 
 impl Default for Light {
     fn default() -> Self {
-        Light { sun: Vec3::new(0.4, -0.6, 0.7).normalize(), sun_strength: Vec3::new(1.0, 0.94, 0.86) * 2.4, sun_size: 1.0, sky: 1.0, ground: Some(Vec3::new(0.30, 0.30, 0.27)) }
+        Light { sun: Vec3::new(0.4, -0.6, 0.7).normalize(), sun_strength: Vec3::new(1.0, 0.92, 0.82) * 6.0, sun_size: 1.0, sky: 1.0, ground: Some(Vec3::new(0.30, 0.30, 0.27)) }
     }
 }
 
@@ -118,6 +118,11 @@ pub struct Sums {
 }
 
 impl Sums {
+    /// How much of each pixel is open sky, 0..1.
+    pub fn open_sky(&self) -> Vec<f32> {
+        self.sky.iter().map(|s| s / self.samples.max(1) as f32).collect()
+    }
+
     /// The light of each pixel, without its grain.
     pub fn clean(&self) -> Vec<Vec3> {
         let k = 1.0 / self.samples.max(1) as f32;
