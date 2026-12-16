@@ -11,7 +11,7 @@ Every picture of a room is a real RenderCraft picture, never an AI-generated one
 
 ## The drawings
 
-`raccoon.svg` stands on the top edge of something: a picture, a card, the bottom of the page. He always faces left and is cut off at the chest by that edge. Use `raccoon-small.svg` under 64 px. `window-light.svg` is for empty screens. `beams.svg` is the blue background.
+`raccoon.svg` stands on the top edge of something: a picture, a card, the bottom of the page. He always faces left and is cut off at the chest by that edge. Use `raccoon-small.svg` under 32 px. `window-light.svg` is for empty screens. `beams.svg` is the blue background.
 
 ## Models worth making
 

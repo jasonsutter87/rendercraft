@@ -74,11 +74,11 @@ The app follows the computer (`prefers-color-scheme`). The website and emails ar
 | `logo/logo-mono.svg` / `logo-reversed.svg` | One-color contexts / on dark or brand-color backgrounds |
 | `logo/favicon.ico`, `logo/png/*` | Favicons and app icons (snippet below) |
 
-- **Minimum size:** logo 110 px wide, window R 20 px. The engraved raccoon 64 px; under that use the small cut
-- **Clear space:** one window pane on every side
+- **Minimum size:** logo 110 px wide. The engraved raccoon 32 px; under that use the small cut (`favicon.svg`)
+- **Clear space:** a quarter of the tile on every side
 - **Never:** stretch it, recolor it outside the provided versions, add effects, or put it on a busy
   photo without a solid plate.
-- **Which mark:** the window R goes next to the name. The raccoon tile is the app icon and favicon. Don't put both side by side.
+- **One mark:** the raccoon on his blue tile, beside the name, on the app and in the tab: as the beaver is for SketchCraft. No version number next to the name.
 
 ```html
 <link rel="icon" href="/favicon.ico" sizes="any">
@@ -98,7 +98,7 @@ The app follows the computer (`prefers-color-scheme`). The website and emails ar
 | `--color-night` | #18222E | Dark bands, around a picture | |
 | `--color-muted` | #516070 | Second-level text | |
 | `--color-brand` | #2B55A0 | Buttons, selection, focus | The sofa's blue. Nothing decorative |
-| `--color-sun` | #FFC94D | Light: the logo's leg, the sun, the lantern, progress, the download band | Never a button, never text |
+| `--color-sun` | #FFC94D | Light: the sun, the lantern, progress, the download band | Never a button, never text |
 | `--color-border` / `--color-control` | #D3DAE1 / #7B8998 | Dividing lines / edges of controls | |
 
 - **Proportion:** 70% wall and white, 20% slate, 5% blue, 5% sun
@@ -135,7 +135,7 @@ classes. Build new pages by composing the same pieces, not by inventing new styl
 
 ## 8. Imagery
 
-Rooms are always real RenderCraft pictures. The raccoon stands on the top edge of something, once per screen; he never talks. The slant (45° in the logo and beams, steeper in the before/after) is the one shape we repeat. Full rules in `imagery/art-direction.md`.
+Rooms are always real RenderCraft pictures. The raccoon stands on the top edge of something, once per screen; he never talks. The slant (45° in the tile and beams, steeper in the before/after) is the one shape we repeat. Full rules in `imagery/art-direction.md`.
 
 ## 9. Voice
 

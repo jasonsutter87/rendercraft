@@ -1,5 +1,6 @@
 """Writes the logo, icon, picture and pattern files here: python3 brand/build.py
 Then brand-export (see HANDOFF.md) makes the PNGs and tokens.css, and python3 packaging/icon.py the app's icon files."""
+import re
 from pathlib import Path
 
 import raccoon as r
@@ -22,12 +23,6 @@ WORD = [
 ]
 
 
-def window(frame, sun):
-    """The R: a four-pane window for the bowl, its patch of sun on the floor for the leg. 64 x 64."""
-    return (f'<path fill="{frame}" fill-rule="evenodd" d="M8 4h42v36H18v20H8zM17 12h10.5v8H17zM30.5 12H41v8H30.5zM17 23h10.5v8H17zM30.5 23H41v8H30.5z"/>'
-            f'<path fill="{sun}" d="M24 44h18l16 16H40z"/>')
-
-
 def word(x, y, size, color):
     k = size / 1000
     return f'<g fill="{color}" transform="translate({x} {y}) scale({k:g} {-k:g})">' + "".join(f'<path transform="translate({dx})" d="{d}"/>' for dx, d in WORD) + "</g>"
@@ -41,26 +36,32 @@ def out(path, text):
     (here / path).write_text(text)
 
 
-def lockup(frame, sun):
-    return svg(290, 64, window(frame, sun) + word(72, 47, 42, frame))
-
-
 BEAM = '<path d="M-260-20H180L1220 1020H780z" fill="#fff" opacity=".13"/>'
 SMALL_BEAM = '<path d="M-8 0H6L38 32H24z" fill="#fff" opacity=".13"/>'
 engraved, small = r.raccoon(), r.small()
+TILE = (f'<clipPath id="t"><rect width="1000" height="1000" rx="200"/></clipPath><g clip-path="url(#t)">'
+        f'<rect width="1000" height="1000" fill="{BLUE}"/>{BEAM}{engraved}</g>')
+# in one colour: the small cut, with the tile for ink and everything light left open
+MONO = re.sub(r'(fill|stroke)="(#[0-9A-Fa-f]{3,6})"', lambda m: f'{m[1]}="{INK if m[2] == r.INK else WHITE}"', small)
+MONO = f'<clipPath id="t"><rect width="32" height="32" rx="6.4"/></clipPath><g clip-path="url(#t)"><rect width="32" height="32" fill="#7B8998"/>{MONO}</g>'
 
-out("logo/logo.svg", lockup(INK, SUN))
-out("logo/logo-reversed.svg", lockup(WHITE, SUN))
-out("logo/logo-mono.svg", lockup(INK, INK))
-out("logo/logo-stacked.svg", svg(240, 150, f'<g transform="translate(78 4) scale(1.3)">{window(INK, SUN)}</g>' + word(13, 136, 42, INK)))
-out("logo/mark.svg", svg(64, 64, window(INK, SUN)))
-out("logo/mark-reversed.svg", svg(64, 64, window(WHITE, SUN)))
+
+def lockup(color, tile=TILE, units=1000):
+    """The raccoon's tile and the name, spaced as SketchCraft's are."""
+    return svg(300, 64, f'<g transform="scale({64 / units:g})">{tile}</g>' + word(80, 46.5, 41, color))
+
+
+
+out("logo/logo.svg", lockup(INK))
+out("logo/logo-reversed.svg", lockup(WHITE))
+out("logo/logo-mono.svg", lockup(INK, MONO, 32))
+out("logo/logo-stacked.svg", svg(240, 160, f'<g transform="translate(70 4) scale(.1)">{TILE}</g>' + word(13, 146, 42, INK)))
+out("logo/mark.svg", svg(1000, 1000, TILE))
 out("logo/favicon.svg", svg(32, 32, f'<clipPath id="t"><rect width="32" height="32" rx="7"/></clipPath><g clip-path="url(#t)"><rect width="32" height="32" fill="{BLUE}"/>{SMALL_BEAM}{small}</g>'))
 out("logo/app-icon.svg", svg(1000, 1000, f'<rect width="1000" height="1000" fill="{BLUE}"/>{BEAM}{engraved}'))
 out("logo/app-icon-small.svg", svg(32, 32, f'<rect width="32" height="32" fill="{BLUE}"/>{SMALL_BEAM}{small}'))
 out("imagery/raccoon.svg", svg(1000, 1000, engraved))
 out("imagery/raccoon-small.svg", svg(32, 32, small))
-out("imagery/raccoon-tile.svg", svg(1000, 1000, f'<clipPath id="t"><rect width="1000" height="1000" rx="200"/></clipPath><g clip-path="url(#t)"><rect width="1000" height="1000" fill="{BLUE}"/>{BEAM}{engraved}</g>'))
 # a window and its light on the floor, for empty screens
 out("imagery/window-light.svg", svg(800, 500, f'<rect width="800" height="500" fill="{WALL}"/><path d="M0 330h800v170H0z" fill="#D9E0E7"/><path d="M120 60h190v210H120z" fill="{INK}"/>'
     + "".join(f'<path d="M{x} {y}h76v86h-76z" fill="#FFF3D1"/>' for x in (134, 220) for y in (74, 170)) + f'<path d="M250 350h240l130 130H380z" fill="{SUN}"/>'))

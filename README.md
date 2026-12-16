@@ -1,4 +1,4 @@
-<p align="center"><img src="brand/imagery/raccoon-tile.svg" width="140" alt=""></p>
+<p align="center"><img src="brand/logo/mark.svg" width="140" alt=""></p>
 <h1 align="center">RenderCraft</h1>
 <p align="center"><b>Your model, in good light.</b><br>Realistic pictures from plain SketchCraft and SketchUp models. Free, open source, and one program: it doesn't need SketchCraft or Blender.</p>
 
