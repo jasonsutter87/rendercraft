@@ -271,7 +271,7 @@ fn draw(card: &Card, stage: &Stage, w: &Wish, seen: &mut usize, asks: &Receiver<
             if let Some(ask) = latest(asks) {
                 return Ok(Some(ask));
             }
-            if !w.moving && done >= 12 {
+            if !w.moving {
                 next_small(card, stage, seen, tell);
             }
         }

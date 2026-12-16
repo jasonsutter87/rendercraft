@@ -88,6 +88,7 @@ pub fn dress(ctx: &egui::Context) {
 /// The small pictures in the window.
 pub struct Art {
     pub raccoon: TextureHandle,
+    pub logo: TextureHandle,
     pub open: TextureHandle,
     pub save: TextureHandle,
     pub lamp: TextureHandle,
@@ -110,7 +111,7 @@ impl Art {
                 get($n, include_bytes!(concat!("../assets/icons/", $n, ".png")))
             };
         }
-        Art { raccoon: get("raccoon", include_bytes!("../assets/raccoon.png")), open: icon!("open"), save: icon!("save"), lamp: icon!("lamp"), ceiling: icon!("inside"), size: icon!("size"), sun: icon!("sun"), done: icon!("check"), warning: icon!("warning") }
+        Art { raccoon: get("raccoon", include_bytes!("../assets/raccoon.png")), logo: get("logo", include_bytes!("../brand/logo/png/mark-128.png")), open: icon!("open"), save: icon!("save"), lamp: icon!("lamp"), ceiling: icon!("inside"), size: icon!("size"), sun: icon!("sun"), done: icon!("check"), warning: icon!("warning") }
     }
 }
 

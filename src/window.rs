@@ -28,6 +28,8 @@ struct App {
     told: Receiver<Tell>,
     name: Option<String>,
     opening: bool,
+    /// for where the sun goes in a model just opened: drawing it before would be for nothing
+    waiting: bool,
     views: Vec<(String, Camera)>,
     /// what they look like, once there's been time to draw them
     small: Vec<Option<TextureHandle>>,
@@ -69,7 +71,7 @@ pub fn open(model: Option<PathBuf>) -> anyhow::Result<()> {
             heard
         });
         let mut app = App {
-            art: Art::load(&cc.egui_ctx), ask, told, name: None, opening: false, views: vec![], small: vec![], view: None,
+            art: Art::load(&cc.egui_ctx), ask, told, name: None, opening: false, waiting: false, views: vec![], small: vec![], view: None,
             camera: Camera { eye: Vec3::ZERO, target: Vec3::Y, fov: 45.0, lens: 0.0, focus: None },
             sun: [135.0, 35.0], brighter: 0.0, lamps: true, roofless: false, ceiling: true, size: 1, quality: 1,
             picture: None, progress: None, stopping: false, note: None, knows: false, changed: None, moving: false, asked_for: [0, 0],
@@ -119,8 +121,10 @@ impl App {
                     self.camera = views[0].1.clone();
                     self.small = vec![None; views.len()];
                     (self.name, self.views, self.view, self.opening) = (Some(name), views, Some(0), false);
+                    self.waiting = true;
                 }
                 Tell::Sun(to) => {
+                    self.waiting = false;
                     self.sun = [to.x.atan2(to.y).to_degrees().rem_euclid(360.0).round(), to.z.asin().to_degrees().round()];
                     self.touch(false);
                 }
@@ -167,7 +171,8 @@ impl App {
 
     fn top(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_centered(|ui| {
-            ui.label(RichText::new(self.name.as_deref().unwrap_or("RenderCraft")).font(strong(15.0)));
+            ui.add(egui::Image::new((self.art.logo.id(), egui::Vec2::splat(30.0))));
+            ui.label(RichText::new(self.name.as_deref().unwrap_or("RenderCraft")).font(strong(if self.name.is_some() { 15.0 } else { 18.0 })));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if self.name.is_some() && ui.add_enabled_ui(!self.saving(), |ui| button(ui, Some(&self.art.open), "Open a model", false, None)).inner.clicked() {
                     self.pick();
@@ -371,7 +376,7 @@ impl App {
 
     /// Asks for a new picture when something changed: quick ones while it changes, then one that is left to get better.
     fn keep_drawing(&mut self, ctx: &egui::Context, space: egui::Rect) {
-        if self.name.is_none() || self.saving() {
+        if self.name.is_none() || self.waiting || self.saving() {
             return;
         }
         let [w, h] = SIZES[self.size].1;
