@@ -1,0 +1,5 @@
+out/
+scene/room.jsonl
+.DS_Store
+__pycache__/
+*.blend1
