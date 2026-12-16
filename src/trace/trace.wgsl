@@ -1,0 +1,378 @@
+// The path tracer. It follows light backwards from the camera, as SketchCraft's does (pt/gpu.wgsl), which this grew from.
+
+struct Params {
+  eye: vec4f,      // w: tan of half the view angle, up and down
+  fwd: vec4f,      // w: width / height
+  right: vec4f,    // w: ground height
+  up: vec4f,       // w: the sky's strength
+  sun: vec4f,      // w: cosine of half the angle it covers
+  sun_e: vec4f,    // w: 1 with a ground
+  ground: vec4f,   // w: the most light one path may bring (keeps bright specks out)
+  size: vec4u,     // width, height, bounces, seed
+  job: vec4u,      // first row, rows, first sample, samples
+  lens: vec4f,     // radius, distance in focus, _, triangles (bits)
+}
+
+@group(0) @binding(0) var<uniform> P: Params;
+@group(0) @binding(1) var<storage, read> nodes: array<vec4f>;   // 2 each: lo + first (bits), hi + count (bits)
+@group(0) @binding(2) var<storage, read> tris: array<vec4f>;    // 3 each: corner + material (bits), two edges
+@group(0) @binding(3) var<storage, read> corners: array<vec4f>; // 4 each: three normals, and three places in the picture
+@group(0) @binding(4) var<storage, read> mats: array<vec4f>;    // MAT each, then one per picture: offset, w, h (bits)
+@group(0) @binding(5) var<storage, read> texels: array<vec2u>;  // three 16-bit parts
+@group(0) @binding(6) var<storage, read_write> sums: array<vec4f>; // 3 each: light + saw the sky, albedo, normal
+
+const PI = 3.14159265358979;
+const TAU = 6.28318530717959;
+const FAR = 1e30;
+const MAT = 4u;
+const NONE = 0xffffffffu;
+const GLASS = 1u;
+const LIGHT = 2u;
+
+// ---- chance
+var<private> rng: u32;
+fn mix32(v: u32) -> u32 {
+  let s = v * 747796405u + 2891336453u;
+  let w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
+  return (w >> 22u) ^ w;
+}
+fn rnd() -> f32 {
+  rng = rng * 747796405u + 2891336453u;
+  let w = ((rng >> ((rng >> 28u) + 4u)) ^ rng) * 277803737u;
+  return f32(((w >> 22u) ^ w) >> 8u) / 16777216.0;
+}
+
+// ---- what a ray meets
+struct Hit { t: f32, tri: u32, u: f32, v: f32 }
+
+fn slab(i: u32, o: vec3f, inv: vec3f, tmax: f32) -> f32 {
+  let a = (nodes[2u * i].xyz - o) * inv;
+  let b = (nodes[2u * i + 1u].xyz - o) * inv;
+  let lo = min(a, b);
+  let hi = max(a, b);
+  let tn = max(lo.x, max(lo.y, lo.z));
+  let tf = min(hi.x, min(hi.y, hi.z));
+  return select(FAR * 4.0, tn, tf >= max(tn, 0.0) && tn < tmax);
+}
+fn away(v: f32) -> f32 { return select(v, select(1e-9, -1e-9, v < 0.0), abs(v) < 1e-9); }
+fn mat_of(tri: u32) -> u32 { return bitcast<u32>(tris[3u * tri].w) * MAT; }
+fn kind_of(tri: u32) -> u32 { return bitcast<u32>(mats[mat_of(tri) + 1u].y); }
+
+/// The nearest hit within `far`. With `shadow` it stops at the first thing that is not glass (t = -1), and otherwise gives
+/// some pane of glass, or nothing.
+fn closest(o: vec3f, d: vec3f, far: f32, shadow: bool) -> Hit {
+  var best = Hit(FAR, NONE, 0.0, 0.0);
+  var tmax = far;
+  if (bitcast<u32>(P.lens.w) == 0u) { return best; }
+  let inv = 1.0 / vec3f(away(d.x), away(d.y), away(d.z));
+  var stack: array<u32, 64>;
+  var sp = 0u;
+  var node = 0u;
+  if (slab(0u, o, inv, far) > FAR) { return best; }
+  loop {
+    let first = bitcast<u32>(nodes[2u * node].w);
+    let count = bitcast<u32>(nodes[2u * node + 1u].w);
+    var next = NONE;
+    if (count > 0u) {
+      for (var i = first; i < first + count; i++) {
+        let a = tris[3u * i].xyz;
+        let e1 = tris[3u * i + 1u].xyz;
+        let e2 = tris[3u * i + 2u].xyz;
+        let p = cross(d, e2);
+        let det = dot(e1, p);
+        if (abs(det) < 1e-12) { continue; }
+        let k = 1.0 / det;
+        let s = o - a;
+        let u = dot(s, p) * k;
+        if (u < 0.0 || u > 1.0) { continue; }
+        let q = cross(s, e1);
+        let v = dot(d, q) * k;
+        if (v < 0.0 || u + v > 1.0) { continue; }
+        let t = dot(e2, q) * k;
+        if (t > 1e-4 && t < tmax) {
+          best = Hit(t, i, u, v);
+          if (!shadow) { tmax = t; } else if (kind_of(i) != GLASS) { return Hit(-1.0, i, u, v); }
+        }
+      }
+    } else {
+      let dl = slab(first, o, inv, tmax);
+      let dr = slab(first + 1u, o, inv, tmax);
+      let l = dl <= FAR;
+      let r = dr <= FAR;
+      if (l && r) {
+        let near_left = dl < dr;
+        next = select(first + 1u, first, near_left);
+        if (sp < 64u) {
+          stack[sp] = select(first, first + 1u, near_left);
+          sp++;
+        }
+      } else if (l) { next = first; } else if (r) { next = first + 1u; }
+    }
+    // a box put aside may lie behind what was hit since
+    while (next == NONE && sp > 0u) {
+      sp--;
+      if (slab(stack[sp], o, inv, tmax) <= FAR) { next = stack[sp]; }
+    }
+    if (next == NONE) { break; }
+    node = next;
+  }
+  return best;
+}
+
+/// what a pane lets through, of the light that isn't mirrored
+fn pane(color: vec3f) -> vec3f { return mix(vec3f(0.96), color, 0.12); }
+/// how much of the light a pane (two surfaces) mirrors, met at this cosine
+fn mirrored(c: f32) -> f32 {
+  let x = clamp(1.0 - c, 0.0, 1.0);
+  let f = 0.04 + 0.96 * x * x * x * x * x;
+  return min(2.0 * f / (1.0 + f), 1.0);
+}
+
+/// light from direction `to`, starting `far` away, reaching `p`: glass lets it through, tinted
+fn visible(p: vec3f, to: vec3f, far: f32) -> vec3f {
+  let any = closest(p, to, far, true);
+  if (any.tri == NONE) { return vec3f(1.0); }
+  if (any.t < 0.0) { return vec3f(0.0); }
+  var o = p;
+  var left = far;
+  var through = vec3f(1.0);
+  for (var i = 0; i < 8; i++) {
+    let h = closest(o, to, left, false);
+    if (h.tri == NONE) { return through; }
+    if (kind_of(h.tri) != GLASS) { return vec3f(0.0); }
+    let n = normalize(cross(tris[3u * h.tri + 1u].xyz, tris[3u * h.tri + 2u].xyz));
+    through *= pane(mats[mat_of(h.tri)].xyz) * (1.0 - mirrored(abs(dot(n, to))));
+    o += to * (h.t + 1e-3);
+    left -= h.t + 1e-3;
+  }
+  return through;
+}
+
+// ---- the surface there
+struct Surf { n: vec3f, ns: vec3f, kind: u32, albedo: vec3f, rough: f32, metal: f32, glow: f32 }
+
+fn texel(i: u32, uv: vec2f) -> vec3f {
+  let head = mats[i];
+  let w = bitcast<u32>(head.y);
+  let h = bitcast<u32>(head.z);
+  let x = min(u32((uv.x - floor(uv.x)) * f32(w)), w - 1u);
+  let y = min(u32((1.0 - (uv.y - floor(uv.y))) * f32(h)), h - 1u);
+  let c = texels[bitcast<u32>(head.x) + y * w + x];
+  return vec3f(f32(c.x & 0xffffu), f32(c.x >> 16u), f32(c.y & 0xffffu)) / 65535.0;
+}
+
+fn surface(h: Hit, d: vec3f) -> Surf {
+  let e1 = tris[3u * h.tri + 1u].xyz;
+  let e2 = tris[3u * h.tri + 2u].xyz;
+  let m = mat_of(h.tri);
+  var s: Surf;
+  s.n = normalize(cross(e1, e2));
+  s.kind = bitcast<u32>(mats[m + 1u].y);
+  let c0 = corners[4u * h.tri];
+  let c1 = corners[4u * h.tri + 1u];
+  let c2 = corners[4u * h.tri + 2u];
+  let c3 = corners[4u * h.tri + 3u];
+  s.ns = normalize(c0.xyz * (1.0 - h.u - h.v) + c1.xyz * h.u + c2.xyz * h.v);
+  // shade the side we see
+  if (dot(s.n, d) > 0.0) { s.n = -s.n; }
+  if (dot(s.ns, s.n) < 0.0) { s.ns = -s.ns; }
+  s.albedo = mats[m].xyz;
+  s.rough = mats[m].w;
+  s.metal = mats[m + 1u].x;
+  s.glow = mats[m + 3u].y;
+  let tex = bitcast<u32>(mats[m + 1u].z);
+  let maps = bitcast<vec4u>(mats[m + 2u]);
+  if (tex == NONE) { return s; }
+  let uv0 = vec2f(c0.w, c1.w);
+  let d1 = vec2f(c2.w, c3.x) - uv0;
+  let d2 = c3.yz - uv0;
+  let uv = uv0 + d1 * h.u + d2 * h.v;
+  s.albedo *= texel(tex, uv);
+  if (maps.x != NONE) { s.rough *= texel(maps.x, uv).y; }
+  if (maps.y != NONE) { s.metal *= texel(maps.y, uv).z; }
+  let det = d1.x * d2.y - d2.x * d1.y;
+  if (maps.z != NONE && abs(det) > 1e-12) {
+    // along the picture, and up it
+    let along = (e1 * d2.y - e2 * d1.y) / det;
+    let upward = (e2 * d1.x - e1 * d2.x) / det;
+    let t = normalize(along - s.ns * dot(along, s.ns));
+    var b = cross(s.ns, t);
+    if (dot(b, upward) < 0.0) { b = -b; }
+    let c = texel(maps.z, uv) * 2.0 - 1.0;
+    let k = mats[m + 1u].w;
+    s.ns = normalize(t * (c.x * k) + b * (c.y * k) + s.ns * max(c.z, 0.05));
+  }
+  return s;
+}
+
+// ---- how it answers light
+struct Frame { t: vec3f, b: vec3f }
+fn basis(n: vec3f) -> Frame {
+  let s = select(-1.0, 1.0, n.z >= 0.0);
+  let a = -1.0 / (s + n.z);
+  let b = n.x * n.y * a;
+  return Frame(vec3f(1.0 + s * n.x * n.x * a, s * b, -s * n.x), vec3f(b, s + n.y * n.y * a, -n.y));
+}
+fn schlick(f0: vec3f, c: f32) -> vec3f {
+  let x = clamp(1.0 - c, 0.0, 1.0);
+  let x2 = x * x;
+  return f0 + (1.0 - f0) * (x2 * x2 * x);
+}
+fn smith(nv: f32, a: f32) -> f32 {
+  let a2 = a * a;
+  return 2.0 * nv / max(nv + sqrt(a2 + (1.0 - a2) * nv * nv), 1e-12);
+}
+/// xyz: the response to light from `wi` seen from `wo`; w: the chance the bounce picks `wi`
+fn bsdf(s: Surf, wo: vec3f, wi: vec3f, p_spec: f32) -> vec4f {
+  let ci = dot(s.ns, wi);
+  if (ci <= 0.0) { return vec4f(0.0); }
+  let a = max(s.rough * s.rough, 0.002);
+  let nwo = max(dot(s.ns, wo), 1e-4);
+  let h = normalize(wi + wo);
+  let nh = max(dot(s.ns, h), 0.0);
+  let hw = max(dot(h, wo), 1e-6);
+  let fr = schlick(mix(vec3f(0.04), s.albedo, s.metal), hw);
+  let a2 = a * a;
+  let k = nh * nh * (a2 - 1.0) + 1.0;
+  let dist = a2 / max(PI * k * k, 1e-12);
+  let spec = fr * (dist * smith(nwo, a) * smith(ci, a) / max(4.0 * nwo * ci, 1e-6));
+  let diffuse = s.albedo * (1.0 - s.metal);
+  return vec4f((1.0 - fr) * diffuse / PI + spec, p_spec * dist * nh / (4.0 * hw) + (1.0 - p_spec) * ci / PI);
+}
+
+fn sky(d: vec3f) -> vec3f {
+  let base = mix(vec3f(0.70, 0.78, 0.90), vec3f(0.18, 0.34, 0.75), sqrt(max(d.z, 0.0)));
+  let g = max(dot(d, P.sun.xyz), 0.0);
+  let g2 = g * g;
+  let g4 = g2 * g2;
+  return (base + vec3f(1.0, 0.9, 0.75) * (g4 * g4 * 0.5)) * 0.55 * P.up.w;
+}
+
+// ---- a path
+struct Path { light: vec3f, albedo: vec3f, normal: vec3f, missed: f32 }
+
+fn capped(l: vec3f) -> vec3f {
+  let top = max(l.x, max(l.y, l.z));
+  return l * select(1.0, P.ground.w / top, top > P.ground.w);
+}
+
+fn trace(o0: vec3f, d0: vec3f) -> Path {
+  var o = o0;
+  var d = d0;
+  var out = Path(vec3f(0.0), vec3f(0.0), vec3f(0.0), 0.0);
+  var beta = vec3f(1.0);
+  var sees_sun = true;
+  var first = true; // nothing but glass so far: the denoiser is told what is behind a window, not the pane
+  var bounce = 0u;
+  for (var step = 0u; step < P.size.z + 8u && bounce < P.size.z; step++) {
+    let hit = closest(o, d, FAR, false);
+    var tg = FAR;
+    if (d.z < -1e-6 && P.sun_e.w > 0.5) { tg = (P.right.w - o.z) / d.z; }
+    var s: Surf;
+    var t = tg;
+    if (hit.tri != NONE && hit.t < tg) {
+      t = hit.t;
+      s = surface(hit, d);
+    } else if (tg > 1e-4 && tg < FAR) {
+      s = Surf(vec3f(0.0, 0.0, 1.0), vec3f(0.0, 0.0, 1.0), 0u, P.ground.xyz, 0.9, 0.0, 0.0);
+    } else {
+      if (step == 0u) { out.missed = 1.0; }
+      var l = sky(d);
+      if (first) { out.albedo = min(l, vec3f(1.0)); }
+      if (sees_sun && dot(d, P.sun.xyz) > P.sun.w) { l += P.sun_e.xyz * 2000.0; }
+      out.light += capped(beta * l);
+      break;
+    }
+    let p = o + d * t;
+    if (s.kind == GLASS) {
+      let f = mirrored(abs(dot(s.n, d)));
+      if (rnd() < f) {
+        d = reflect(d, s.n);
+        first = false;
+        if (step == 0u) { out.normal = s.n; out.albedo = vec3f(1.0); }
+      } else { beta *= pane(s.albedo); }
+      o = p + d * 1e-3;
+      continue;
+    }
+    if (first) {
+      out.albedo = s.albedo;
+      out.normal = s.ns;
+      first = false;
+    }
+    if (s.kind == LIGHT) {
+      out.light += capped(beta * s.albedo * s.glow);
+      break;
+    }
+    let wo = -d;
+    let p_spec = 0.25 + 0.75 * s.metal;
+    // straight from the sun, somewhere on its disk
+    if (dot(s.n, P.sun.xyz) > 0.0) {
+      let f = basis(P.sun.xyz);
+      let r = sqrt(rnd() * (1.0 - P.sun.w * P.sun.w));
+      let turn = TAU * rnd();
+      let to = normalize(P.sun.xyz + (f.t * cos(turn) + f.b * sin(turn)) * r);
+      let ci = dot(s.ns, to);
+      if (ci > 0.0) {
+        let light = P.sun_e.xyz * bsdf(s, wo, to, p_spec).xyz * ci;
+        out.light += capped(beta * light * visible(p + s.n * 1e-3, to, FAR));
+      }
+    }
+    // on to the next surface
+    var wi: vec3f;
+    let f = basis(s.ns);
+    let u1 = rnd();
+    let turn = TAU * rnd();
+    if (rnd() < p_spec) {
+      let a = max(s.rough * s.rough, 0.002);
+      let th = atan(a * sqrt(u1 / max(1.0 - u1, 1e-6)));
+      wi = reflect(d, normalize(f.t * (sin(th) * cos(turn)) + f.b * (sin(th) * sin(turn)) + s.ns * cos(th)));
+      sees_sun = s.rough < 0.15;
+    } else {
+      wi = normalize(f.t * (sqrt(u1) * cos(turn)) + f.b * (sqrt(u1) * sin(turn)) + s.ns * sqrt(max(1.0 - u1, 0.0)));
+      sees_sun = false;
+    }
+    let ci = dot(s.ns, wi);
+    if (ci <= 0.0 || dot(s.n, wi) <= 0.0) { break; }
+    let r = bsdf(s, wo, wi, p_spec);
+    if (r.w < 1e-8) { break; }
+    beta *= r.xyz * (ci / r.w);
+    // most paths with little left to bring stop here; the rest stand in for them
+    if (bounce >= 3u) {
+      let q = min(max(beta.x, max(beta.y, beta.z)), 0.95);
+      if (rnd() > q) { break; }
+      beta /= q;
+    }
+    o = p + s.n * 1e-3;
+    d = wi;
+    bounce++;
+  }
+  return out;
+}
+
+@compute @workgroup_size(8, 4)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+  let x = id.x;
+  let y = P.job.x + id.y;
+  if (x >= P.size.x || id.y >= P.job.y) { return; }
+  let i = y * P.size.x + x;
+  var light = vec4f(0.0);
+  var albedo = vec3f(0.0);
+  var normal = vec3f(0.0);
+  for (var s = P.job.z; s < P.job.z + P.job.w; s++) {
+    rng = mix32(i + mix32(s + mix32(P.size.w)));
+    let px = (f32(x) + rnd()) / f32(P.size.x) * 2.0 - 1.0;
+    let py = 1.0 - (f32(y) + rnd()) / f32(P.size.y) * 2.0;
+    let ray = P.fwd.xyz + P.right.xyz * (px * P.eye.w * P.fwd.w) + P.up.xyz * (py * P.eye.w);
+    let r = P.lens.x * sqrt(rnd());
+    let turn = TAU * rnd();
+    let at = P.right.xyz * (r * cos(turn)) + P.up.xyz * (r * sin(turn));
+    let path = trace(P.eye.xyz + at, normalize(ray * P.lens.y - at));
+    // a number that is none would spread over the picture
+    if (all(path.light < vec3f(1e20)) && all(path.light >= vec3f(0.0))) { light += vec4f(path.light, path.missed); }
+    albedo += path.albedo;
+    normal += path.normal;
+  }
+  sums[3u * i] += light;
+  sums[3u * i + 1u] += vec4f(albedo, 0.0);
+  sums[3u * i + 2u] += vec4f(normal, 0.0);
+}

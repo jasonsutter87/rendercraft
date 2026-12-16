@@ -1,0 +1,128 @@
+//! The path tracer: follows light from the camera back to the sun and the sky, on the graphics card.
+
+mod bvh;
+mod gpu;
+
+pub use bvh::{Bvh, Tri};
+pub use gpu::Card;
+
+use glam::{Vec2, Vec3};
+
+/// How a surface answers light.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum Kind {
+    #[default]
+    Solid,
+    /// a thin pane
+    Glass,
+    /// shines by itself
+    Light,
+}
+
+#[derive(Clone, Debug)]
+pub struct Mat {
+    pub kind: Kind,
+    /// linear; a picture's colours are multiplied by it
+    pub color: Vec3,
+    pub rough: f32,
+    pub metal: f32,
+    /// for `Light`: how bright
+    pub glow: f32,
+    /// indices into `Scene::pictures`
+    pub picture: Option<u32>,
+    pub rough_map: Option<u32>,
+    pub metal_map: Option<u32>,
+    pub normal_map: Option<u32>,
+    pub bumps: f32,
+}
+
+impl Default for Mat {
+    fn default() -> Self {
+        Mat { kind: Kind::Solid, color: Vec3::splat(0.8), rough: 0.6, metal: 0.0, glow: 0.0, picture: None, rough_map: None, metal_map: None, normal_map: None, bumps: 1.0 }
+    }
+}
+
+pub struct Picture {
+    pub w: u32,
+    pub h: u32,
+    /// linear, 0..1
+    pub px: Vec<Vec3>,
+}
+
+/// What a triangle's corners carry.
+#[derive(Clone, Copy)]
+pub struct Corners {
+    pub normals: [Vec3; 3],
+    pub uv: [Vec2; 3],
+}
+
+pub struct Scene {
+    pub bvh: Bvh,
+    /// by `Tri::id`
+    pub corners: Vec<Corners>,
+    pub mats: Vec<Mat>,
+    pub pictures: Vec<Picture>,
+    /// the height the ground is at
+    pub ground_z: f32,
+}
+
+#[derive(Clone, Debug)]
+pub struct Camera {
+    pub eye: Vec3,
+    pub target: Vec3,
+    /// degrees, up and down
+    pub fov: f32,
+    /// the lens's radius (0: everything is sharp)
+    pub lens: f32,
+    /// how far away is sharp (None: the target)
+    pub focus: Option<f32>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Light {
+    /// toward the sun
+    pub sun: Vec3,
+    pub sun_strength: Vec3,
+    /// degrees across; the real one is half a degree
+    pub sun_size: f32,
+    pub sky: f32,
+    /// the ground's colour (None: no ground)
+    pub ground: Option<Vec3>,
+}
+
+impl Default for Light {
+    fn default() -> Self {
+        Light { sun: Vec3::new(0.4, -0.6, 0.7).normalize(), sun_strength: Vec3::new(1.0, 0.94, 0.86) * 2.4, sun_size: 1.0, sky: 1.0, ground: Some(Vec3::new(0.30, 0.30, 0.27)) }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Shot {
+    pub width: u32,
+    pub height: u32,
+    pub bounces: u32,
+    /// the most light one path may bring: higher is truer, lower has fewer bright specks
+    pub cap: f32,
+}
+
+/// Every sample so far, added up for each pixel.
+pub struct Sums {
+    pub width: u32,
+    pub height: u32,
+    pub samples: u32,
+    pub light: Vec<Vec3>,
+    pub albedo: Vec<Vec3>,
+    pub normal: Vec<Vec3>,
+    /// samples that saw the sky
+    pub sky: Vec<f32>,
+}
+
+impl Sums {
+    /// The light of each pixel, without its grain.
+    pub fn clean(&self) -> Vec<Vec3> {
+        let k = 1.0 / self.samples.max(1) as f32;
+        let mean = |v: &[Vec3]| -> Vec<Vec3> { v.iter().map(|c| *c * k).collect() };
+        let normal: Vec<Vec3> = self.normal.iter().map(|n| n.normalize_or_zero()).collect();
+        crate::denoise::clean(&mean(&self.light), &mean(&self.albedo), &normal, self.width as usize, self.height as usize)
+    }
+}

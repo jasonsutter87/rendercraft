@@ -1,0 +1,155 @@
+//! Triangles in a tree of boxes, so a ray meets only the few near it. (From SketchCraft's pt.rs; the card does the looking.)
+
+use glam::Vec3;
+
+#[derive(Clone, Copy)]
+pub struct Tri {
+    pub a: Vec3,
+    pub e1: Vec3,
+    pub e2: Vec3,
+    pub mat: u32,
+    /// its place in the list it was made in: the tree puts triangles in another order
+    pub id: u32,
+}
+
+#[derive(Clone, Copy)]
+pub struct Aabb {
+    pub lo: Vec3,
+    pub hi: Vec3,
+}
+
+impl Aabb {
+    fn empty() -> Self {
+        Aabb { lo: Vec3::splat(f32::MAX), hi: Vec3::splat(f32::MIN) }
+    }
+    fn grow(&mut self, p: Vec3) {
+        self.lo = self.lo.min(p);
+        self.hi = self.hi.max(p);
+    }
+    fn join(&mut self, b: &Aabb) {
+        self.lo = self.lo.min(b.lo);
+        self.hi = self.hi.max(b.hi);
+    }
+    fn area(&self) -> f32 {
+        let d = (self.hi - self.lo).max(Vec3::ZERO);
+        2.0 * (d.x * d.y + d.y * d.z + d.z * d.x)
+    }
+}
+
+pub struct Node {
+    pub b: Aabb,
+    /// leaf: first triangle and count; inner: left child index (right = left + 1), count 0
+    pub start: u32,
+    pub count: u32,
+}
+
+pub struct Bvh {
+    pub nodes: Vec<Node>,
+    pub tris: Vec<Tri>,
+}
+
+impl Bvh {
+    pub fn build(mut tris: Vec<Tri>) -> Bvh {
+        let n = tris.len();
+        let bounds = |t: &Tri| {
+            let mut b = Aabb::empty();
+            b.grow(t.a);
+            b.grow(t.a + t.e1);
+            b.grow(t.a + t.e2);
+            b
+        };
+        let mut boxes: Vec<Aabb> = tris.iter().map(bounds).collect();
+        let mut cent: Vec<Vec3> = boxes.iter().map(|b| (b.lo + b.hi) * 0.5).collect();
+        let mut nodes = vec![Node { b: Aabb::empty(), start: 0, count: n as u32 }];
+        let mut stack = vec![0usize];
+        while let Some(ni) = stack.pop() {
+            let (s, c) = (nodes[ni].start as usize, nodes[ni].count as usize);
+            let mut b = Aabb::empty();
+            let mut cb = Aabb::empty();
+            for i in s..s + c {
+                b.join(&boxes[i]);
+                cb.grow(cent[i]);
+            }
+            nodes[ni].b = b;
+            if c <= 4 {
+                continue;
+            }
+            // binned SAH on the widest centroid axis
+            let ext = cb.hi - cb.lo;
+            let axis = if ext.x >= ext.y && ext.x >= ext.z { 0 } else if ext.y >= ext.z { 1 } else { 2 };
+            if ext[axis] < 1e-7 {
+                continue;
+            }
+            const BINS: usize = 12;
+            let mut bb = [Aabb::empty(); BINS];
+            let mut bc = [0usize; BINS];
+            let bin = |p: Vec3| (((p[axis] - cb.lo[axis]) / ext[axis] * BINS as f32) as usize).min(BINS - 1);
+            for i in s..s + c {
+                let k = bin(cent[i]);
+                bb[k].join(&boxes[i]);
+                bc[k] += 1;
+            }
+            let (mut best, mut best_cost) = (0, f32::MAX);
+            for split in 1..BINS {
+                let (mut l, mut r) = (Aabb::empty(), Aabb::empty());
+                let (mut lc, mut rc) = (0, 0);
+                for k in 0..split {
+                    if bc[k] > 0 {
+                        l.join(&bb[k]);
+                        lc += bc[k];
+                    }
+                }
+                for k in split..BINS {
+                    if bc[k] > 0 {
+                        r.join(&bb[k]);
+                        rc += bc[k];
+                    }
+                }
+                if lc == 0 || rc == 0 {
+                    continue;
+                }
+                let cost = l.area() * lc as f32 + r.area() * rc as f32;
+                if cost < best_cost {
+                    best_cost = cost;
+                    best = split;
+                }
+            }
+            if best == 0 || best_cost >= b.area() * c as f32 {
+                continue; // splitting doesn't pay: leaf
+            }
+            // partition in place
+            let (mut i, mut j) = (s, s + c);
+            while i < j {
+                if bin(cent[i]) < best {
+                    i += 1;
+                } else {
+                    j -= 1;
+                    tris.swap(i, j);
+                    boxes.swap(i, j);
+                    cent.swap(i, j);
+                }
+            }
+            let left = nodes.len();
+            nodes.push(Node { b: Aabb::empty(), start: s as u32, count: (i - s) as u32 });
+            nodes.push(Node { b: Aabb::empty(), start: i as u32, count: (s + c - i) as u32 });
+            nodes[ni].start = left as u32;
+            nodes[ni].count = 0;
+            stack.push(left);
+            stack.push(left + 1);
+        }
+        Bvh { nodes, tris }
+    }
+
+    /// Levels of boxes in boxes.
+    pub fn depth(&self) -> usize {
+        let (mut deepest, mut todo) = (0, vec![(0usize, 1usize)]);
+        while let Some((i, d)) = todo.pop() {
+            let Some(n) = self.nodes.get(i) else { continue };
+            deepest = deepest.max(d);
+            if n.count == 0 && n.start as usize > i {
+                todo.extend([(n.start as usize, d + 1), (n.start as usize + 1, d + 1)]);
+            }
+        }
+        deepest
+    }
+}

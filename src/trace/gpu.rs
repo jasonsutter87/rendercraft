@@ -1,0 +1,247 @@
+//! The tracer's side of the graphics card: sends the scene, and asks for samples a piece at a time (the card also draws the
+//! screen, and Windows stops one that is busy for 2 seconds). Grown from SketchCraft's pt/gpu.rs.
+
+use super::{Camera, Kind, Light, Scene, Shot, Sums};
+use anyhow::{bail, ensure, Context, Result};
+use glam::{Vec3, Vec4};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// How long one piece of work should keep the card.
+const PIECE: Duration = Duration::from_millis(60);
+/// A piece that takes longer than this is given up on.
+const GIVE_UP: Duration = Duration::from_secs(60);
+const NONE: u32 = u32::MAX;
+/// How many boxes the shader can put aside on its way down: its `stack`.
+const STACK: usize = 64;
+
+pub struct Card {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    pipeline: wgpu::ComputePipeline,
+    /// the first thing that went wrong
+    trouble: Arc<Mutex<Option<String>>>,
+    pub name: String,
+}
+
+/// A scene in the card's memory.
+pub struct Uploaded {
+    tables: [wgpu::Buffer; 5],
+    ground_z: f32,
+    triangles: u32,
+}
+
+/// A picture being drawn.
+pub struct Job<'a> {
+    card: &'a Card,
+    group: wgpu::BindGroup,
+    params: wgpu::Buffer,
+    sums: wgpu::Buffer,
+    back: wgpu::Buffer,
+    fixed: Vec<[f32; 4]>,
+    triangles: u32,
+    shot: Shot,
+    samples: u32,
+    /// pixels x samples a piece holds, as last found
+    pace: f64,
+}
+
+/// The futures here are done when they are made (only a browser's take time).
+fn now<T>(f: impl std::future::Future<Output = T>) -> T {
+    let mut f = std::pin::pin!(f);
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    loop {
+        if let std::task::Poll::Ready(v) = f.as_mut().poll(&mut cx) {
+            return v;
+        }
+        std::thread::yield_now();
+    }
+}
+
+fn bits(v: u32) -> f32 {
+    f32::from_bits(v)
+}
+/// Plain numbers as bytes, as the card reads them.
+fn bytes(v: &[[f32; 4]]) -> Vec<u8> {
+    v.iter().flatten().flat_map(|x| x.to_bits().to_le_bytes()).collect()
+}
+fn v4(v: Vec3, w: f32) -> [f32; 4] {
+    [v.x, v.y, v.z, w]
+}
+
+impl Card {
+    /// The fastest card here; a computer without one has a (slow) stand-in on most systems.
+    pub fn open() -> Result<Card> {
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        desc.backends = wgpu::Backends::METAL | wgpu::Backends::DX12 | wgpu::Backends::VULKAN;
+        desc.flags = wgpu::InstanceFlags::empty();
+        let instance = wgpu::Instance::new(desc);
+        let ask = |fallback| now(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, force_fallback_adapter: fallback, ..Default::default() }));
+        let adapter = ask(false).or_else(|_| ask(true)).context("this computer has no graphics card RenderCraft can use")?;
+        let has = adapter.limits();
+        let limits = wgpu::Limits { max_buffer_size: has.max_buffer_size, max_storage_buffer_binding_size: has.max_storage_buffer_binding_size, ..Default::default() };
+        let (device, queue) = now(adapter.request_device(&wgpu::DeviceDescriptor { label: Some("render"), required_limits: limits, ..Default::default() })).context("the graphics card wouldn't start")?;
+        let trouble = Arc::new(Mutex::new(None::<String>));
+        let note = |t: &Arc<Mutex<Option<String>>>, what: String| {
+            t.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(what);
+        };
+        let (a, b) = (trouble.clone(), trouble.clone());
+        device.on_uncaptured_error(Arc::new(move |e| note(&a, e.to_string())));
+        device.set_device_lost_callback(move |_, why| note(&b, why));
+        let source = wgpu::ShaderModuleDescriptor { label: Some("trace"), source: wgpu::ShaderSource::Wgsl(include_str!("trace.wgsl").into()) };
+        // SAFETY: the shader is ours, every index in it comes from the tables `upload` makes (or is held to their size), and
+        // its loops end. The checks this leaves out cost a good part of the time.
+        let module = unsafe { device.create_shader_module_trusted(source, wgpu::ShaderRuntimeChecks::unchecked()) };
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("trace"), layout: None, module: &module, entry_point: Some("main"), compilation_options: Default::default(), cache: None });
+        let card = Card { device, queue, pipeline, trouble, name: adapter.get_info().name };
+        card.fine()?;
+        Ok(card)
+    }
+
+    fn fine(&self) -> Result<()> {
+        match &*self.trouble.lock().unwrap_or_else(|e| e.into_inner()) {
+            Some(what) => bail!("the graphics card: {what}"),
+            None => Ok(()),
+        }
+    }
+
+    fn buffer(&self, data: &[u8], usage: wgpu::BufferUsages) -> Result<wgpu::Buffer> {
+        let size = data.len().max(16).next_multiple_of(16) as u64;
+        let most = self.device.limits().max_storage_buffer_binding_size as u64;
+        ensure!(size <= most, "this model is too big for the graphics card: it needs {} MB in one piece, and {} MB fits", size >> 20, most >> 20);
+        let b = self.device.create_buffer(&wgpu::BufferDescriptor { label: None, size, usage: usage | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        self.queue.write_buffer(&b, 0, data);
+        Ok(b)
+    }
+
+    pub fn upload(&self, s: &Scene) -> Result<Uploaded> {
+        ensure!(s.bvh.depth() <= STACK, "this model is nested too deep to draw");
+        let nodes: Vec<[f32; 4]> = s.bvh.nodes.iter().flat_map(|n| [v4(n.b.lo, bits(n.start)), v4(n.b.hi, bits(n.count))]).collect();
+        let tris: Vec<[f32; 4]> = s.bvh.tris.iter().flat_map(|t| [v4(t.a, bits(t.mat)), v4(t.e1, 0.0), v4(t.e2, 0.0)]).collect();
+        let corners = s.bvh.tris.iter().flat_map(|t| {
+            let c = &s.corners[t.id as usize];
+            [v4(c.normals[0], c.uv[0].x), v4(c.normals[1], c.uv[0].y), v4(c.normals[2], c.uv[1].x), [c.uv[1].y, c.uv[2].x, c.uv[2].y, 0.0]]
+        });
+        let corners: Vec<[f32; 4]> = corners.collect();
+        // the pictures' places come after the materials (4 entries each) in the same table
+        let first = s.mats.len() as u32 * 4;
+        let pic = |i: Option<u32>| bits(i.map_or(NONE, |i| first + i));
+        let mut mats: Vec<[f32; 4]> = Vec::new();
+        for m in &s.mats {
+            let kind = match m.kind {
+                Kind::Solid => 0,
+                Kind::Glass => 1,
+                Kind::Light => 2,
+            };
+            mats.extend([v4(m.color, m.rough), [m.metal, bits(kind), pic(m.picture), m.bumps], [pic(m.rough_map), pic(m.metal_map), pic(m.normal_map), 0.0], [0.0, m.glow, 0.0, 0.0]]);
+        }
+        let mut at = 0u32;
+        let mut texels: Vec<u8> = Vec::new();
+        for p in &s.pictures {
+            mats.push([bits(at), bits(p.w), bits(p.h), 0.0]);
+            at = at.checked_add(p.px.len() as u32).context("the pictures on this model are too big")?;
+            let part = |v: f32| (v.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16;
+            texels.extend(p.px.iter().flat_map(|c| [part(c.x), part(c.y), part(c.z), 0]).flat_map(u16::to_le_bytes));
+        }
+        let st = wgpu::BufferUsages::STORAGE;
+        let tables = [self.buffer(&bytes(&nodes), st)?, self.buffer(&bytes(&tris), st)?, self.buffer(&bytes(&corners), st)?, self.buffer(&bytes(&mats), st)?, self.buffer(&texels, st)?];
+        self.fine()?;
+        Ok(Uploaded { tables, ground_z: s.ground_z, triangles: s.bvh.tris.len() as u32 })
+    }
+
+    pub fn start(&self, up: &Uploaded, camera: &Camera, light: &Light, shot: &Shot) -> Result<Job<'_>> {
+        let (w, h) = (shot.width as usize, shot.height as usize);
+        let size = (w * h * 48) as u64;
+        ensure!(size > 0 && size <= self.device.limits().max_storage_buffer_binding_size as u64, "a picture of {w} x {h} doesn't fit on the graphics card");
+        let make = |usage| self.device.create_buffer(&wgpu::BufferDescriptor { label: None, size, usage, mapped_at_creation: false });
+        let sums = make(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
+        let back = make(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
+        let params = self.buffer(&[0; 160], wgpu::BufferUsages::UNIFORM)?;
+        let parts: Vec<&wgpu::Buffer> = std::iter::once(&params).chain(&up.tables).chain([&sums]).collect();
+        let entries: Vec<_> = parts.iter().enumerate().map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32, resource: b.as_entire_binding() }).collect();
+        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &self.pipeline.get_bind_group_layout(0), entries: &entries });
+
+        let fwd = (camera.target - camera.eye).try_normalize().context("the camera is where it's looking")?;
+        let right = fwd.cross(if fwd.cross(Vec3::Z).length() < 1e-3 { Vec3::Y } else { Vec3::Z }).normalize();
+        let up_ = right.cross(fwd);
+        let fixed = vec![
+            v4(camera.eye, (camera.fov.to_radians() * 0.5).tan()),
+            v4(fwd, w as f32 / h as f32),
+            v4(right, up.ground_z),
+            v4(up_, light.sky),
+            v4(light.sun.normalize(), (light.sun_size.to_radians() * 0.5).cos()),
+            v4(light.sun_strength, if light.ground.is_some() { 1.0 } else { 0.0 }),
+            v4(light.ground.unwrap_or_default(), shot.cap),
+        ];
+        let mut job = Job { card: self, group, params, sums, back, fixed, triangles: up.triangles, shot: shot.clone(), samples: 0, pace: 20_000.0 };
+        job.focus(camera);
+        self.fine()?;
+        Ok(job)
+    }
+
+    /// Wait for what was sent.
+    fn wait(&self) -> Result<()> {
+        if self.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: Some(GIVE_UP) }).is_err() {
+            bail!("the graphics card stopped answering");
+        }
+        self.fine()
+    }
+}
+
+impl Job<'_> {
+    fn focus(&mut self, c: &Camera) {
+        self.fixed.push([c.lens, c.focus.unwrap_or(c.eye.distance(c.target)).max(0.01), 0.0, bits(self.triangles)]);
+    }
+
+    /// Adds `n` samples to every pixel.
+    pub fn add(&mut self, n: u32) -> Result<()> {
+        let (w, h) = (self.shot.width as usize, self.shot.height as usize);
+        let end = self.samples + n;
+        // pieces: some rows of one sample, or whole samples of the picture, as many as `PIECE` allows
+        let mut y = 0;
+        while self.samples < end {
+            let whole = ((self.pace / (w * h) as f64) as u32).clamp(1, end - self.samples);
+            let rows = if y == 0 && self.pace >= (w * h) as f64 { h } else { ((self.pace / w as f64) as usize).max(4).min(h - y) };
+            let samples = if rows == h { whole } else { 1 };
+            let mut p = self.fixed[..7].to_vec();
+            p.push([w as u32, h as u32, self.shot.bounces, 1].map(bits));
+            p.push([y as u32, rows as u32, self.samples, samples].map(bits));
+            p.push(self.fixed[7]);
+            self.card.queue.write_buffer(&self.params, 0, &bytes(&p));
+            let t = Instant::now();
+            let mut enc = self.card.device.create_command_encoder(&Default::default());
+            {
+                let mut c = enc.begin_compute_pass(&Default::default());
+                c.set_pipeline(&self.card.pipeline);
+                c.set_bind_group(0, &self.group, &[]);
+                c.dispatch_workgroups((w as u32).div_ceil(8), (rows as u32).div_ceil(4), 1);
+            }
+            self.card.queue.submit([enc.finish()]);
+            self.card.wait()?;
+            // the next piece: what would take `PIECE` at this speed (not more than 4 times this one: rows differ)
+            let did = (w * rows) as f64 * samples as f64;
+            self.pace = (did * PIECE.as_secs_f64() / t.elapsed().as_secs_f64().max(1e-4)).clamp(did / 8.0, did * 4.0).clamp(1_000.0, 1e9);
+            y += rows;
+            if y >= h {
+                y = 0;
+                self.samples += samples;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn sums(&self) -> Result<Sums> {
+        let mut enc = self.card.device.create_command_encoder(&Default::default());
+        enc.copy_buffer_to_buffer(&self.sums, 0, &self.back, 0, self.back.size());
+        self.card.queue.submit([enc.finish()]);
+        self.back.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        self.card.wait()?;
+        let px: Vec<Vec4> = {
+            let data = self.back.slice(..).get_mapped_range().ok().context("the picture didn't come back from the graphics card")?;
+            data.chunks_exact(16).map(|b| Vec4::from_array(std::array::from_fn(|i| f32::from_le_bytes([b[4 * i], b[4 * i + 1], b[4 * i + 2], b[4 * i + 3]])))).collect()
+        };
+        self.back.unmap();
+        let part = |k: usize| px.iter().skip(k).step_by(3).map(|v| v.truncate()).collect();
+        Ok(Sums { width: self.shot.width, height: self.shot.height, samples: self.samples, light: part(0), albedo: part(1), normal: part(2), sky: px.iter().step_by(3).map(|v| v.w).collect() })
+    }
+}
