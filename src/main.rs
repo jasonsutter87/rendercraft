@@ -27,7 +27,7 @@ rendercraft <model> [options]       draws a picture without one (.sketchcraft, .
   --view NAME           a view saved in the model (the first one if you don't say)
   --eye X,Y,Z --target X,Y,Z --fov DEGREES    or your own (metres)
   --size 1280x720
-  --samples 256         more is slower and has less grain
+  --samples 128         more is slower and has less grain
   --sun DIRECTION,HEIGHT    degrees from north, and above the horizon (if you don't say, it finds a good
                         place: through a window, indoors)
   --exposure 1          2 is twice as bright as it would be, 0.5 half
@@ -56,7 +56,7 @@ fn numbers<T: std::str::FromStr + Copy + Default, const N: usize>(flag: &str, te
 }
 
 fn args() -> Result<Args> {
-    let mut a = Args { model: PathBuf::new(), out: None, view: None, eye: None, target: None, fov: None, size: [1280, 720], samples: 256, sun: None, exposure: 1.0, dark: false, bare: false, window: false };
+    let mut a = Args { model: PathBuf::new(), out: None, view: None, eye: None, target: None, fov: None, size: [1280, 720], samples: 128, sun: None, exposure: 1.0, dark: false, bare: false, window: false };
     let mut given = std::env::args().skip(1);
     while let Some(arg) = given.next() {
         let mut value = || given.next().with_context(|| format!("{arg} needs a value"));

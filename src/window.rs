@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 const SIZES: [(&str, [u32; 2]); 4] = [("1280 × 720", [1280, 720]), ("1920 × 1080", [1920, 1080]), ("2560 × 1440", [2560, 1440]), ("3840 × 2160", [3840, 2160])];
 /// Of the controls.
 const WIDE: f32 = 224.0;
-const QUALITIES: [(&str, u32); 3] = [("Draft", 64), ("Good", 256), ("Best", 1024)];
+const QUALITIES: [(&str, u32); 3] = [("Draft", 32), ("Good", 128), ("Best", 512)];
 
 struct App {
     ask: Sender<Ask>,
@@ -205,8 +205,8 @@ impl App {
         });
     }
 
-    fn look_around(&mut self, ui: &egui::Ui, r: &egui::Response) {
-        let drag = r.drag_delta() / r.rect.height().max(1.0);
+    fn look_around(&mut self, ui: &egui::Ui, r: &egui::Response, frame: egui::Rect) {
+        let drag = r.drag_delta() / frame.height().max(1.0);
         let drag = [drag.x, drag.y];
         let scroll = if r.hovered() { ui.input(|i| i.smooth_scroll_delta().y) } else { 0.0 };
         if drag != [0.0; 2] && r.dragged_by(egui::PointerButton::Primary) {
@@ -235,8 +235,19 @@ impl App {
         let size = t.resolution_vec2();
         let fit = size * (space.width() / size.x).min(space.height() / size.y);
         ui.painter().image(t.id(), egui::Rect::from_center_size(space.center(), fit), egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+        // what will be saved, when there's more than that to see
+        let [w, h] = SIZES[self.size].1;
+        let frame = framed(space.size(), w as f32 / h as f32).0;
+        let frame = egui::Rect::from_center_size(space.center(), frame);
+        if !self.saving() && (fit - frame.size()).abs().max_elem() > 2.0 {
+            let dim = Color32::from_black_alpha(110);
+            let (a, b) = (frame.min, frame.max);
+            for r in [egui::Rect::from_min_max(space.min, egui::pos2(space.max.x, a.y)), egui::Rect::from_min_max(egui::pos2(space.min.x, b.y), space.max), egui::Rect::from_min_max(egui::pos2(space.min.x, a.y), egui::pos2(a.x, b.y)), egui::Rect::from_min_max(egui::pos2(b.x, a.y), egui::pos2(space.max.x, b.y))] {
+                ui.painter().rect_filled(r, 0.0, dim);
+            }
+        }
         if !self.saving() {
-            self.look_around(ui, &r);
+            self.look_around(ui, &r, frame);
         }
     }
 
@@ -246,15 +257,19 @@ impl App {
             return;
         }
         let [w, h] = SIZES[self.size].1;
-        let scale = (space.width() / w as f32).min(space.height() / h as f32) * ctx.pixels_per_point();
-        let full = [w, h].map(|s| ((s as f32 * scale).min(s as f32 * 1280.0 / w as f32) as u32).max(64));
+        let (frame, taller) = framed(space.size(), w as f32 / h as f32);
+        // (as sharp as the screen, up to what keeps up)
+        let scale = ctx.pixels_per_point().min(1280.0 / frame.x.max(1.0));
+        let full = [space.width(), space.height()].map(|s| ((s * scale) as u32).max(64));
         if full != self.asked_for && self.changed.is_none() {
             self.touch(false);
         }
         let Some(since) = self.changed else { return };
         let settled = !self.moving || since.elapsed() > Duration::from_millis(180);
         let size = if settled { full } else { full.map(|s| s.div_ceil(3)) };
-        let w = Wish { camera: self.camera.clone(), light: self.light(), ceiling: self.ceiling, gain: self.brighter.exp2(), size, samples: if settled { 256 } else { 2 }, moving: !settled, save: None };
+        let mut camera = self.camera.clone();
+        camera.fov = (((camera.fov.to_radians() * 0.5).tan() * taller).atan() * 2.0).to_degrees();
+        let w = Wish { camera, light: self.light(), ceiling: self.ceiling, gain: self.brighter.exp2(), size, samples: if settled { 192 } else { 2 }, moving: !settled, save: None };
         let _ = self.ask.send(Ask::Draw(Box::new(w)));
         self.asked_for = full;
         if settled {
@@ -263,6 +278,12 @@ impl App {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
     }
+}
+
+/// The largest picture of shape `aspect` in a space, and how many times taller than it the space is.
+fn framed(space: egui::Vec2, aspect: f32) -> (egui::Vec2, f32) {
+    let w = space.x.min(space.y * aspect).max(1.0);
+    (egui::vec2(w, w / aspect), (space.y * aspect / w).max(1.0))
 }
 
 /// Closer than this to what it looks at, the camera is a person in a room, who turns their head; further off, it goes round.
@@ -353,6 +374,14 @@ mod tests {
             turn(&mut c, [0.0, 0.3]);
         }
         assert!(c.eye.is_finite() && (c.eye.distance(c.target) - 20.0).abs() < 1e-2);
+    }
+
+    #[test]
+    fn the_frame_is_the_picture_that_is_saved() {
+        let (f, taller) = framed(egui::vec2(800.0, 900.0), 16.0 / 9.0);
+        assert_eq!((f, taller), (egui::vec2(800.0, 450.0), 2.0));
+        let (f, taller) = framed(egui::vec2(3200.0, 900.0), 16.0 / 9.0);
+        assert_eq!((f, taller), (egui::vec2(1600.0, 900.0), 1.0));
     }
 
     #[test]
