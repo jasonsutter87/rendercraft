@@ -3,6 +3,7 @@ mod build;
 mod denoise;
 mod look;
 mod model;
+mod surfaces;
 mod trace;
 
 use anyhow::{bail, Context, Result};

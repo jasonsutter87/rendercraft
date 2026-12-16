@@ -1,0 +1,202 @@
+//! What a surface is made of, from what it's called.
+//!
+//! The material's own name says most ("walnut", "castIron"). A material that is only a colour ("#bfd1d4", "dark blue") says
+//! nothing, so then the names of the groups it's in do, from the nearest one out ("Window sink glass", "Pantry knob").
+
+use sketchcraft::model::Material;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Kind {
+    Glow,
+    Mirror,
+    Glass,
+    Leather,
+    Carpet,
+    Cloth,
+    Brass,
+    Chrome,
+    Iron,
+    Metal,
+    Wood,
+    Ceramic,
+    Stone,
+    Concrete,
+    Brick,
+    Plaster,
+    Leaf,
+    Earth,
+    Water,
+    Skin,
+    Rubber,
+    Paint,
+}
+use Kind::*;
+
+/// The first row with a word that fits wins, so the order matters: "glass door" is glass, "stone paint" is stone.
+const MATERIALS: &[(Kind, &str)] = &[
+    (Glow, "glow glowing emissive neon ember flame bulb led"),
+    (Mirror, "mirror"),
+    (Glass, "glass glazing windshield glazed pane"),
+    (Leather, "leather suede"),
+    (Carpet, "carpet rug"),
+    (Cloth, "fabric cloth linen cotton velvet wool canvas upholstery textile curtain drape denim sage charcoal"),
+    (Brass, "brass gold bronze copper"),
+    (Chrome, "chrome stainless polished nickel silver"),
+    (Iron, "iron blackened"),
+    (Metal, "metal steel aluminium aluminum zinc tin galvanized rim"),
+    (Wood, "wood oak walnut pine cedar teak birch maple cherry mahogany ply plywood bamboo timber lumber ash beech hardboard plank planks chipboard"),
+    (Ceramic, "porcelain ceramic glaze tile tiles enamel"),
+    (Stone, "marble granite quartz travertine terrazzo onyx stone slate limestone"),
+    (Concrete, "concrete cement asphalt"),
+    (Brick, "brick bricks"),
+    (Plaster, "plaster drywall stucco ceiling wall walls"),
+    (Leaf, "leaf leaves foliage plant grass hedge blossom cactus flower"),
+    (Earth, "soil dirt mulch gravel sand terracotta clay bark"),
+    (Water, "water"),
+    (Skin, "skin"),
+    (Rubber, "rubber plastic vinyl tire tyre"),
+    (Paint, "paint painted"),
+];
+
+/// What a part is made of when its material is only a colour. Parts are named after what they sit on ("sink drawer pull"),
+/// so a name is read from its last word back: the pull is a pull.
+const PARTS: &[(Kind, &str)] = &[
+    (Glass, "glass pane"),
+    (Mirror, "mirror"),
+    (Chrome, "knob pull handle faucet tap spout hinge lever"),
+    (Iron, "grate burner"),
+    (Cloth, "cushion sofa couch curtain curtains pillow upholstery blanket towel blind valance shade lampshade bedding duvet mattress armchair loveseat"),
+    (Carpet, "rug carpet mat"),
+    (Wood, "floor flooring tabletop shelf"),
+    (Stone, "counter countertop worktop backsplash splash"),
+    (Ceramic, "sink basin toilet bathtub tub vase bowl mug tile tiles"),
+    (Plaster, "wall walls ceiling"),
+    (Leaf, "leaf leaves plant foliage tree shrub hedge bouquet"),
+    (Earth, "pot soil ground"),
+    (Metal, "fridge refrigerator hood range oven dishwasher rim"),
+    (Concrete, "driveway foundation slab walk sidewalk"),
+    (Rubber, "tire tyre"),
+    (Paint, "door cabinet panel drawer raise trim casing baseboard frame mullion box toe window crown"),
+];
+
+const COLOURS: &str = "white black grey gray red green blue yellow orange brown pink purple beige cream navy teal tan ivory dark light pale bright deep signal material color colour default";
+
+/// "castIron", "Cast iron 02" -> cast, iron
+pub fn words(name: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut before = ' ';
+    for c in name.chars() {
+        if c.is_alphabetic() {
+            if !before.is_alphabetic() || (c.is_uppercase() && before.is_lowercase()) {
+                out.push(String::new());
+            }
+            out.last_mut().unwrap().extend(c.to_lowercase());
+        }
+        before = c;
+    }
+    out
+}
+
+fn has(list: &str, word: &str) -> bool {
+    list.split(' ').any(|w| w == word)
+}
+
+fn part(name: &str) -> Option<Kind> {
+    let of = |w: &String| PARTS.iter().find(|(_, list)| has(list, w)).map(|(k, _)| *k);
+    let words = words(name);
+    // "Wall sink lower" is a wall, by the sink
+    if words.first().is_some_and(|w| w == "wall") && words.last().and_then(of).is_none() {
+        return Some(Plaster);
+    }
+    words.iter().rev().find_map(of)
+}
+
+/// For a material (its name, and what the file says about it) on a surface in the groups `names`.
+pub fn kind_of(material: &str, props: Option<&Material>, color: [f32; 3], names: &[String]) -> Kind {
+    if let Some(m) = props {
+        if m.glass == Some(true) {
+            return Glass;
+        }
+        if m.emission.is_some_and(|e| e > 0.0) {
+            return Glow;
+        }
+    }
+    let called = if material.starts_with('#') { vec![] } else { words(material) };
+    if !called.iter().all(|w| has(COLOURS, w)) {
+        let clear = props.is_none_or(|m| m.glass != Some(false));
+        if let Some((k, _)) = MATERIALS.iter().find(|(k, list)| (clear || *k != Glass) && called.iter().any(|w| has(list, w))) {
+            return *k;
+        }
+    }
+    let (rough, metal) = (props.and_then(|m| m.roughness), props.and_then(|m| m.metalness));
+    if metal.is_some_and(|m| m >= 0.5) {
+        return if rough.is_some_and(|r| r < 0.25) { Chrome } else { Metal };
+    }
+    match names.iter().rev().find_map(|n| part(n)) {
+        // a white refrigerator is enamelled, a grey one is steel
+        Some(Metal) if !steely(color) => Paint,
+        Some(k) => k,
+        None => Paint,
+    }
+}
+
+fn steely(c: [f32; 3]) -> bool {
+    let (hi, lo) = (c[0].max(c[1]).max(c[2]), c[0].min(c[1]).min(c[2]));
+    hi - lo < 0.08 && (0.3..0.86).contains(&hi)
+}
+
+/// Is it one thin layer that light comes through: a curtain, a lampshade, a leaf?
+pub fn thin(kind: Kind, names: &[String]) -> bool {
+    match kind {
+        Leaf => true,
+        Cloth | Paint => names.iter().flat_map(|n| words(n)).any(|w| has("curtain curtains drape drapes sheer shade lampshade blind valance lantern", &w)),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn named(material: &str) -> Kind {
+        kind_of(material, None, [0.5; 3], &[])
+    }
+    fn part_of(names: &[&str]) -> Kind {
+        kind_of("#bfd1d4", None, [0.5; 3], &names.iter().map(|n| n.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn names_come_apart() {
+        assert_eq!(words("castIron"), ["cast", "iron"]);
+        assert_eq!(words("Stainless steel 02"), ["stainless", "steel"]);
+        assert_eq!(words("TV stand"), ["tv", "stand"]);
+    }
+
+    #[test]
+    fn the_materials_name_says_it() {
+        for (name, kind) in [("walnut", Wood), ("oak floor", Wood), ("castIron", Iron), ("darkGlass", Glass), ("brass", Brass), ("linen", Cloth), ("Stainless steel", Chrome), ("porcelain", Ceramic), ("Quartz", Stone), ("wall paint", Plaster), ("paintedWhite", Paint), ("signalRed", Paint), ("", Paint)] {
+            assert_eq!(named(name), kind, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_plain_colour_is_what_its_group_is() {
+        for (name, kind) in [("Window sink glass", Glass), ("Sink run 1 drawer pull", Chrome), ("Wall sink lower", Plaster), ("Nook west wall stub", Plaster), ("Floor", Wood), ("Window sink mullion", Paint), ("Sink run 2 door panel", Paint), ("Counter U", Stone)] {
+            assert_eq!(part_of(&[name]), kind, "{name}");
+        }
+        assert_eq!(part_of(&["Sofa", "Seat"]), Cloth);
+        assert_eq!(kind_of("walnut", None, [0.5; 3], &["Sofa".into(), "Leg".into()]), Wood);
+        assert_eq!(kind_of("dark blue", None, [0.1, 0.1, 0.4], &["Sofa".into()]), Cloth);
+    }
+
+    #[test]
+    fn a_white_fridge_is_not_steel() {
+        let fridge = ["Refrigerator".to_string()];
+        assert_eq!((kind_of("", None, [0.94, 0.94, 0.93], &fridge), kind_of("", None, [0.7; 3], &fridge)), (Paint, Metal));
+    }
+
+    #[test]
+    fn light_comes_through_curtains_not_sofas() {
+        assert!(thin(Cloth, &["Curtains".into(), "Panel".into()]) && thin(Cloth, &["Floor lamp".into(), "Shade".into()]) && !thin(Cloth, &["Sofa".into()]));
+    }
+}
