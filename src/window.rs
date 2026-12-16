@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 const SIZES: [(&str, [u32; 2]); 4] = [("1280 × 720", [1280, 720]), ("1920 × 1080", [1920, 1080]), ("2560 × 1440", [2560, 1440]), ("3840 × 2160", [3840, 2160])];
 /// Of the controls.
 const WIDE: f32 = 224.0;
-const QUALITIES: [(&str, u32); 3] = [("Draft", 32), ("Good", 128), ("Best", 512)];
+const QUALITIES: [(&str, u32); 3] = [("Draft", 8), ("Good", 32), ("Best", 128)];
 
 struct App {
     ask: Sender<Ask>,
@@ -33,7 +33,8 @@ struct App {
     size: usize,
     quality: usize,
     picture: Option<TextureHandle>,
-    progress: Option<(u32, u32, bool)>,
+    /// a picture being saved: samples done, of how many, and since when
+    progress: Option<(u32, u32, Instant)>,
     note: Option<(String, bool)>,
     /// something changed: when, and whether it still is changing
     changed: Option<Instant>,
@@ -99,23 +100,27 @@ impl App {
                     self.sun = [to.x.atan2(to.y).to_degrees().rem_euclid(360.0).round(), to.z.asin().to_degrees().round()];
                     self.touch(false);
                 }
-                Tell::Drawn { picture, samples, of, saving } => {
+                Tell::Drawn(picture) => {
                     let size = [picture.width() as usize, picture.height() as usize];
                     let img = egui::ColorImage::from_rgb(size, picture.as_raw());
                     match &mut self.picture {
                         Some(t) => t.set(img, TextureOptions::LINEAR),
                         None => self.picture = Some(ctx.load_texture("picture", img, TextureOptions::LINEAR)),
                     }
-                    self.progress = (samples < of).then_some((samples, of, saving));
                 }
-                Tell::Saved(to) => self.note = Some((format!("Saved {}", to.file_name().unwrap_or_default().to_string_lossy()), false)),
+                Tell::Saving { done, of } => {
+                    if let Some(p) = &mut self.progress {
+                        (p.0, p.1) = (done, of);
+                    }
+                }
+                Tell::Saved(to) => (self.note, self.progress) = (Some((format!("Saved {}", to.file_name().unwrap_or_default().to_string_lossy()), false)), None),
                 Tell::Trouble(what) => (self.note, self.opening, self.progress) = (Some((what, true)), false, None),
             }
         }
     }
 
     fn saving(&self) -> bool {
-        self.progress.is_some_and(|p| p.2)
+        self.progress.is_some()
     }
 
     fn save(&mut self) {
@@ -123,7 +128,7 @@ impl App {
         if let Some(to) = rfd::FileDialog::new().set_file_name(format!("{name}.png")).add_filter("PNG picture", &["png"]).save_file() {
             let samples = QUALITIES[self.quality].1;
             let w = Wish { camera: self.camera.clone(), light: self.light(), ceiling: self.ceiling, gain: self.brighter.exp2(), size: SIZES[self.size].1, samples, moving: false, save: Some(to) };
-            (self.progress, self.note, self.changed) = (Some((0, samples, true)), None, None);
+            (self.progress, self.note, self.changed) = (Some((0, samples, Instant::now())), None, None);
             let _ = self.ask.send(Ask::Draw(Box::new(w)));
         }
     }
@@ -193,8 +198,8 @@ impl App {
                 self.save();
             }
         });
-        if let Some((n, of, true)) = self.progress {
-            ui.add(egui::ProgressBar::new(n as f32 / of as f32).desired_width(WIDE).text(format!("{}%", n * 100 / of.max(1))));
+        if let Some((n, of, since)) = self.progress {
+            ui.add(egui::ProgressBar::new(n as f32 / of as f32).desired_width(WIDE).text(time_left(n, of, since.elapsed().as_secs_f32())));
         }
         if let Some((note, bad)) = &self.note {
             ui.label(RichText::new(note).color(if *bad { Color32::from_rgb(255, 140, 120) } else { Color32::from_rgb(140, 210, 150) }));
@@ -277,6 +282,19 @@ impl App {
         } else {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
+    }
+}
+
+fn time_left(done: u32, of: u32, secs: f32) -> String {
+    if done == 0 {
+        return "Starting…".into();
+    }
+    if done >= of {
+        return "Finishing…".into();
+    }
+    match secs / done as f32 * (of - done) as f32 {
+        s if s < 55.0 => format!("About {:.0} s left", (s / 5.0).ceil() * 5.0),
+        s => format!("About {:.0} min left", (s / 60.0).ceil()),
     }
 }
 
@@ -387,6 +405,14 @@ mod tests {
         assert_eq!((f, taller), (egui::vec2(800.0, 450.0), 2.0));
         let (f, taller) = framed(egui::vec2(3200.0, 900.0), 16.0 / 9.0);
         assert_eq!((f, taller), (egui::vec2(1600.0, 900.0), 1.0));
+    }
+
+    #[test]
+    fn it_says_how_long_is_left() {
+        assert_eq!(time_left(0, 32, 1.0), "Starting…");
+        assert_eq!(time_left(16, 32, 18.0), "About 20 s left");
+        assert_eq!(time_left(8, 32, 30.0), "About 2 min left");
+        assert_eq!(time_left(32, 32, 60.0), "Finishing…");
     }
 
     #[test]

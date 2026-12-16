@@ -126,7 +126,9 @@ pub enum Ask {
 pub enum Tell {
     Opened { name: String, views: Vec<(String, Camera)>, roofless: bool },
     Sun(Vec3),
-    Drawn { picture: RgbImage, samples: u32, of: u32, saving: bool },
+    Drawn(RgbImage),
+    /// how far the picture to keep has come
+    Saving { done: u32, of: u32 },
     Saved(PathBuf),
     Trouble(String),
 }
@@ -189,28 +191,38 @@ fn draw(card: &Card, stage: &Stage, w: &Wish, asks: &Receiver<Ask>, tell: &impl 
     let (_, up) = stage.seen(&w.camera, w.ceiling);
     let exposure = meter(card, up, &w.camera, &w.light, if w.moving { [400, 240] } else { w.size })?;
     let mut job = card.start(up, &w.camera, &w.light, &shot(w.size, exposure))?;
-    let (mut done, mut more) = (0, if w.moving { 2 } else { 4 });
+    let (mut done, mut more) = (0, if w.save.is_some() { 1 } else if w.moving { 2 } else { 4 });
     let mut held: Vec<Ask> = vec![];
     while done < w.samples {
         let n = more.min(w.samples - done);
         job.add(n)?;
         done += n;
         // pictures come further apart as they change less
-        more = (done / 2).clamp(2, 48);
+        more = if w.save.is_some() { 1 } else { (done / 2).clamp(2, 48) };
         let last = done == w.samples;
+        // cleaning up a big picture takes as long as several samples of it: one to keep is cleaned once
+        if w.save.is_some() {
+            if !tell(Tell::Saving { done, of: w.samples }) {
+                return Ok(None);
+            }
+            if let Ok(ask) = asks.try_recv() {
+                held.push(ask);
+            }
+            if !last {
+                continue;
+            }
+        }
         let picture = develop(&job.sums()?, w.gain, (!last).then_some(exposure));
         if let (true, Some(to)) = (last, &w.save) {
             picture.save(to)?;
         }
-        if !tell(Tell::Drawn { picture, samples: done, of: w.samples, saving: w.save.is_some() }) {
+        if !tell(Tell::Drawn(picture)) {
             return Ok(None);
         }
         if w.save.is_none() {
             if let Some(ask) = latest(asks) {
                 return Ok(Some(ask));
             }
-        } else if let Ok(ask) = asks.try_recv() {
-            held.push(ask);
         }
     }
     if let Some(to) = &w.save {
@@ -264,20 +276,24 @@ mod tests {
         ask.send(wish(16, false, Some(to.clone()))).unwrap();
         // asked while it saves: it must wait its turn, not stop it
         ask.send(wish(2, true, None)).unwrap();
-        let mut drawn = 0;
+        let (mut drawn, mut steps) = (0, 0);
         loop {
             match next() {
-                Tell::Drawn { picture, .. } => {
+                Tell::Drawn(picture) => {
                     assert_eq!(picture.dimensions(), (160, 90));
                     drawn += 1;
+                }
+                Tell::Saving { done, of: 16 } => {
+                    steps += 1;
+                    assert_eq!(done, steps);
                 }
                 Tell::Saved(at) => break assert_eq!(at, to),
                 Tell::Trouble(e) => panic!("{e}"),
                 _ => {}
             }
         }
-        assert!(drawn >= 2 && image::open(&to).unwrap().width() == 160);
+        assert!(drawn >= 1 && steps == 16 && image::open(&to).unwrap().width() == 160);
         let _ = std::fs::remove_file(to);
-        assert!(matches!(next(), Tell::Drawn { saving: false, .. }));
+        assert!(matches!(next(), Tell::Drawn(_)));
     }
 }
