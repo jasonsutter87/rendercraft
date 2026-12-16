@@ -10,6 +10,7 @@ mod model;
 mod rooms;
 mod soften;
 mod studio;
+mod style;
 mod sun;
 mod surfaces;
 mod trace;

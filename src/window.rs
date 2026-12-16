@@ -1,26 +1,38 @@
 //! The window: the picture, drawn as you look around in it, and the few things worth changing beside it.
 
 use crate::studio::{self, Ask, Tell, Wish};
+use crate::style::{self, button, colours, heading, hint, strong, Art, WIDE};
 use crate::sun;
 use crate::trace::{Camera, Light};
-use eframe::egui::{self, Align, Color32, Layout, RichText, Sense, TextureHandle, TextureOptions};
+use eframe::egui::{self, Align, Color32, Layout, RichText, Sense, Stroke, TextureHandle, TextureOptions};
 use glam::{Quat, Vec3};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 
 const SIZES: [(&str, [u32; 2]); 4] = [("1280 × 720", [1280, 720]), ("1920 × 1080", [1920, 1080]), ("2560 × 1440", [2560, 1440]), ("3840 × 2160", [3840, 2160])];
-/// Of the controls.
-const WIDE: f32 = 224.0;
-const QUALITIES: [(&str, u32); 3] = [("Draft", 8), ("Good", 32), ("Best", 128)];
+/// Round the controls.
+const EDGE: f32 = 20.0;
+/// To try it out with.
+const EXAMPLE: &[u8] = include_bytes!("../scene/room.sketchcraft");
+const QUALITIES: [(&str, u32, &str); 3] = [("Draft", 8, "Quick, with a little grain"), ("Good", 32, "Right for most pictures"), ("Best", 128, "The cleanest, and the slowest")];
+
+enum Note {
+    Saved(PathBuf),
+    Trouble(String),
+}
 
 struct App {
+    art: Art,
     ask: Sender<Ask>,
     told: Receiver<Tell>,
     name: Option<String>,
     opening: bool,
     views: Vec<(String, Camera)>,
-    view: usize,
+    /// what they look like, once there's been time to draw them
+    small: Vec<Option<TextureHandle>>,
+    /// the one we're at; none after looking round
+    view: Option<usize>,
     camera: Camera,
     /// degrees from north, and above the horizon
     sun: [f32; 2],
@@ -35,7 +47,10 @@ struct App {
     picture: Option<TextureHandle>,
     /// a picture being saved: samples done, of how many, and since when
     progress: Option<(u32, u32, Instant)>,
-    note: Option<(String, bool)>,
+    stopping: bool,
+    note: Option<Note>,
+    /// they've found out how to look round
+    knows: bool,
     /// something changed: when, and whether it still is changing
     changed: Option<Instant>,
     moving: bool,
@@ -43,9 +58,9 @@ struct App {
 }
 
 pub fn open(model: Option<PathBuf>) -> anyhow::Result<()> {
-    let options = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_inner_size([1280.0, 760.0]).with_min_inner_size([760.0, 480.0]).with_drag_and_drop(true).with_icon(icon()), ..Default::default() };
+    let options = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_inner_size([1280.0, 800.0]).with_min_inner_size([760.0, 480.0]).with_drag_and_drop(true).with_icon(icon()), ..Default::default() };
     eframe::run_native("RenderCraft", options, Box::new(|cc| {
-        cc.egui_ctx.set_theme(egui::Theme::Dark);
+        style::dress(&cc.egui_ctx);
         let (tx, told) = std::sync::mpsc::channel();
         let ctx = cc.egui_ctx.clone();
         let ask = studio::start(move |t| {
@@ -54,10 +69,10 @@ pub fn open(model: Option<PathBuf>) -> anyhow::Result<()> {
             heard
         });
         let mut app = App {
-            ask, told, name: None, opening: false, views: vec![], view: 0,
+            art: Art::load(&cc.egui_ctx), ask, told, name: None, opening: false, views: vec![], small: vec![], view: None,
             camera: Camera { eye: Vec3::ZERO, target: Vec3::Y, fov: 45.0, lens: 0.0, focus: None },
             sun: [135.0, 35.0], brighter: 0.0, lamps: true, roofless: false, ceiling: true, size: 1, quality: 1,
-            picture: None, progress: None, note: None, changed: None, moving: false, asked_for: [0, 0],
+            picture: None, progress: None, stopping: false, note: None, knows: false, changed: None, moving: false, asked_for: [0, 0],
         };
         if let Some(m) = model {
             app.load(m);
@@ -69,13 +84,21 @@ pub fn open(model: Option<PathBuf>) -> anyhow::Result<()> {
 
 impl App {
     fn load(&mut self, path: PathBuf) {
-        (self.opening, self.note, self.picture, self.name) = (true, None, None, None);
+        (self.opening, self.note, self.picture, self.name, self.brighter) = (true, None, None, None, 0.0);
         let _ = self.ask.send(Ask::Open(path));
     }
 
     fn pick(&mut self) {
         if let Some(p) = rfd::FileDialog::new().add_filter("Models", &["sketchcraft", "skp", "fbx", "obj"]).pick_file() {
             self.load(p);
+        }
+    }
+
+    fn example(&mut self) {
+        let to = std::env::temp_dir().join("Living room.sketchcraft");
+        match std::fs::write(&to, EXAMPLE) {
+            Ok(()) => self.load(to),
+            Err(e) => self.note = Some(Note::Trouble(format!("The example couldn't be opened: {e}"))),
         }
     }
 
@@ -94,15 +117,20 @@ impl App {
                 Tell::Opened { name, views, roofless } => {
                     self.roofless = roofless;
                     self.camera = views[0].1.clone();
-                    (self.name, self.views, self.view, self.opening) = (Some(name), views, 0, false);
+                    self.small = vec![None; views.len()];
+                    (self.name, self.views, self.view, self.opening) = (Some(name), views, Some(0), false);
                 }
                 Tell::Sun(to) => {
                     self.sun = [to.x.atan2(to.y).to_degrees().rem_euclid(360.0).round(), to.z.asin().to_degrees().round()];
                     self.touch(false);
                 }
+                Tell::Small(i, p) => {
+                    if let Some(s) = self.small.get_mut(i) {
+                        *s = Some(ctx.load_texture(format!("view {i}"), pixels(&p), TextureOptions::LINEAR));
+                    }
+                }
                 Tell::Drawn(picture) => {
-                    let size = [picture.width() as usize, picture.height() as usize];
-                    let img = egui::ColorImage::from_rgb(size, picture.as_raw());
+                    let img = pixels(&picture);
                     match &mut self.picture {
                         Some(t) => t.set(img, TextureOptions::LINEAR),
                         None => self.picture = Some(ctx.load_texture("picture", img, TextureOptions::LINEAR)),
@@ -113,8 +141,12 @@ impl App {
                         (p.0, p.1) = (done, of);
                     }
                 }
-                Tell::Saved(to) => (self.note, self.progress) = (Some((format!("Saved {}", to.file_name().unwrap_or_default().to_string_lossy()), false)), None),
-                Tell::Trouble(what) => (self.note, self.opening, self.progress) = (Some((what, true)), false, None),
+                Tell::Saved(to) => (self.note, self.progress, self.stopping) = (Some(Note::Saved(to)), None, false),
+                Tell::Stopped => {
+                    (self.progress, self.stopping) = (None, false);
+                    self.touch(false);
+                }
+                Tell::Trouble(what) => (self.note, self.opening, self.progress, self.stopping) = (Some(Note::Trouble(what)), false, None, false),
             }
         }
     }
@@ -133,80 +165,157 @@ impl App {
         }
     }
 
-    fn controls(&mut self, ui: &mut egui::Ui) {
-        ui.spacing_mut().item_spacing.y = 6.0;
-        ui.spacing_mut().slider_width = 160.0;
-        ui.add_space(12.0);
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(self.name.as_deref().unwrap_or("RenderCraft")).size(17.0).strong());
+    fn top(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_centered(|ui| {
+            ui.label(RichText::new(self.name.as_deref().unwrap_or("RenderCraft")).font(strong(15.0)));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.add_enabled(!self.saving(), egui::Button::new("Open…")).clicked() {
+                if self.name.is_some() && ui.add_enabled_ui(!self.saving(), |ui| button(ui, Some(&self.art.open), "Open a model", false, None)).inner.clicked() {
                     self.pick();
                 }
             });
         });
-        if self.name.is_none() {
-            return;
-        }
-        ui.add_space(6.0);
-        ui.add_enabled_ui(!self.saving(), |ui| {
-            heading(ui, "View");
-            let before = self.view;
-            egui::ComboBox::from_id_salt("view").width(WIDE).selected_text(self.views.get(self.view).map_or("", |v| &v.0)).show_ui(ui, |ui| {
-                for (i, v) in self.views.iter().enumerate() {
-                    ui.selectable_value(&mut self.view, i, &v.0);
-                }
-            });
-            let back = ui.small_button("Back to this view").clicked();
-            if before != self.view || back {
-                self.camera = self.views[self.view].1.clone();
-                let _ = self.ask.send(Ask::Sun { from: self.camera.clone(), ceiling: self.ceiling });
-            }
-            if slider(ui, "How wide", &mut self.camera.fov, 15.0..=90.0, "°", 0) {
-                self.touch(true);
-            }
+    }
 
-            heading(ui, "Light");
-            let mut moved = slider(ui, "Sun comes from (0 is north)", &mut self.sun[0], 0.0..=360.0, "°", 0);
-            moved |= slider(ui, "Sun height", &mut self.sun[1], 3.0..=85.0, "°", 0);
-            if moved {
-                self.touch(true);
-            }
-            if ui.button("Find a good sun").clicked() {
-                let _ = self.ask.send(Ask::Sun { from: self.camera.clone(), ceiling: self.ceiling });
-            }
-            if ui.checkbox(&mut self.lamps, "Lamps on").changed() {
-                self.touch(false);
-            }
-            if self.roofless && ui.checkbox(&mut self.ceiling, "Ceiling on").on_hover_text("This room was drawn without one. From above, you always see in.").changed() {
-                self.touch(false);
-            }
-            if slider(ui, "Brightness", &mut self.brighter, -3.0..=3.0, "", 1) {
-                self.touch(true);
-            }
+    fn find_sun(&self) {
+        let _ = self.ask.send(Ask::Sun { from: self.camera.clone(), ceiling: self.ceiling });
+    }
 
-            heading(ui, "Picture");
-            egui::ComboBox::from_id_salt("size").width(WIDE).selected_text(SIZES[self.size].0).show_index(ui, &mut self.size, SIZES.len(), |i| SIZES[i].0);
-            ui.horizontal(|ui| {
-                for (i, q) in QUALITIES.iter().enumerate() {
-                    ui.selectable_value(&mut self.quality, i, q.0);
+    fn controls(&mut self, ui: &mut egui::Ui) {
+        ui.set_width(WIDE);
+        heading(ui, if self.views.len() == 1 { "View" } else { "Views" });
+        ui.add_space(2.0);
+        let mut to = None;
+        egui::Grid::new("views").spacing([10.0, 10.0]).show(ui, |ui| {
+            for (i, (name, _)) in self.views.iter().enumerate() {
+                if style::view(ui, name, self.small[i].as_ref(), self.view == Some(i)).clicked() {
+                    to = Some(i);
                 }
-            });
-            ui.add_space(4.0);
-            let button = egui::Button::new(RichText::new("Save picture…").size(15.0).strong().color(Color32::WHITE)).fill(Color32::from_rgb(38, 110, 200));
-            if ui.add_sized([WIDE, 36.0], button).clicked() {
-                self.save();
+                if i % 2 == 1 {
+                    ui.end_row();
+                }
             }
         });
+        if let Some(i) = to {
+            (self.camera, self.view) = (self.views[i].1.clone(), Some(i));
+            self.find_sun();
+        }
+        if slider(ui, "How much you see", &mut self.camera.fov, 15.0..=90.0, "°", 0) {
+            self.touch(true);
+        }
+
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Sun").font(strong(15.0)));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if button(ui, Some(&self.art.sun), "Find a good spot", false, None).clicked() {
+                    self.find_sun();
+                }
+            });
+        });
+        if style::sky(ui, &mut self.sun) {
+            self.touch(true);
+        }
+        if slider(ui, "Brightness", &mut self.brighter, -3.0..=3.0, "", 1) {
+            self.touch(true);
+        }
+        if style::row(ui, &self.art.lamp, "Lamps", |ui| style::switch(ui, &mut self.lamps, "Lamps")).changed() {
+            self.touch(false);
+        }
+        if self.roofless && style::row(ui, &self.art.ceiling, "Ceiling", |ui| style::switch(ui, &mut self.ceiling, "Ceiling").on_hover_text("This room was drawn without one. From above, you always see in.")).changed() {
+            self.touch(false);
+        }
+
+        heading(ui, "Picture");
+        style::row(ui, &self.art.size, "Size", |ui| egui::ComboBox::from_id_salt("size").width(124.0).selected_text(SIZES[self.size].0).show_index(ui, &mut self.size, SIZES.len(), |i| SIZES[i].0));
+        style::choose(ui, &mut self.quality, &QUALITIES.map(|q| q.0));
+        hint(ui, QUALITIES[self.quality].2);
+        ui.add_space(12.0);
+    }
+
+    /// At the foot of the controls: saving, and how it went.
+    fn finish(&mut self, ui: &mut egui::Ui) {
+        let c = colours(ui);
+        match &self.note {
+            Some(Note::Saved(to)) => {
+                ui.horizontal(|ui| {
+                    ui.add(egui::Image::new((self.art.done.id(), egui::Vec2::splat(18.0))).tint(c.good));
+                    ui.add(egui::Label::new(RichText::new(format!("Saved {}", to.file_name().unwrap_or_default().to_string_lossy())).color(c.good)).truncate());
+                });
+                if button(ui, None, "Show it in its folder", false, Some(WIDE)).clicked() {
+                    show_file(to);
+                }
+            }
+            Some(Note::Trouble(what)) if self.name.is_some() => {
+                trouble(ui, &self.art, what);
+            }
+            _ => {}
+        }
         if let Some((n, of, since)) = self.progress {
-            ui.add(egui::ProgressBar::new(n as f32 / of as f32).desired_width(WIDE).text(time_left(n, of, since.elapsed().as_secs_f32())));
+            ui.horizontal(|ui| {
+                ui.add(egui::Image::new((self.art.raccoon.id(), egui::Vec2::splat(64.0))));
+                ui.vertical(|ui| {
+                    ui.add_space(12.0);
+                    ui.label(RichText::new(if self.stopping { "Stopping…".into() } else { time_left(n, of, since.elapsed().as_secs_f32()) }).font(strong(15.0)));
+                    let (bar, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 6.0), Sense::hover());
+                    ui.painter().rect_filled(bar, 3.0, c.border);
+                    let part = ui.ctx().animate_value_with_time(egui::Id::unique("saved so far"), n as f32 / of.max(1) as f32, 0.3);
+                    ui.painter().rect_filled(bar.with_max_x(egui::lerp(bar.x_range(), part)), 3.0, style::SUN);
+                });
+            });
+            if ui.add_enabled_ui(!self.stopping, |ui| button(ui, None, "Stop", false, Some(WIDE))).inner.clicked() {
+                self.stopping = true;
+                let _ = self.ask.send(Ask::Stop);
+            }
+        } else if ui.add_enabled_ui(self.picture.is_some(), |ui| button(ui, Some(&self.art.save), "Save picture", true, Some(WIDE))).inner.clicked() {
+            self.save();
         }
-        if let Some((note, bad)) = &self.note {
-            ui.label(RichText::new(note).color(if *bad { Color32::from_rgb(255, 140, 120) } else { Color32::from_rgb(140, 210, 150) }));
+    }
+
+    /// Before there's a model.
+    fn welcome(&mut self, ui: &mut egui::Ui) {
+        let c = colours(ui);
+        let space = ui.available_rect_before_wrap();
+        let dropping = ui.input(|i| !i.raw.hovered_files.is_empty());
+        if dropping {
+            ui.painter().rect_stroke(space.shrink(16.0), 8.0, Stroke::new(3.0, c.brand), egui::StrokeKind::Inside);
         }
-        ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-            ui.add_space(10.0);
-            ui.label(RichText::new("Drag to look around.\nScroll to walk in and out.\nRight-drag to step sideways.").small().weak());
+        // he stands on the bottom edge
+        let tall = (space.height() * 0.52).min(380.0);
+        if space.width() > 700.0 {
+            let him = egui::Rect::from_min_size(egui::pos2(space.right() - tall - space.width() * 0.06, space.bottom() - tall), egui::Vec2::splat(tall));
+            // in a beam of light, slanting as it does in the logo
+            let (from, wide, down) = (him.center().x - space.height() * 0.62, tall * 1.15, space.height());
+            let beam = [[from - wide * 0.5, 0.0], [from + wide * 0.5, 0.0], [from + wide * 0.5 + down, down], [from - wide * 0.5 + down, down]].map(|[x, y]| egui::pos2(x, space.top() + y));
+            ui.painter().with_clip_rect(space).add(egui::Shape::convex_polygon(beam.to_vec(), if ui.visuals().dark_mode { Color32::from_rgb(33, 62, 116) } else { c.surface }, Stroke::NONE));
+            ui.painter().image(self.art.raccoon.id(), him, style::WHOLE, Color32::WHITE);
+        }
+        let left = space.left() + (space.width() * 0.08).clamp(24.0, 110.0);
+        let body = egui::Rect::from_min_max(egui::pos2(left, space.top() + (space.height() * 0.5 - 190.0).max(24.0)), egui::pos2((left + 560.0).min(space.right() - 24.0), space.bottom()));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
+            let title = if self.opening { "Opening your model…" } else if dropping { "Drop it here." } else { "Your model,\nin good light." };
+            ui.label(RichText::new(title).font(strong(60.0)).color(c.text).line_height(Some(60.0)).extra_letter_spacing(-2.4));
+            ui.add_space(12.0);
+            if self.opening {
+                ui.label(RichText::new("A big one can take a minute.").size(18.0).color(c.muted));
+                return;
+            }
+            ui.label(RichText::new("Open a model from SketchCraft or SketchUp, and see it the way it would really look.").size(18.0).color(c.muted));
+            ui.add_space(14.0);
+            ui.horizontal(|ui| {
+                if button(ui, Some(&self.art.open), "Open a model", true, None).clicked() {
+                    self.pick();
+                }
+                ui.add_space(4.0);
+                if ui.scope_builder(egui::UiBuilder::new(), |ui| tall_button(ui, "Try the example room")).inner.clicked() {
+                    self.example();
+                }
+            });
+            ui.add_space(8.0);
+            hint(ui, "Or drop a file here: .sketchcraft, .skp, .fbx or .obj");
+            if let Some(Note::Trouble(what)) = &self.note {
+                ui.add_space(10.0);
+                trouble(ui, &self.art, what);
+            }
         });
     }
 
@@ -223,6 +332,7 @@ impl App {
         } else {
             return;
         }
+        (self.view, self.knows) = (None, true);
         self.touch(true);
     }
 
@@ -230,11 +340,7 @@ impl App {
         let space = ui.available_rect_before_wrap();
         let r = ui.allocate_rect(space, Sense::click_and_drag());
         let Some(t) = self.picture.clone() else {
-            let text = if self.opening { "Opening…" } else if self.name.is_some() { "Drawing…" } else { "Open a model, or drop one here" };
-            ui.painter().text(space.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(20.0), Color32::from_gray(150));
-            if !self.opening && self.name.is_none() && r.clicked() {
-                self.pick();
-            }
+            ui.painter().text(space.center(), egui::Align2::CENTER_CENTER, "Letting the light in…", strong(20.0), Color32::from_rgb(185, 196, 208));
             return;
         };
         let size = t.resolution_vec2();
@@ -253,6 +359,13 @@ impl App {
         }
         if !self.saving() {
             self.look_around(ui, &r, frame);
+            let shown = ui.ctx().animate_bool_with_time(egui::Id::unique("how to look round"), !self.knows, 0.4);
+            if shown > 0.0 {
+                let words = ui.painter().layout_no_wrap("Drag to look around, scroll to walk, right-drag to step sideways".into(), egui::FontId::proportional(14.0), Color32::WHITE.gamma_multiply(shown));
+                let at = egui::Rect::from_center_size(egui::pos2(space.center().x, space.bottom() - 34.0), words.size() + egui::vec2(28.0, 16.0));
+                ui.painter().rect_filled(at, 4.0, style::NIGHT.gamma_multiply(0.92 * shown));
+                ui.painter().galley(at.min + egui::vec2(14.0, 8.0), words, Color32::WHITE);
+            }
         }
     }
 
@@ -348,14 +461,50 @@ fn walk(c: &mut Camera, part: f32) {
     }
 }
 
-fn slider<N: egui::emath::Numeric>(ui: &mut egui::Ui, name: &str, value: &mut N, range: std::ops::RangeInclusive<N>, unit: &str, decimals: usize) -> bool {
-    ui.label(RichText::new(name).small().weak());
-    ui.add(egui::Slider::new(value, range).suffix(unit).fixed_decimals(decimals)).changed()
+fn pixels(p: &image::RgbImage) -> egui::ColorImage {
+    egui::ColorImage::from_rgb([p.width() as usize, p.height() as usize], p.as_raw())
 }
 
-fn heading(ui: &mut egui::Ui, text: &str) {
-    ui.add_space(10.0);
-    ui.label(RichText::new(text).strong());
+/// A name with the number at the other end, and the slider under them.
+fn slider(ui: &mut egui::Ui, name: &str, value: &mut f32, range: std::ops::RangeInclusive<f32>, unit: &str, decimals: usize) -> bool {
+    ui.add_space(4.0);
+    ui.allocate_ui_with_layout(egui::vec2(WIDE, 18.0), Layout::left_to_right(Align::Center), |ui| {
+        ui.label(name);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| hint(ui, &format!("{:.*}{unit}", decimals, *value)));
+    });
+    ui.spacing_mut().slider_width = WIDE;
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = 20.0;
+        ui.add(egui::Slider::new(value, range).show_value(false).step_by(0.1_f64.powi(decimals as i32)))
+    })
+    .inner
+    .changed()
+}
+
+/// Beside the main one.
+fn tall_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    let font = strong(15.0);
+    ui.add(egui::Button::new(RichText::new(text).font(font)).min_size(egui::vec2(0.0, 44.0)))
+}
+
+fn trouble(ui: &mut egui::Ui, art: &Art, what: &str) {
+    let c = colours(ui);
+    ui.horizontal_top(|ui| {
+        ui.add(egui::Image::new((art.warning.id(), egui::Vec2::splat(18.0))).tint(c.bad));
+        ui.add(egui::Label::new(RichText::new(what).color(c.bad)).wrap());
+    });
+}
+
+/// In Finder, Explorer or whatever there is.
+fn show_file(at: &Path) {
+    use std::process::Command;
+    let _ = if cfg!(target_os = "macos") {
+        Command::new("open").arg("-R").arg(at).spawn()
+    } else if cfg!(windows) {
+        Command::new("explorer").arg("/select,").arg(at).spawn()
+    } else {
+        Command::new("xdg-open").arg(at.parent().unwrap_or(at)).spawn()
+    };
 }
 
 impl eframe::App for App {
@@ -365,8 +514,22 @@ impl eframe::App for App {
         if let Some(p) = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf())).filter(|_| !self.saving()) {
             self.load(p);
         }
-        egui::Panel::right("controls").resizable(false).exact_size(WIDE + 32.0).frame(egui::Frame::side_top_panel(&ctx.global_style()).inner_margin(egui::Margin::symmetric(16, 4))).show(ui, |ui| self.controls(ui));
-        let frame = egui::Frame::NONE.fill(Color32::from_gray(18));
+        let c = colours(ui);
+        let pad = |x: f32, y: f32| egui::Margin::symmetric(x as i8, y as i8);
+        egui::Panel::top("top").exact_size(52.0).frame(egui::Frame::NONE.fill(c.surface).inner_margin(pad(EDGE, 0.0))).show(ui, |ui| self.top(ui));
+        if self.name.is_none() {
+            egui::CentralPanel::default().frame(egui::Frame::NONE.fill(c.bg)).show(ui, |ui| self.welcome(ui));
+            return;
+        }
+        egui::Panel::right("controls").resizable(false).exact_size(WIDE + 2.0 * EDGE).frame(egui::Frame::NONE.fill(c.panel)).show(ui, |ui| {
+            egui::Panel::bottom("finish").resizable(false).frame(egui::Frame::NONE.fill(c.panel).inner_margin(pad(EDGE, 16.0))).show(ui, |ui| self.finish(ui));
+            egui::CentralPanel::default().frame(egui::Frame::NONE.fill(c.panel)).show(ui, |ui| {
+                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                    egui::Frame::NONE.inner_margin(pad(EDGE, 4.0)).show(ui, |ui| ui.add_enabled_ui(!self.saving(), |ui| self.controls(ui)));
+                });
+            });
+        });
+        let frame = egui::Frame::NONE.fill(style::NIGHT);
         let space = egui::CentralPanel::default().frame(frame).show(ui, |ui| {
             let space = ui.available_rect_before_wrap();
             self.stage(ui);

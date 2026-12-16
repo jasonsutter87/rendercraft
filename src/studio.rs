@@ -119,6 +119,8 @@ pub struct Wish {
 pub enum Ask {
     Open(PathBuf),
     Draw(Box<Wish>),
+    /// never mind the picture that's being saved
+    Stop,
     /// a good place for the sun, seen from here
     Sun { from: Camera, ceiling: bool },
 }
@@ -127,10 +129,35 @@ pub enum Tell {
     Opened { name: String, views: Vec<(String, Camera)>, roofless: bool },
     Sun(Vec3),
     Drawn(RgbImage),
+    /// what one of the views looks like
+    Small(usize, RgbImage),
     /// how far the picture to keep has come
     Saving { done: u32, of: u32 },
     Saved(PathBuf),
+    Stopped,
     Trouble(String),
+}
+
+/// A small picture of one of the views, in the light it would be seen in.
+fn small(card: &Card, stage: &Stage, view: usize) -> Result<RgbImage> {
+    let camera = &stage.views[view].1;
+    let (scene, up) = stage.seen(camera, true);
+    let light = Light { sun: sun::place(scene, camera, ASPECT).sun, ..Default::default() };
+    let size = [256, 144];
+    let exposure = meter(card, up, camera, &light, size)?;
+    let mut job = card.start(up, camera, &light, &shot(size, exposure))?;
+    job.add(16)?;
+    Ok(develop(&job.sums()?, 1.0, Some(exposure)))
+}
+
+/// The next of those, if there is one; a view that can't be drawn just goes without.
+fn next_small(card: &Card, stage: &Stage, seen: &mut usize, tell: &impl Fn(Tell) -> bool) {
+    if *seen < stage.views.len() {
+        if let Ok(p) = small(card, stage, *seen) {
+            tell(Tell::Small(*seen, p));
+        }
+        *seen += 1;
+    }
 }
 
 /// Runs until the window is gone.
@@ -144,15 +171,30 @@ pub fn run(asks: Receiver<Ask>, tell: impl Fn(Tell) -> bool) {
     };
     let mut stage: Option<Stage> = None;
     let mut wish: Option<Wish> = None;
+    // how many of its views there are small pictures of
+    let mut seen = 0;
     loop {
         if wish.is_none() || stage.is_none() {
-            let Ok(ask) = asks.recv() else { return };
-            hear(ask, &card, &mut stage, &mut wish, &tell);
+            let ask = match &stage {
+                Some(s) if seen < s.views.len() => match asks.try_recv() {
+                    Ok(ask) => ask,
+                    Err(TryRecvError::Empty) => {
+                        next_small(&card, s, &mut seen, &tell);
+                        continue;
+                    }
+                    Err(TryRecvError::Disconnected) => return,
+                },
+                _ => match asks.recv() {
+                    Ok(ask) => ask,
+                    Err(_) => return,
+                },
+            };
+            hear(ask, &card, &mut stage, &mut wish, &mut seen, &tell);
             continue;
         }
         let (Some(s), Some(w)) = (&stage, &wish) else { continue };
-        match draw(&card, s, w, &asks, &tell) {
-            Ok(Some(ask)) => hear(ask, &card, &mut stage, &mut wish, &tell),
+        match draw(&card, s, w, &mut seen, &asks, &tell) {
+            Ok(Some(ask)) => hear(ask, &card, &mut stage, &mut wish, &mut seen, &tell),
             Ok(None) => wish = None,
             Err(e) => {
                 wish = None;
@@ -164,9 +206,10 @@ pub fn run(asks: Receiver<Ask>, tell: impl Fn(Tell) -> bool) {
     }
 }
 
-fn hear(ask: Ask, card: &Card, stage: &mut Option<Stage>, wish: &mut Option<Wish>, tell: &impl Fn(Tell) -> bool) {
+fn hear(ask: Ask, card: &Card, stage: &mut Option<Stage>, wish: &mut Option<Wish>, seen: &mut usize, tell: &impl Fn(Tell) -> bool) {
     match ask {
         Ask::Draw(w) => *wish = Some(*w),
+        Ask::Stop => {}
         Ask::Sun { from, ceiling } => {
             if let Some(s) = stage {
                 tell(Tell::Sun(sun::place(s.seen(&from, ceiling).0, &from, ASPECT).sun));
@@ -177,7 +220,7 @@ fn hear(ask: Ask, card: &Card, stage: &mut Option<Stage>, wish: &mut Option<Wish
                 let first = s.views[0].1.clone();
                 tell(Tell::Opened { name: path.file_stem().unwrap_or_default().to_string_lossy().into_owned(), views: s.views.clone(), roofless: s.closed.is_some() });
                 tell(Tell::Sun(sun::place(s.seen(&first, true).0, &first, ASPECT).sun));
-                (*stage, *wish) = (Some(s), None);
+                (*stage, *wish, *seen) = (Some(s), None, 0);
             }
             Err(e) => {
                 tell(Tell::Trouble(format!("{e:#}")));
@@ -187,7 +230,7 @@ fn hear(ask: Ask, card: &Card, stage: &mut Option<Stage>, wish: &mut Option<Wish
 }
 
 /// Draws until it's done (None), or something else is asked for. A picture to keep is finished first.
-fn draw(card: &Card, stage: &Stage, w: &Wish, asks: &Receiver<Ask>, tell: &impl Fn(Tell) -> bool) -> Result<Option<Ask>> {
+fn draw(card: &Card, stage: &Stage, w: &Wish, seen: &mut usize, asks: &Receiver<Ask>, tell: &impl Fn(Tell) -> bool) -> Result<Option<Ask>> {
     let (_, up) = stage.seen(&w.camera, w.ceiling);
     let exposure = meter(card, up, &w.camera, &w.light, if w.moving { [400, 240] } else { w.size })?;
     let mut job = card.start(up, &w.camera, &w.light, &shot(w.size, exposure))?;
@@ -205,8 +248,13 @@ fn draw(card: &Card, stage: &Stage, w: &Wish, asks: &Receiver<Ask>, tell: &impl 
             if !tell(Tell::Saving { done, of: w.samples }) {
                 return Ok(None);
             }
-            if let Ok(ask) = asks.try_recv() {
-                held.push(ask);
+            match asks.try_recv() {
+                Ok(Ask::Stop) if !last => {
+                    tell(Tell::Stopped);
+                    return Ok(None);
+                }
+                Ok(ask) => held.push(ask),
+                Err(_) => {}
             }
             if !last {
                 continue;
@@ -222,6 +270,9 @@ fn draw(card: &Card, stage: &Stage, w: &Wish, asks: &Receiver<Ask>, tell: &impl 
         if w.save.is_none() {
             if let Some(ask) = latest(asks) {
                 return Ok(Some(ask));
+            }
+            if !w.moving && done >= 12 {
+                next_small(card, stage, seen, tell);
             }
         }
     }
@@ -261,7 +312,14 @@ mod tests {
         }
         let (tx, told) = std::sync::mpsc::channel();
         let ask = start(move |t| tx.send(t).is_ok());
-        let next = || told.recv_timeout(std::time::Duration::from_secs(60)).expect("an answer");
+        let all = || told.recv_timeout(std::time::Duration::from_secs(60)).expect("an answer");
+        let pictures = std::cell::Cell::new(0);
+        let next = || loop {
+            match all() {
+                Tell::Small(..) => pictures.set(pictures.get() + 1),
+                other => break other,
+            }
+        };
         ask.send(Ask::Open("scene/nothing.sketchcraft".into())).unwrap();
         assert!(matches!(next(), Tell::Trouble(_)));
         ask.send(Ask::Open("scene/room.sketchcraft".into())).unwrap();
@@ -293,7 +351,13 @@ mod tests {
             }
         }
         assert!(drawn >= 1 && steps == 16 && image::open(&to).unwrap().width() == 160);
-        let _ = std::fs::remove_file(to);
+        let _ = std::fs::remove_file(&to);
         assert!(matches!(next(), Tell::Drawn(_)));
+        // and changing one's mind
+        ask.send(wish(500, false, Some(to.clone()))).unwrap();
+        assert!(matches!(next(), Tell::Saving { .. }));
+        ask.send(Ask::Stop).unwrap();
+        while !matches!(next(), Tell::Stopped) {}
+        assert!(!to.exists());
     }
 }
