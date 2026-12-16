@@ -4,7 +4,7 @@
 import bpy, json, math, pathlib, sys
 from mathutils import Vector
 
-HERE = pathlib.Path(__file__).resolve().parent
+HERE = pathlib.Path(__file__).resolve().parent.parent
 step, png, *rest = sys.argv[sys.argv.index("--") + 1:]
 step, samples = int(step), int(rest[0]) if rest else 192
 cfg = json.loads((HERE / "scene/view.json").read_text())

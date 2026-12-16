@@ -2,7 +2,7 @@
 (CC0), unchanged; only the room's shell is written here."""
 import base64, json, pathlib, subprocess
 
-HERE = pathlib.Path(__file__).parent
+HERE = pathlib.Path(__file__).resolve().parent.parent
 SITE = HERE.parent / "trysketchcraft/static/warehouse"
 REPO = HERE.parent / "sketchcraft"
 out = []
