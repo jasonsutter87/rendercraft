@@ -14,8 +14,11 @@ It opens `.sketchcraft`, `.skp`, `.fbx` and `.obj` files.
 Needs [Rust](https://rustup.rs) to build.
 
 ```sh
-cargo run --release -- scene/room.sketchcraft
+cargo run --release                                  # the window: open a model, look around, save a picture
+cargo run --release -- scene/room.sketchcraft        # or straight to a picture
 ```
+
+![The window](docs/window.png)
 
 `--help` lists the rest: your own camera, size, sun and brightness.
 
@@ -30,7 +33,10 @@ cargo run --release -- scene/room.sketchcraft
 - [x] light the lamps
 - [x] softer edges and plumper cushions
 - [x] a better sky and ground outdoors
-- [ ] a window to do it all in
+- [x] a window to do it all in
+- [ ] an app to download (Mac, Windows, Linux)
+- [ ] detailed furniture and trees in place of simple ones
+- [ ] light a scene with a model's own HDRI
 
 ## Credits
 
