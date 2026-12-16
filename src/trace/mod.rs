@@ -46,6 +46,9 @@ impl Default for Mat {
     }
 }
 
+/// The thing the ground is.
+pub const GROUND: u32 = u32::MAX;
+
 pub struct Picture {
     pub w: u32,
     pub h: u32,
@@ -84,6 +87,8 @@ pub struct Scene {
     pub bvh: Bvh,
     /// by `Tri::id`
     pub corners: Vec<Corners>,
+    /// which thing each triangle is part of (or `GROUND`), by `Tri::id`
+    pub things: Vec<u32>,
     pub mats: Vec<Mat>,
     pub pictures: Vec<Picture>,
 }

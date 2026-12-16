@@ -38,25 +38,26 @@ fn sphere(n: usize) -> impl Iterator<Item = Vec3> {
     })
 }
 
-/// The points in view, just off the surface, with the side it shows.
-fn in_view(s: &Scene, c: &Camera, aspect: f32) -> Vec<(Vec3, Vec3)> {
+/// Rays through a picture, `w` across and `h` down.
+pub fn rays(c: &Camera, aspect: f32, w: usize, h: usize) -> impl Iterator<Item = Vec3> {
     let fwd = (c.target - c.eye).normalize_or(Vec3::Y);
     let right = fwd.cross(if fwd.cross(Vec3::Z).length() < 1e-3 { Vec3::Y } else { Vec3::Z }).normalize();
     let view = Mat3::from_cols(right, right.cross(fwd), fwd);
     let tan = (c.fov.to_radians() * 0.5).tan();
-    let (w, h) = (40, 24);
-    let rays = (0..w * h).map(|i| {
+    (0..w * h).map(move |i| {
         let (x, y) = (((i % w) as f32 + 0.5) / w as f32 * 2.0 - 1.0, ((i / w) as f32 + 0.5) / h as f32 * 2.0 - 1.0);
         (view * Vec3::new(x * tan * aspect, y * tan, 1.0)).normalize()
-    });
-    let seen = rays.filter_map(|d| {
-        // (the ground is the last thing added, and its sides are kilometres long)
-        let ground = |t: &crate::trace::Tri| t.e1.length_squared() > 1e7;
+    })
+}
+
+/// The points in view, just off the surface, with the side it shows.
+fn in_view(s: &Scene, c: &Camera, aspect: f32) -> Vec<(Vec3, Vec3)> {
+    let seen = rays(c, aspect, 40, 24).filter_map(|d| {
         let mut o = c.eye;
         for _ in 0..8 {
             let (t, i) = s.bvh.hit(o, d)?;
             let tri = &s.bvh.tris[i];
-            if ground(tri) {
+            if s.things[tri.id as usize] == crate::trace::GROUND {
                 return None;
             }
             o += d * t;

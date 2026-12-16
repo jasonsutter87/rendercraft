@@ -270,7 +270,7 @@ mod tests {
                 corners.push(Corners { normals: [e1.cross(e2).normalize(); 3], uv: Default::default() });
             }
         }
-        let up = card.upload(&Scene { bvh: Bvh::build(tris), lamps, corners, mats, pictures: vec![] }).unwrap();
+        let up = card.upload(&Scene { bvh: Bvh::build(tris), lamps, things: vec![], corners, mats, pictures: vec![] }).unwrap();
         let mut job = card.start(&up, &camera, &light, &Shot { width: 32, height: 32, bounces: 40, cap: f32::MAX }).unwrap();
         job.add(256).unwrap();
         let s = job.sums().unwrap();

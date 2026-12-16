@@ -106,6 +106,9 @@ fn has(list: &str, word: &str) -> bool {
 fn part(name: &str) -> Option<Kind> {
     let of = |w: &String| PARTS.iter().find(|(_, list)| has(list, w)).map(|(k, _)| *k);
     let words = words(name);
+    if words.iter().any(|w| w == "led") {
+        return Some(Glow);
+    }
     // "Wall sink lower" is a wall, by the sink
     if words.first().is_some_and(|w| w == "wall") && words.last().and_then(of).is_none() {
         return Some(Plaster);
