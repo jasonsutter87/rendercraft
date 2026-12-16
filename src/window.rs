@@ -42,7 +42,7 @@ struct App {
 }
 
 pub fn open(model: Option<PathBuf>) -> anyhow::Result<()> {
-    let options = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_inner_size([1280.0, 760.0]).with_min_inner_size([760.0, 480.0]).with_drag_and_drop(true), ..Default::default() };
+    let options = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_inner_size([1280.0, 760.0]).with_min_inner_size([760.0, 480.0]).with_drag_and_drop(true).with_icon(icon()), ..Default::default() };
     eframe::run_native("RenderCraft", options, Box::new(|cc| {
         cc.egui_ctx.set_theme(egui::Theme::Dark);
         let (tx, told) = std::sync::mpsc::channel();
@@ -278,6 +278,11 @@ impl App {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
     }
+}
+
+fn icon() -> egui::IconData {
+    let i = image::load_from_memory(include_bytes!("../packaging/icon.png")).map(|i| i.to_rgba8()).unwrap_or_default();
+    egui::IconData { width: i.width(), height: i.height(), rgba: i.into_raw() }
 }
 
 /// The largest picture of shape `aspect` in a space, and how many times taller than it the space is.

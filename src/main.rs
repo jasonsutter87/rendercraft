@@ -1,3 +1,6 @@
+// (a window shouldn't bring a console along on Windows)
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod build;
 #[allow(dead_code)]
 mod denoise;
@@ -127,9 +130,27 @@ fn run() -> Result<()> {
     draw(a)
 }
 
+/// Started from a Windows console, this prints to it.
+#[cfg(windows)]
+fn console() {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn AttachConsole(process: u32) -> i32;
+    }
+    const PARENT: u32 = u32::MAX;
+    // SAFETY: takes a number and touches no memory of ours; without a console to attach to it only says so.
+    unsafe { AttachConsole(PARENT) };
+}
+
 fn main() {
+    #[cfg(windows)]
+    console();
     if let Err(e) = run() {
         eprintln!("{e:#}");
+        // opened by a double click, there is nowhere to read that
+        if std::env::args().len() == 1 {
+            rfd::MessageDialog::new().set_level(rfd::MessageLevel::Error).set_title("RenderCraft couldn't start").set_description(format!("{e:#}")).show();
+        }
         std::process::exit(1);
     }
 }
