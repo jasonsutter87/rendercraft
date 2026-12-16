@@ -13,7 +13,7 @@ It opens `.sketchcraft`, `.skp`, `.fbx` and `.obj` files.
 
 ## Get it
 
-The apps aren't published yet. Each comes as one file, with nothing else to install:
+[Download the latest version](https://github.com/jasonsutter87/rendercraft/releases/latest). It's one file, with nothing else to install:
 
 - **Mac** (12 or later, Intel or Apple): open the `.dmg` and drag RenderCraft to Applications. It isn't signed with an Apple
   certificate yet, so the first time macOS stops it: go to System Settings › Privacy & Security and press Open Anyway.
@@ -47,7 +47,7 @@ packaging/mac.sh                                     # the Mac app, in dist/
 - [x] a better sky and ground outdoors
 - [x] a window to do it all in
 - [x] a ceiling for rooms drawn without one
-- [ ] an app to download (Mac, Windows, Linux)
+- [x] an app to download (Mac, Windows, Linux)
 - [ ] detailed furniture and trees in place of simple ones
 - [ ] light a scene with a model's own HDRI
 
