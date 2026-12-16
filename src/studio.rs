@@ -1,0 +1,250 @@
+//! Opens a model and draws it, over and over as it is looked at, on a thread of its own: the window only says what it wants.
+
+use crate::trace::{Camera, Card, Light, Scene, Shot, Sums, Uploaded};
+use crate::{build, look, model, sun};
+use anyhow::{bail, Result};
+use glam::{DVec3, Vec3};
+use image::RgbImage;
+use sketchcraft::render::{camera_for, CameraSpec, RenderOpts};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError};
+
+pub const BOUNCES: u32 = 12;
+
+/// A model on the graphics card.
+pub struct Stage {
+    pub scene: Scene,
+    pub up: Uploaded,
+    pub views: Vec<(String, Camera)>,
+}
+
+impl From<CameraSpec> for Camera {
+    fn from(c: CameraSpec) -> Camera {
+        Camera { eye: DVec3::from(c.eye).as_vec3(), target: DVec3::from(c.target).as_vec3(), fov: c.fov as f32, lens: 0.0, focus: None }
+    }
+}
+
+/// A model without a saved view is seen from a corner, about as high as a person would.
+fn from_the_corner(model: &sketchcraft::Model) -> CameraSpec {
+    let (lo, hi) = model.world_bounds().unwrap_or((DVec3::splat(-1.0), DVec3::splat(1.0)));
+    let (middle, far) = ((lo + hi) * 0.5, ((hi - lo).length() * 0.5).max(0.05));
+    let fov: f64 = 32.0;
+    let eye = middle + DVec3::new(1.0, -1.25, 0.34).normalize() * far / (fov.to_radians() * 0.5).sin() * 0.82;
+    CameraSpec { eye: eye.to_array(), target: (middle - DVec3::Z * far * 0.04).to_array(), fov }
+}
+
+impl Stage {
+    /// The first of `views` is how the model is first seen. `eye`: flat people and trees turn to face it, if it isn't from there.
+    pub fn open(card: &Card, path: &Path, eye: Option<[f64; 3]>) -> Result<Stage> {
+        let m = model::open(path)?;
+        let mut views: Vec<(String, Camera)> = m.views.iter().map(|v| (v.name.clone(), camera_for(&m, &RenderOpts { view: v.name.clone(), ..Default::default() }).into())).collect();
+        if views.is_empty() {
+            views.push(("From the corner".into(), from_the_corner(&m).into()));
+        }
+        let scene = build::scene(&model::read(&m, eye.map_or(views[0].1.eye.as_dvec3(), DVec3::from)));
+        if scene.corners.is_empty() {
+            bail!("there is nothing to see in this model");
+        }
+        let up = card.upload(&scene)?;
+        Ok(Stage { scene, up, views })
+    }
+}
+
+/// The picture so far. `gain`: 2 is twice as bright as it would be.
+pub fn develop(sums: &Sums, gain: f32, exposure: Option<f32>) -> RgbImage {
+    let (clean, sky) = (sums.clean(), sums.open_sky());
+    let exposure = exposure.unwrap_or_else(|| look::exposure(&clean, &sky));
+    let by: Vec3 = look::balance(&clean, &sums.colours(), &sky) * exposure * gain;
+    look::picture(&clean, sums.width, sums.height, by)
+}
+
+/// How bright a scene is, from a small quick picture of it.
+pub fn meter(card: &Card, stage: &Stage, camera: &Camera, light: &Light, size: [u32; 2]) -> Result<f32> {
+    let mut quick = card.start(&stage.up, camera, light, &Shot { width: size[0].div_ceil(5), height: size[1].div_ceil(5), bounces: BOUNCES, cap: f32::MAX })?;
+    quick.add(48)?;
+    let sums = quick.sums()?;
+    Ok(look::exposure(&sums.clean(), &sums.open_sky()))
+}
+
+pub fn shot(size: [u32; 2], exposure: f32) -> Shot {
+    Shot { width: size[0], height: size[1], bounces: BOUNCES, cap: 12.0 / exposure }
+}
+
+/// What to draw.
+#[derive(Clone)]
+pub struct Wish {
+    pub camera: Camera,
+    pub light: Light,
+    pub gain: f32,
+    pub size: [u32; 2],
+    pub samples: u32,
+    /// still being dragged about: quick pictures, please
+    pub moving: bool,
+    /// the one to keep, and where
+    pub save: Option<PathBuf>,
+}
+
+pub enum Ask {
+    Open(PathBuf),
+    Draw(Box<Wish>),
+    /// a good place for the sun, seen from here
+    Sun(Camera, f32),
+}
+
+pub enum Tell {
+    Opened { name: String, views: Vec<(String, Camera)> },
+    Sun(Vec3),
+    Drawn { picture: RgbImage, samples: u32, of: u32, saving: bool },
+    Saved(PathBuf),
+    Trouble(String),
+}
+
+/// Runs until the window is gone.
+pub fn run(asks: Receiver<Ask>, tell: impl Fn(Tell) -> bool) {
+    let card = match Card::open() {
+        Ok(c) => c,
+        Err(e) => {
+            tell(Tell::Trouble(format!("{e:#}")));
+            return;
+        }
+    };
+    let mut stage: Option<Stage> = None;
+    let mut wish: Option<Wish> = None;
+    loop {
+        if wish.is_none() || stage.is_none() {
+            let Ok(ask) = asks.recv() else { return };
+            hear(ask, &card, &mut stage, &mut wish, &tell);
+            continue;
+        }
+        let (Some(s), Some(w)) = (&stage, &wish) else { continue };
+        match draw(&card, s, w, &asks, &tell) {
+            Ok(Some(ask)) => hear(ask, &card, &mut stage, &mut wish, &tell),
+            Ok(None) => wish = None,
+            Err(e) => {
+                wish = None;
+                if !tell(Tell::Trouble(format!("{e:#}"))) {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+fn hear(ask: Ask, card: &Card, stage: &mut Option<Stage>, wish: &mut Option<Wish>, tell: &impl Fn(Tell) -> bool) {
+    match ask {
+        Ask::Draw(w) => *wish = Some(*w),
+        Ask::Sun(camera, aspect) => {
+            if let Some(s) = stage {
+                tell(Tell::Sun(sun::place(&s.scene, &camera, aspect).sun));
+            }
+        }
+        Ask::Open(path) => match Stage::open(card, &path, None) {
+            Ok(s) => {
+                let first = s.views[0].1.clone();
+                tell(Tell::Opened { name: path.file_stem().unwrap_or_default().to_string_lossy().into_owned(), views: s.views.clone() });
+                tell(Tell::Sun(sun::place(&s.scene, &first, 1.6).sun));
+                (*stage, *wish) = (Some(s), None);
+            }
+            Err(e) => {
+                tell(Tell::Trouble(format!("{e:#}")));
+            }
+        },
+    }
+}
+
+/// Draws until it's done (None), or something else is asked for. A picture to keep is finished first.
+fn draw(card: &Card, stage: &Stage, w: &Wish, asks: &Receiver<Ask>, tell: &impl Fn(Tell) -> bool) -> Result<Option<Ask>> {
+    let exposure = meter(card, stage, &w.camera, &w.light, if w.moving { [400, 240] } else { w.size })?;
+    let mut job = card.start(&stage.up, &w.camera, &w.light, &shot(w.size, exposure))?;
+    let (mut done, mut more) = (0, if w.moving { 2 } else { 4 });
+    let mut held: Vec<Ask> = vec![];
+    while done < w.samples {
+        let n = more.min(w.samples - done);
+        job.add(n)?;
+        done += n;
+        // pictures come further apart as they change less
+        more = (done / 2).clamp(2, 48);
+        let last = done == w.samples;
+        let picture = develop(&job.sums()?, w.gain, (!last).then_some(exposure));
+        if let (true, Some(to)) = (last, &w.save) {
+            picture.save(to)?;
+        }
+        if !tell(Tell::Drawn { picture, samples: done, of: w.samples, saving: w.save.is_some() }) {
+            return Ok(None);
+        }
+        if w.save.is_none() {
+            if let Some(ask) = latest(asks) {
+                return Ok(Some(ask));
+            }
+        } else if let Ok(ask) = asks.try_recv() {
+            held.push(ask);
+        }
+    }
+    if let Some(to) = &w.save {
+        tell(Tell::Saved(to.clone()));
+    }
+    Ok(held.pop())
+}
+
+/// The newest thing asked; what it replaces is dropped, if it's only a drawing: opening, saving and finding the sun are always done.
+fn latest(asks: &Receiver<Ask>) -> Option<Ask> {
+    let mut found = None;
+    loop {
+        match asks.try_recv() {
+            Ok(Ask::Draw(w)) if w.save.is_none() => found = Some(Ask::Draw(w)),
+            Ok(ask) => return Some(ask),
+            Err(TryRecvError::Empty | TryRecvError::Disconnected) => return found,
+        }
+    }
+}
+
+pub fn start(tell: impl Fn(Tell) -> bool + Send + 'static) -> Sender<Ask> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || run(rx, tell));
+    tx
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What the window does: open a model, drag about in it, stop, and save.
+    #[test]
+    fn opens_draws_and_saves() {
+        if Card::open().is_err() {
+            return println!("no graphics card here: not tested");
+        }
+        let (tx, told) = std::sync::mpsc::channel();
+        let ask = start(move |t| tx.send(t).is_ok());
+        let next = || told.recv_timeout(std::time::Duration::from_secs(60)).expect("an answer");
+        ask.send(Ask::Open("scene/nothing.sketchcraft".into())).unwrap();
+        assert!(matches!(next(), Tell::Trouble(_)));
+        ask.send(Ask::Open("scene/room.sketchcraft".into())).unwrap();
+        let Tell::Opened { name, views } = next() else { panic!("not opened") };
+        assert_eq!((name.as_str(), views[0].0.as_str()), ("room", "Sofa"));
+        let Tell::Sun(sun) = next() else { panic!("no sun") };
+        let to = std::env::temp_dir().join(format!("rendercraft-test-{}.png", std::process::id()));
+        let wish = |samples, moving, save| Ask::Draw(Box::new(Wish { camera: views[0].1.clone(), light: Light { sun, ..Default::default() }, gain: 1.0, size: [160, 90], samples, moving, save }));
+        for _ in 0..5 {
+            ask.send(wish(2, true, None)).unwrap();
+        }
+        ask.send(wish(16, false, Some(to.clone()))).unwrap();
+        // asked while it saves: it must wait its turn, not stop it
+        ask.send(wish(2, true, None)).unwrap();
+        let mut drawn = 0;
+        loop {
+            match next() {
+                Tell::Drawn { picture, .. } => {
+                    assert_eq!(picture.dimensions(), (160, 90));
+                    drawn += 1;
+                }
+                Tell::Saved(at) => break assert_eq!(at, to),
+                Tell::Trouble(e) => panic!("{e}"),
+                _ => {}
+            }
+        }
+        assert!(drawn >= 2 && image::open(&to).unwrap().width() == 160);
+        let _ = std::fs::remove_file(to);
+        assert!(matches!(next(), Tell::Drawn { saving: false, .. }));
+    }
+}

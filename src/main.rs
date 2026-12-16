@@ -5,18 +5,22 @@ mod look;
 mod materials;
 mod model;
 mod soften;
+mod studio;
 mod sun;
 mod surfaces;
 mod trace;
+mod window;
 
 use anyhow::{bail, Context, Result};
 use glam::DVec3;
-use sketchcraft::render::{camera_for, CameraSpec, RenderOpts};
 use std::path::PathBuf;
 use std::time::Instant;
-use trace::{Camera, Card, Light, Shot};
+use studio::Stage;
+use trace::{Card, Light};
 
-const HELP: &str = "rendercraft <model.sketchcraft> [options]
+const HELP: &str = "rendercraft                         opens the window
+rendercraft <model> --window        with a model in it
+rendercraft <model> [options]       draws a picture without one (.sketchcraft, .skp, .fbx, .obj)
 
   -o picture.png        where to put it (beside the model if you don't say)
   --view NAME           a view saved in the model (the first one if you don't say)
@@ -25,7 +29,8 @@ const HELP: &str = "rendercraft <model.sketchcraft> [options]
   --samples 256         more is slower and has less grain
   --sun DIRECTION,HEIGHT    degrees from north, and above the horizon (if you don't say, it finds a good
                         place: through a window, indoors)
-  --exposure 1          2 is twice as bright as it would be, 0.5 half";
+  --exposure 1          2 is twice as bright as it would be, 0.5 half
+  --no-lamps            by daylight only";
 
 struct Args {
     model: PathBuf,
@@ -33,11 +38,13 @@ struct Args {
     view: Option<String>,
     eye: Option<[f64; 3]>,
     target: Option<[f64; 3]>,
-    fov: Option<f64>,
+    fov: Option<f32>,
     size: [u32; 2],
     samples: u32,
     sun: Option<[f32; 2]>,
     exposure: f32,
+    dark: bool,
+    window: bool,
 }
 
 fn numbers<T: std::str::FromStr + Copy + Default, const N: usize>(flag: &str, text: &str) -> Result<[T; N]> {
@@ -46,7 +53,7 @@ fn numbers<T: std::str::FromStr + Copy + Default, const N: usize>(flag: &str, te
 }
 
 fn args() -> Result<Args> {
-    let mut a = Args { model: PathBuf::new(), out: None, view: None, eye: None, target: None, fov: None, size: [1280, 720], samples: 256, sun: None, exposure: 1.0 };
+    let mut a = Args { model: PathBuf::new(), out: None, view: None, eye: None, target: None, fov: None, size: [1280, 720], samples: 256, sun: None, exposure: 1.0, dark: false, window: false };
     let mut given = std::env::args().skip(1);
     while let Some(arg) = given.next() {
         let mut value = || given.next().with_context(|| format!("{arg} needs a value"));
@@ -60,76 +67,59 @@ fn args() -> Result<Args> {
             "--samples" => a.samples = numbers::<_, 1>(&arg, &value()?)?[0],
             "--sun" => a.sun = Some(numbers(&arg, &value()?)?),
             "--exposure" => a.exposure = numbers::<_, 1>(&arg, &value()?)?[0],
+            "--no-lamps" => a.dark = true,
+            "--window" => a.window = true,
             "-h" | "--help" => bail!("{HELP}"),
             _ if arg.starts_with('-') => bail!("there is no {arg}\n\n{HELP}"),
             _ => a.model = arg.into(),
         }
     }
-    if a.model.as_os_str().is_empty() {
-        bail!("{HELP}");
-    }
     a.size = a.size.map(|s| s.clamp(16, 8192));
     Ok(a)
 }
 
-/// A model without a saved view is seen from a corner, about as high as a person would.
-fn from_the_corner(model: &sketchcraft::Model) -> CameraSpec {
-    let (lo, hi) = model.world_bounds().unwrap_or((DVec3::splat(-1.0), DVec3::splat(1.0)));
-    let (middle, far) = ((lo + hi) * 0.5, ((hi - lo).length() * 0.5).max(0.05));
-    let fov: f64 = 32.0;
-    let eye = middle + DVec3::new(1.0, -1.25, 0.34).normalize() * far / (fov.to_radians() * 0.5).sin() * 0.82;
-    CameraSpec { eye: eye.to_array(), target: (middle - DVec3::Z * far * 0.04).to_array(), fov }
-}
-
-fn run() -> Result<()> {
-    let a = args()?;
-    let model = model::open(&a.model)?;
-    let view = match &a.view {
-        Some(v) if !model.views.iter().any(|x| x.name == *v) => {
-            let names: Vec<&str> = model.views.iter().map(|v| v.name.as_str()).collect();
-            bail!("there is no view called \"{v}\" in this model; it has: {}", if names.is_empty() { "none".into() } else { names.join(", ") })
-        }
-        Some(v) => v.clone(),
-        None => model.views.first().map_or("iso".into(), |v| v.name.clone()),
-    };
-    let saved = if a.view.is_none() && model.views.is_empty() { from_the_corner(&model) } else { camera_for(&model, &RenderOpts { view, ..Default::default() }) };
-    let cam = CameraSpec { eye: a.eye.unwrap_or(saved.eye), target: a.target.unwrap_or(saved.target), fov: a.fov.unwrap_or(saved.fov) };
-
+fn draw(a: Args) -> Result<()> {
     let t = Instant::now();
-    let scene = build::scene(&model::read(&model, DVec3::from(cam.eye)));
     let card = Card::open()?;
-    let up = card.upload(&scene)?;
-    println!("{} triangles on {}, ready in {:.1} s", scene.bvh.tris.len(), card.name, t.elapsed().as_secs_f32());
+    let stage = Stage::open(&card, &a.model, a.eye)?;
+    println!("{} triangles on {}, ready in {:.1} s", stage.scene.bvh.tris.len(), card.name, t.elapsed().as_secs_f32());
+    let mut camera = match &a.view {
+        Some(v) => match stage.views.iter().find(|x| x.0 == *v) {
+            Some(x) => x.1.clone(),
+            None => bail!("there is no view called \"{v}\" in this model; it has: {}", stage.views.iter().map(|v| v.0.as_str()).collect::<Vec<_>>().join(", ")),
+        },
+        None => stage.views[0].1.clone(),
+    };
+    camera.eye = a.eye.map_or(camera.eye, |p| DVec3::from(p).as_vec3());
+    camera.target = a.target.map_or(camera.target, |p| DVec3::from(p).as_vec3());
+    camera.fov = a.fov.unwrap_or(camera.fov);
 
-    let camera = Camera { eye: DVec3::from(cam.eye).as_vec3(), target: DVec3::from(cam.target).as_vec3(), fov: cam.fov as f32, lens: 0.0, focus: None };
-    let mut light = Light::default();
+    let mut light = Light { lamps: !a.dark, ..Default::default() };
     light.sun = match a.sun {
         Some([direction, height]) => sun::toward(direction, height),
         None => {
-            let p = sun::place(&scene, &camera, a.size[0] as f32 / a.size[1] as f32);
+            let p = sun::place(&stage.scene, &camera, a.size[0] as f32 / a.size[1] as f32);
             let direction = p.sun.x.atan2(p.sun.y).to_degrees().rem_euclid(360.0);
             println!("{}: --sun {direction:.0},{:.0}", if p.indoors { "indoors, with the sun coming in" } else { "outdoors" }, p.sun.z.asin().to_degrees());
             p.sun
         }
     };
     let t = Instant::now();
-    let [width, height] = a.size;
-    // a small, quick picture first, to see how bright this is
-    let (w, h) = (width.div_ceil(5), height.div_ceil(5));
-    let mut quick = card.start(&up, &camera, &light, &Shot { width: w, height: h, bounces: 12, cap: f32::MAX })?;
-    quick.add(48)?;
-    let sums = quick.sums()?;
-    let guess = look::exposure(&sums.clean(), &sums.open_sky());
-    let mut job = card.start(&up, &camera, &light, &Shot { width, height, bounces: 12, cap: 12.0 / guess })?;
+    let exposure = studio::meter(&card, &stage, &camera, &light, a.size)?;
+    let mut job = card.start(&stage.up, &camera, &light, &studio::shot(a.size, exposure))?;
     job.add(a.samples.max(1))?;
-    let sums = job.sums()?;
-    let clean = sums.clean();
-    let sky = sums.open_sky();
-    let exposure = look::balance(&clean, &sums.colours(), &sky) * look::exposure(&clean, &sky) * a.exposure;
     let out = a.out.unwrap_or_else(|| a.model.with_extension("png"));
-    look::picture(&clean, width, height, exposure).save(&out).with_context(|| format!("couldn't write {}", out.display()))?;
+    studio::develop(&job.sums()?, a.exposure, None).save(&out).with_context(|| format!("couldn't write {}", out.display()))?;
     println!("{} in {:.0} s", out.display(), t.elapsed().as_secs_f32());
     Ok(())
+}
+
+fn run() -> Result<()> {
+    let a = args()?;
+    if a.window || a.model.as_os_str().is_empty() {
+        return window::open((!a.model.as_os_str().is_empty()).then_some(a.model));
+    }
+    draw(a)
 }
 
 fn main() {
