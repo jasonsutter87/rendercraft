@@ -4,3 +4,4 @@ scene/room.jsonl
 __pycache__/
 *.blend1
 /target/
+/dist/

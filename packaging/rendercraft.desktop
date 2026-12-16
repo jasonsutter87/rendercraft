@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=RenderCraft
+Comment=Realistic pictures from SketchCraft models
+Exec=rendercraft
+Icon=rendercraft
+Categories=Graphics;3DGraphics;
