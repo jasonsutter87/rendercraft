@@ -1,0 +1,17 @@
+"""The licences of everything that goes into the program: python3 packaging/notices.py > NOTICES.txt"""
+import json, subprocess, sys
+from pathlib import Path
+sys.stdout.reconfigure(encoding="utf-8", newline="\n")
+root = Path(__file__).parent.parent
+meta = json.loads(subprocess.run(["cargo", "metadata", "--format-version", "1", "--locked"], cwd=root, check=True, capture_output=True).stdout)
+print("RenderCraft is made with the work below.\n")
+print((root / "assets/CREDITS.md").read_text(encoding="utf-8"))
+for f in ("NOTICE.md", "LICENSE.txt"):
+    print((root / "src/denoise" / f).read_text(encoding="utf-8"))
+for p in sorted(meta["packages"], key=lambda p: p["name"]):
+    if p["id"] == meta["resolve"]["root"]:
+        continue
+    print("=" * 80 + f"\n{p['name']} {p['version']} ({p['license'] or 'see below'}) {p['repository'] or ''}\n")
+    for f in sorted(Path(p["manifest_path"]).parent.iterdir()):
+        if f.is_file() and f.name.upper().startswith(("LICENSE", "LICENCE", "COPYING", "NOTICE")):
+            print(f.read_text(encoding="utf-8", errors="replace") + "\n")
