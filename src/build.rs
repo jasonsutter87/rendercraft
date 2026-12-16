@@ -1,7 +1,7 @@
 //! From a model's surfaces to what the tracer draws: triangles and materials.
 
 use crate::soften::{soften, Edge, Face};
-use crate::{materials, model, surfaces};
+use crate::{materials, model, surfaces, trace};
 use crate::trace::{Bvh, Corners, Kind, Lamp, Mat, Picture, Scene, Tri};
 use glam::{DVec3, Vec2, Vec3};
 use sketchcraft::model::Id;
@@ -65,6 +65,8 @@ struct Lay {
 
 /// The glow of a lamp's material, beside the light the sky gives.
 const GLOW: f32 = 20.0;
+/// The glow of what is only called a light: a downlight, a strip of LEDs.
+const FITTING: f32 = 5.0;
 
 fn mat(s: &model::Surface, kind: surfaces::Kind, thin: bool, floor: bool, from: &model::Scene, pics: &mut Pictures) -> (Mat, Option<Lay>) {
     let name = s.material.as_deref().unwrap_or_default();
@@ -87,9 +89,12 @@ fn mat(s: &model::Surface, kind: surfaces::Kind, thin: bool, floor: bool, from: 
         metal: look.metal,
         sheen: look.sheen,
         through: if thin { 0.5 } else { 0.0 },
-        glow: GLOW * m.and_then(|m| m.emission).filter(|e| *e > 0.0).unwrap_or(0.5),
+        glow: m.and_then(|m| m.emission).filter(|e| *e > 0.0).map_or(FITTING, |e| GLOW * e),
         ..Default::default()
     };
+    if kind == surfaces::Kind::Glow && m.and_then(|m| m.emission).is_none() {
+        out.color = WARM;
+    }
     if let Some(t) = own {
         // the model's own picture, and what came with it
         out.picture = pics.add(name.to_string(), &t.data, true);
@@ -158,21 +163,22 @@ const MOST_LAMPS: usize = 20_000;
 const BULB: f32 = 0.04;
 const WARM: Vec3 = Vec3::new(1.0, 0.78, 0.54);
 
-/// A bulb in every lampshade, and under every light in the ceiling. SketchCraft's lamps have none.
+/// A bulb in every lampshade. SketchCraft's lamps have none.
 fn bulbs(from: &model::Scene) -> Vec<Lamp> {
-    let mut shades: HashMap<_, (DVec3, DVec3, bool)> = HashMap::new();
+    let mut shades: HashMap<_, (DVec3, DVec3)> = HashMap::new();
     for s in &from.surfaces {
-        let Some(fitting) = surfaces::lamp(&s.names) else { continue };
+        if surfaces::lamp(&s.names) != Some(surfaces::Fitting::Shade) {
+            continue;
+        }
         let which = (s.face.group.unwrap_or(s.face.owner), &s.names);
-        let b = shades.entry(which).or_insert((DVec3::INFINITY, DVec3::NEG_INFINITY, fitting == surfaces::Fitting::Ceiling));
+        let b = shades.entry(which).or_insert((DVec3::INFINITY, DVec3::NEG_INFINITY));
         for p in &s.outer {
             (b.0, b.1) = (b.0.min(*p), b.1.max(*p));
         }
     }
-    let mut out: Vec<Lamp> = shades.into_values().map(|(lo, hi, ceiling)| {
+    let mut out: Vec<Lamp> = shades.into_values().map(|(lo, hi)| {
         let (middle, size) = ((lo + hi) * 0.5, hi - lo);
-        let at = if ceiling { middle.with_z(lo.z - 0.04) } else { middle };
-        Lamp::Ball { at: at.as_vec3(), radius: (size.max_element() * 0.12).clamp(0.01, 0.05) as f32, light: WARM * BULB * if ceiling { 2.0 } else { 1.0 } }
+        Lamp::Ball { at: middle.as_vec3(), radius: (size.max_element() * 0.12).clamp(0.01, 0.05) as f32, light: WARM * BULB }
     }).collect();
     // (a map has no order of its own, and the same model should make the same picture)
     out.sort_by(|a, b| match (a, b) {
@@ -183,7 +189,7 @@ fn bulbs(from: &model::Scene) -> Vec<Lamp> {
 }
 
 /// Called a floor, or wide and level enough to be one.
-fn is_floor(s: &model::Surface) -> bool {
+pub fn is_floor(s: &model::Surface) -> bool {
     let said = s.names.iter().chain(&s.material).flat_map(|n| surfaces::words(n)).any(|w| w.starts_with("floor") && w != "floorlamp");
     let (lo, hi) = s.outer.iter().fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
     said && s.normal.z.abs() > 0.9 && (hi - lo).truncate().min_element() > 1.0
@@ -252,11 +258,13 @@ pub fn scene(from: &model::Scene) -> Scene {
     let mut pics = Pictures::default();
     let mut mats = Vec::new();
     let mut by_look = HashMap::new();
-    let (mut tris, mut corners) = (Vec::new(), Vec::new());
+    let (mut tris, mut corners, mut things) = (Vec::new(), Vec::new(), Vec::new());
 
     let kinds: Vec<(surfaces::Kind, bool, bool)> = from.surfaces.iter().map(|s| {
         let name = s.material.as_deref().unwrap_or_default();
         let kind = surfaces::kind_of(name, from.materials.get(name), s.color, &s.names);
+        // a light let into the ceiling shines, whatever it's painted
+        let kind = if surfaces::lamp(&s.names) == Some(surfaces::Fitting::Ceiling) { surfaces::Kind::Glow } else { kind };
         (kind, surfaces::thin(kind, &s.names), kind == surfaces::Kind::Wood && is_floor(s))
     }).collect();
 
@@ -289,8 +297,15 @@ pub fn scene(from: &model::Scene) -> Scene {
         }
     }
 
+    let mut which = vec![0; from.surfaces.len()];
+    for (n, list) in pieces.values().enumerate() {
+        for i in list {
+            which[*i] = n as u32;
+        }
+    }
+
     let curves = Curves::of(from);
-    for ((s, (kind, thin, floor)), drawn) in from.surfaces.iter().zip(&kinds).zip(drawn) {
+    for (((s, (kind, thin, floor)), drawn), thing) in from.surfaces.iter().zip(&kinds).zip(drawn).zip(which) {
         let (kind, thin, floor) = (*kind, *thin, *floor);
         let name = s.material.as_deref().unwrap_or_default();
         let (i, ours) = *by_look.entry((name, s.color.map(f32::to_bits), kind, thin, floor)).or_insert_with(|| {
@@ -315,6 +330,7 @@ pub fn scene(from: &model::Scene) -> Scene {
             });
             tris.push(Tri { a, e1: b - a, e2: c - a, mat: i, id: corners.len() as u32 });
             corners.push(Corners { normals, uv });
+            things.push(thing);
         }
     }
     // something to stand on: grass round a building, a plain floor under anything smaller
@@ -332,6 +348,7 @@ pub fn scene(from: &model::Scene) -> Scene {
         for t in [[at(-1.0, -1.0), at(1.0, -1.0), at(1.0, 1.0)], [at(-1.0, -1.0), at(1.0, 1.0), at(-1.0, 1.0)]] {
             let [a, b, c] = t.map(|p| p.as_vec3());
             tris.push(Tri { a, e1: b - a, e2: c - a, mat: mats.len() as u32 - 1, id: corners.len() as u32 });
+            things.push(trace::GROUND);
             corners.push(Corners { normals: [Vec3::Z; 3], uv: t.map(|p| Vec2::new(((p.x - m.x) / size[0] as f64) as f32, ((p.y - m.y) / size[1] as f64) as f32)) });
         }
     }
@@ -342,5 +359,5 @@ pub fn scene(from: &model::Scene) -> Scene {
             lamps.push(Lamp::Face { a: t.a, e1: t.e1, e2: t.e2, light: m.color * m.glow });
         }
     }
-    Scene { lamps, bvh: Bvh::build(tris), corners, mats, pictures: pics.list }
+    Scene { lamps, bvh: Bvh::build(tris), things, corners, mats, pictures: pics.list }
 }

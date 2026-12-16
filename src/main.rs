@@ -4,6 +4,7 @@ mod denoise;
 mod look;
 mod materials;
 mod model;
+mod rooms;
 mod soften;
 mod studio;
 mod sun;
@@ -30,7 +31,8 @@ rendercraft <model> [options]       draws a picture without one (.sketchcraft, .
   --sun DIRECTION,HEIGHT    degrees from north, and above the horizon (if you don't say, it finds a good
                         place: through a window, indoors)
   --exposure 1          2 is twice as bright as it would be, 0.5 half
-  --no-lamps            by daylight only";
+  --no-lamps            by daylight only
+  --no-ceiling          leave a room open if it was drawn without a ceiling";
 
 struct Args {
     model: PathBuf,
@@ -44,6 +46,7 @@ struct Args {
     sun: Option<[f32; 2]>,
     exposure: f32,
     dark: bool,
+    bare: bool,
     window: bool,
 }
 
@@ -53,7 +56,7 @@ fn numbers<T: std::str::FromStr + Copy + Default, const N: usize>(flag: &str, te
 }
 
 fn args() -> Result<Args> {
-    let mut a = Args { model: PathBuf::new(), out: None, view: None, eye: None, target: None, fov: None, size: [1280, 720], samples: 256, sun: None, exposure: 1.0, dark: false, window: false };
+    let mut a = Args { model: PathBuf::new(), out: None, view: None, eye: None, target: None, fov: None, size: [1280, 720], samples: 256, sun: None, exposure: 1.0, dark: false, bare: false, window: false };
     let mut given = std::env::args().skip(1);
     while let Some(arg) = given.next() {
         let mut value = || given.next().with_context(|| format!("{arg} needs a value"));
@@ -68,6 +71,7 @@ fn args() -> Result<Args> {
             "--sun" => a.sun = Some(numbers(&arg, &value()?)?),
             "--exposure" => a.exposure = numbers::<_, 1>(&arg, &value()?)?[0],
             "--no-lamps" => a.dark = true,
+            "--no-ceiling" => a.bare = true,
             "--window" => a.window = true,
             "-h" | "--help" => bail!("{HELP}"),
             _ if arg.starts_with('-') => bail!("there is no {arg}\n\n{HELP}"),
@@ -94,19 +98,20 @@ fn draw(a: Args) -> Result<()> {
     camera.target = a.target.map_or(camera.target, |p| DVec3::from(p).as_vec3());
     camera.fov = a.fov.unwrap_or(camera.fov);
 
+    let (scene, up) = stage.seen(&camera, !a.bare);
     let mut light = Light { lamps: !a.dark, ..Default::default() };
     light.sun = match a.sun {
         Some([direction, height]) => sun::toward(direction, height),
         None => {
-            let p = sun::place(&stage.scene, &camera, a.size[0] as f32 / a.size[1] as f32);
+            let p = sun::place(scene, &camera, a.size[0] as f32 / a.size[1] as f32);
             let direction = p.sun.x.atan2(p.sun.y).to_degrees().rem_euclid(360.0);
             println!("{}: --sun {direction:.0},{:.0}", if p.indoors { "indoors, with the sun coming in" } else { "outdoors" }, p.sun.z.asin().to_degrees());
             p.sun
         }
     };
     let t = Instant::now();
-    let exposure = studio::meter(&card, &stage, &camera, &light, a.size)?;
-    let mut job = card.start(&stage.up, &camera, &light, &studio::shot(a.size, exposure))?;
+    let exposure = studio::meter(&card, up, &camera, &light, a.size)?;
+    let mut job = card.start(up, &camera, &light, &studio::shot(a.size, exposure))?;
     job.add(a.samples.max(1))?;
     let out = a.out.unwrap_or_else(|| a.model.with_extension("png"));
     studio::develop(&job.sums()?, a.exposure, None).save(&out).with_context(|| format!("couldn't write {}", out.display()))?;

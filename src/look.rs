@@ -22,7 +22,7 @@ pub fn exposure(light: &[Vec3], sky: &[f32]) -> f32 {
     stops.sort_unstable_by(f32::total_cmp);
     let middle = &stops[stops.len() / 10..(stops.len() * 85 / 100).max(stops.len() / 10 + 1)];
     let mean = middle.iter().sum::<f32>() / middle.len() as f32;
-    let (aim, keep) = (-1.9, 0.08);
+    let (aim, keep) = (-1.8, 0.08);
     (aim - mean + keep * (mean - aim)).clamp(-12.0, 14.0).exp2()
 }
 

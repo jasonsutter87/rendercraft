@@ -27,6 +27,9 @@ struct App {
     /// in stops
     brighter: f32,
     lamps: bool,
+    /// it has a room drawn without a ceiling; and whether to give it one
+    roofless: bool,
+    ceiling: bool,
     size: usize,
     quality: usize,
     picture: Option<TextureHandle>,
@@ -52,7 +55,7 @@ pub fn open(model: Option<PathBuf>) -> anyhow::Result<()> {
         let mut app = App {
             ask, told, name: None, opening: false, views: vec![], view: 0,
             camera: Camera { eye: Vec3::ZERO, target: Vec3::Y, fov: 45.0, lens: 0.0, focus: None },
-            sun: [135.0, 35.0], brighter: 0.0, lamps: true, size: 1, quality: 1,
+            sun: [135.0, 35.0], brighter: 0.0, lamps: true, roofless: false, ceiling: true, size: 1, quality: 1,
             picture: None, progress: None, note: None, changed: None, moving: false, asked_for: [0, 0],
         };
         if let Some(m) = model {
@@ -87,7 +90,8 @@ impl App {
     fn listen(&mut self, ctx: &egui::Context) {
         while let Ok(t) = self.told.try_recv() {
             match t {
-                Tell::Opened { name, views } => {
+                Tell::Opened { name, views, roofless } => {
+                    self.roofless = roofless;
                     self.camera = views[0].1.clone();
                     (self.name, self.views, self.view, self.opening) = (Some(name), views, 0, false);
                 }
@@ -118,7 +122,7 @@ impl App {
         let name = self.name.clone().unwrap_or_default();
         if let Some(to) = rfd::FileDialog::new().set_file_name(format!("{name}.png")).add_filter("PNG picture", &["png"]).save_file() {
             let samples = QUALITIES[self.quality].1;
-            let w = Wish { camera: self.camera.clone(), light: self.light(), gain: self.brighter.exp2(), size: SIZES[self.size].1, samples, moving: false, save: Some(to) };
+            let w = Wish { camera: self.camera.clone(), light: self.light(), ceiling: self.ceiling, gain: self.brighter.exp2(), size: SIZES[self.size].1, samples, moving: false, save: Some(to) };
             (self.progress, self.note, self.changed) = (Some((0, samples, true)), None, None);
             let _ = self.ask.send(Ask::Draw(Box::new(w)));
         }
@@ -151,7 +155,7 @@ impl App {
             let back = ui.small_button("Back to this view").clicked();
             if before != self.view || back {
                 self.camera = self.views[self.view].1.clone();
-                let _ = self.ask.send(Ask::Sun(self.camera.clone(), 1.6));
+                let _ = self.ask.send(Ask::Sun { from: self.camera.clone(), ceiling: self.ceiling });
             }
             if slider(ui, "How wide", &mut self.camera.fov, 15.0..=90.0, "°", 0) {
                 self.touch(true);
@@ -164,9 +168,12 @@ impl App {
                 self.touch(true);
             }
             if ui.button("Find a good sun").clicked() {
-                let _ = self.ask.send(Ask::Sun(self.camera.clone(), 1.6));
+                let _ = self.ask.send(Ask::Sun { from: self.camera.clone(), ceiling: self.ceiling });
             }
             if ui.checkbox(&mut self.lamps, "Lamps on").changed() {
+                self.touch(false);
+            }
+            if self.roofless && ui.checkbox(&mut self.ceiling, "Ceiling on").on_hover_text("This room was drawn without one. From above, you always see in.").changed() {
                 self.touch(false);
             }
             if slider(ui, "Brightness", &mut self.brighter, -3.0..=3.0, "", 1) {
@@ -247,7 +254,7 @@ impl App {
         let Some(since) = self.changed else { return };
         let settled = !self.moving || since.elapsed() > Duration::from_millis(180);
         let size = if settled { full } else { full.map(|s| s.div_ceil(3)) };
-        let w = Wish { camera: self.camera.clone(), light: self.light(), gain: self.brighter.exp2(), size, samples: if settled { 256 } else { 2 }, moving: !settled, save: None };
+        let w = Wish { camera: self.camera.clone(), light: self.light(), ceiling: self.ceiling, gain: self.brighter.exp2(), size, samples: if settled { 256 } else { 2 }, moving: !settled, save: None };
         let _ = self.ask.send(Ask::Draw(Box::new(w)));
         self.asked_for = full;
         if settled {
