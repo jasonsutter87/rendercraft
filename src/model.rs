@@ -1,0 +1,130 @@
+//! A SketchCraft model as plain surfaces: where each one is, what it's painted with, and what it's called.
+
+use anyhow::{anyhow, Result};
+use glam::DVec3;
+use sketchcraft::components::WFace;
+use sketchcraft::model::{Id, Material, Model, View};
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+
+/// Between a material's name and the groups its face is in, while the engine lays the model out (see `label`).
+const MARK: char = '\u{1}';
+
+pub struct Surface {
+    pub outer: Vec<DVec3>,
+    pub holes: Vec<Vec<DVec3>>,
+    pub normal: DVec3,
+    /// the groups and components it's in, outermost first: "Sofa", "Seat cushion"
+    pub names: Vec<String>,
+    pub material: Option<String>,
+    /// sRGB
+    pub color: [f32; 3],
+    /// the engine's own account of the face: how its picture lies
+    pub face: WFace,
+}
+
+pub struct Scene {
+    pub surfaces: Vec<Surface>,
+    pub materials: HashMap<String, Material>,
+    pub views: Vec<View>,
+    pub model: Model,
+}
+
+const UNPAINTED: [f32; 3] = [0.95, 0.94, 0.91];
+
+pub fn open(path: &Path) -> Result<Scene> {
+    let path = path.to_str().ok_or_else(|| anyhow!("the file's name isn't text"))?;
+    Ok(read(sketchcraft::library::load_file(path)?))
+}
+
+pub fn read(mut model: Model) -> Scene {
+    let mut materials: HashMap<String, Material> = HashMap::new();
+    for m in std::iter::once(&model).chain(model.definitions.values().map(|d| &*d.model)) {
+        for (name, mat) in &m.materials {
+            materials.entry(name.clone()).or_insert_with(|| mat.clone());
+        }
+    }
+    let placed: HashMap<Id, Vec<String>> = model.instances.iter().map(|(id, i)| (*id, above(&model, i.parent).into_iter().chain((!i.name.is_empty()).then(|| i.name.clone())).collect())).collect();
+
+    let mut labelled = model.clone();
+    label(&mut labelled, None);
+    for d in labelled.definitions.values_mut() {
+        let name = d.name.clone();
+        label(Arc::make_mut(&mut d.model), Some(&name));
+    }
+    let surfaces = labelled.world_faces().into_iter().map(|face| {
+        let tag = face.material.clone().unwrap_or_default();
+        let mut parts = tag.split(MARK);
+        let material = parts.next().filter(|m| !m.is_empty()).map(str::to_string);
+        let mut names = if face.face.is_none() { placed.get(&face.owner).cloned().unwrap_or_default() } else { vec![] };
+        names.extend(parts.map(str::to_string));
+        let color = material.as_ref().and_then(|m| materials.get(m)).map(|m| m.color).or(face.color).unwrap_or(UNPAINTED);
+        Surface { outer: face.outer.clone(), holes: face.holes.clone(), normal: face.normal, names, material, color, face }
+    });
+    let surfaces = surfaces.collect();
+    let views = std::mem::take(&mut model.views);
+    Scene { surfaces, materials, views, model }
+}
+
+/// The engine lays faces out in the world, but doesn't say which group inside a component each came from. So each face
+/// carries that along in its material's name.
+fn label(m: &mut Model, component: Option<&str>) {
+    let names: HashMap<Id, Vec<String>> = m.groups.keys().map(|g| (*g, above(m, Some(*g)))).collect();
+    for f in m.faces.values_mut() {
+        let mut tag = f.material.take().unwrap_or_default();
+        let groups = f.group.and_then(|g| names.get(&g)).into_iter().flatten().map(String::as_str);
+        for name in component.into_iter().chain(groups) {
+            tag.push(MARK);
+            tag.push_str(name);
+        }
+        f.material = Some(tag);
+    }
+}
+
+/// The group's name after those around it.
+fn above(m: &Model, mut at: Option<Id>) -> Vec<String> {
+    let mut out = Vec::new();
+    while let Some(g) = at.and_then(|id| m.groups.get(&id)) {
+        out.push(g.name.clone());
+        if out.len() > 64 {
+            break; // groups that hold each other
+        }
+        at = g.parent;
+    }
+    out.reverse();
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_room_knows_its_furniture() {
+        let s = open(Path::new("scene/room.sketchcraft")).unwrap();
+        let shade = s.surfaces.iter().find(|f| f.names.first().is_some_and(|n| n == "Floor lamp") && f.names.last().is_some_and(|n| n == "Shade"));
+        assert_eq!(shade.unwrap().material.as_deref(), Some("linen"));
+        assert!(s.surfaces.iter().any(|f| f.material.as_deref() == Some("glass") && f.names[0] == "Picture window"));
+    }
+
+    #[test]
+    fn a_component_names_its_parts() {
+        let inner: Model = serde_json::from_value(serde_json::json!({
+            "next_id": 9,
+            "vertices": {"1": {"p": [0, 0, 0], "group": 5}, "2": {"p": [1, 0, 0], "group": 5}, "3": {"p": [0, 1, 0], "group": 5}},
+            "edges": {}, "faces": {"4": {"outer": [1, 2, 3], "material": "clear", "group": 5}},
+            "groups": {"5": {"name": "Pane"}}, "materials": {"clear": {"color": [0.5, 0.6, 0.7]}}
+        }))
+        .unwrap();
+        let mut m = Model::default();
+        m.definitions.insert(1, serde_json::from_value(serde_json::json!({"name": "Window", "model": inner})).unwrap());
+        for (id, name, x) in [(2, "Left", 0.0), (3, "", 5.0)] {
+            m.instances.insert(id, serde_json::from_value(serde_json::json!({"def": 1, "name": name, "transform": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, 0, 0, 1]})).unwrap());
+        }
+        let s = read(m);
+        assert_eq!(s.surfaces.iter().map(|f| f.names.join("/")).collect::<Vec<_>>(), ["Left/Window/Pane", "Window/Pane"]);
+        assert_eq!((s.surfaces[0].material.as_deref(), s.surfaces[0].color), (Some("clear"), [0.5, 0.6, 0.7]));
+        assert_eq!(s.surfaces[1].outer[0].x, 5.0);
+    }
+}

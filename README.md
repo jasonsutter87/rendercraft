@@ -16,7 +16,7 @@ cargo run --release -- scene/room.sketchcraft
 
 ## Getting there
 
-- [ ] open any SketchCraft model
+- [x] open any SketchCraft model
 - [ ] draw it on the graphics card
 - [ ] set the brightness from the picture
 - [ ] know what each surface is made of, and give it that material

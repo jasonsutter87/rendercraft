@@ -1,0 +1,19 @@
+[package]
+name = "rendercraft"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/jasonsutter87/rendercraft"
+description = "Realistic pictures from SketchCraft models"
+
+[dependencies]
+anyhow = "1"
+glam = "0.30"
+# opens models the way SketchCraft does: components, openings the windows cut, hidden things
+sketchcraft = { package = "sketchcraft-core", git = "https://github.com/jasonsutter87/sketchcraft", rev = "a2e7bcabe54800ef1979e0586eba63d1e85a1cf5" }
+
+[profile.dev]
+opt-level = 1
+
+[dev-dependencies]
+serde_json = "1"
