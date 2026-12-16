@@ -133,7 +133,7 @@ impl Card {
                 Kind::Glass => 1,
                 Kind::Light => 2,
             };
-            mats.extend([v4(m.color, m.rough), [m.metal, bits(kind), pic(m.picture), m.bumps], [pic(m.rough_map), pic(m.metal_map), pic(m.normal_map), 0.0], [0.0, m.glow, 0.0, 0.0]]);
+            mats.extend([v4(m.color, m.rough), [m.metal, bits(kind), pic(m.picture), m.bumps], [pic(m.rough_map), pic(m.metal_map), pic(m.normal_map), m.through], [m.sheen, m.glow, 0.0, 0.0]]);
         }
         let mut at = 0u32;
         let mut texels: Vec<u8> = Vec::new();
@@ -243,5 +243,45 @@ impl Job<'_> {
         self.back.unmap();
         let part = |k: usize| px.iter().skip(k).step_by(3).map(|v| v.truncate()).collect();
         Ok(Sums { width: self.shot.width, height: self.shot.height, samples: self.samples, light: part(0), albedo: part(1), normal: part(2), sky: px.iter().step_by(3).map(|v| v.w).collect() })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Bvh, Corners, Mat, Tri};
+    use super::*;
+
+    /// What a camera in the middle of a closed white box, or over a sheet, sees on average. Says nothing without a card.
+    fn seen(card: &Card, mats: Vec<Mat>, quads: &[([f32; 3], [f32; 3], [f32; 3], u32)], camera: Camera, light: Light) -> Vec3 {
+        let (mut tris, mut corners) = (vec![], vec![]);
+        for (a, e1, e2, mat) in quads {
+            let (a, e1, e2) = (Vec3::from(*a), Vec3::from(*e1), Vec3::from(*e2));
+            for (a, e1, e2) in [(a, e1, e1 + e2), (a, e1 + e2, e2)] {
+                tris.push(Tri { a, e1, e2, mat: *mat, id: corners.len() as u32 });
+                corners.push(Corners { normals: [e1.cross(e2).normalize(); 3], uv: Default::default() });
+            }
+        }
+        let up = card.upload(&Scene { bvh: Bvh::build(tris), corners, mats, pictures: vec![], ground_z: -100.0 }).unwrap();
+        let mut job = card.start(&up, &camera, &light, &Shot { width: 32, height: 32, bounces: 40, cap: f32::MAX }).unwrap();
+        job.add(256).unwrap();
+        let s = job.sums().unwrap();
+        s.light.iter().sum::<Vec3>() / (s.light.len() as f32 * s.samples as f32)
+    }
+
+    fn even_sky(sun: f32) -> Light {
+        Light { sun: Vec3::Z, sun_strength: Vec3::splat(sun), sky: 0.0, ground: None, ..Default::default() }
+    }
+
+    /// A lit sheet looks as bright from below as the light it lets through, and what it lets through it doesn't send back.
+    #[test]
+    fn thin_cloth_shares_its_light_between_its_sides() {
+        let Ok(card) = Card::open() else { return println!("no graphics card here: not tested") };
+        let sheet = |through| vec![Mat { color: Vec3::splat(0.5), rough: 1.0, through, ..Default::default() }];
+        let quad = [([-50.0, -50.0, 0.0], [100.0, 0.0, 0.0], [0.0, 100.0, 0.0], 0)];
+        let from = |z: f32, through| seen(&card, sheet(through), &quad, Camera { eye: Vec3::new(0.0, 0.1, z), target: Vec3::ZERO, fov: 20.0, lens: 0.0, focus: None }, even_sky(std::f32::consts::PI)).x;
+        let (above, below) = (from(1.0, 0.0), from(-1.0, 0.0));
+        assert!((0.47..0.56).contains(&above) && below == 0.0, "solid: {above} above, {below} below");
+        let (above, below) = (from(1.0, 0.4), from(-1.0, 0.4));
+        assert!((below - 0.2).abs() < 0.02 && (0.28..0.36).contains(&above), "thin: {above} above, {below} below");
     }
 }

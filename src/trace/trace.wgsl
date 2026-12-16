@@ -149,7 +149,11 @@ fn visible(p: vec3f, to: vec3f, far: f32) -> vec3f {
 }
 
 // ---- the surface there
-struct Surf { n: vec3f, ns: vec3f, kind: u32, albedo: vec3f, rough: f32, metal: f32, glow: f32 }
+struct Surf {
+  n: vec3f, ns: vec3f, kind: u32, albedo: vec3f, rough: f32, metal: f32, glow: f32,
+  through: f32, // the part of its scattered light that comes out on the other side: thin cloth, paper, leaves
+  sheen: f32,   // the pale rim of cloth seen edge on
+}
 
 fn texel(i: u32, uv: vec2f) -> vec3f {
   let head = mats[i];
@@ -180,8 +184,10 @@ fn surface(h: Hit, d: vec3f) -> Surf {
   s.rough = mats[m].w;
   s.metal = mats[m + 1u].x;
   s.glow = mats[m + 3u].y;
+  s.through = mats[m + 2u].w;
+  s.sheen = mats[m + 3u].x;
   let tex = bitcast<u32>(mats[m + 1u].z);
-  let maps = bitcast<vec4u>(mats[m + 2u]);
+  let maps = bitcast<vec3u>(mats[m + 2u].xyz);
   if (tex == NONE) { return s; }
   let uv0 = vec2f(c0.w, c1.w);
   let d1 = vec2f(c2.w, c3.x) - uv0;
@@ -225,7 +231,10 @@ fn smith(nv: f32, a: f32) -> f32 {
 /// xyz: the response to light from `wi` seen from `wo`; w: the chance the bounce picks `wi`
 fn bsdf(s: Surf, wo: vec3f, wi: vec3f, p_spec: f32) -> vec4f {
   let ci = dot(s.ns, wi);
-  if (ci <= 0.0) { return vec4f(0.0); }
+  let diffuse = s.albedo * (1.0 - s.metal) / PI;
+  if (ci <= 0.0) {
+    return vec4f(0.96 * diffuse * s.through, (1.0 - p_spec) * s.through * -ci / PI);
+  }
   let a = max(s.rough * s.rough, 0.002);
   let nwo = max(dot(s.ns, wo), 1e-4);
   let h = normalize(wi + wo);
@@ -236,8 +245,9 @@ fn bsdf(s: Surf, wo: vec3f, wi: vec3f, p_spec: f32) -> vec4f {
   let k = nh * nh * (a2 - 1.0) + 1.0;
   let dist = a2 / max(PI * k * k, 1e-12);
   let spec = fr * (dist * smith(nwo, a) * smith(ci, a) / max(4.0 * nwo * ci, 1e-6));
-  let diffuse = s.albedo * (1.0 - s.metal);
-  return vec4f((1.0 - fr) * diffuse / PI + spec, p_spec * dist * nh / (4.0 * hw) + (1.0 - p_spec) * ci / PI);
+  let x = 1.0 - hw;
+  let rim = (0.3 + 0.7 * s.albedo) * (s.sheen * x * x * x * x * x / PI);
+  return vec4f((1.0 - fr) * diffuse * (1.0 - s.through) + spec + rim, p_spec * dist * nh / (4.0 * hw) + (1.0 - p_spec) * (1.0 - s.through) * ci / PI);
 }
 
 fn sky(d: vec3f) -> vec3f {
@@ -274,7 +284,7 @@ fn trace(o0: vec3f, d0: vec3f) -> Path {
       t = hit.t;
       s = surface(hit, d);
     } else if (tg > 1e-4 && tg < FAR) {
-      s = Surf(vec3f(0.0, 0.0, 1.0), vec3f(0.0, 0.0, 1.0), 0u, P.ground.xyz, 0.9, 0.0, 0.0);
+      s = Surf(vec3f(0.0, 0.0, 1.0), vec3f(0.0, 0.0, 1.0), 0u, P.ground.xyz, 0.9, 0.0, 0.0, 0.0, 0.0);
     } else {
       if (step == 0u) { out.missed = 1.0; }
       var l = sky(d);
@@ -306,15 +316,16 @@ fn trace(o0: vec3f, d0: vec3f) -> Path {
     let wo = -d;
     let p_spec = 0.25 + 0.75 * s.metal;
     // straight from the sun, somewhere on its disk
-    if (dot(s.n, P.sun.xyz) > 0.0) {
+    let side = select(-1.0, 1.0, dot(s.n, P.sun.xyz) > 0.0);
+    if (side > 0.0 || s.through > 0.0) {
       let f = basis(P.sun.xyz);
       let r = sqrt(rnd() * (1.0 - P.sun.w * P.sun.w));
       let turn = TAU * rnd();
       let to = normalize(P.sun.xyz + (f.t * cos(turn) + f.b * sin(turn)) * r);
-      let ci = dot(s.ns, to);
+      let ci = dot(s.ns, to) * side;
       if (ci > 0.0) {
         let light = P.sun_e.xyz * bsdf(s, wo, to, p_spec).xyz * ci;
-        out.light += capped(beta * light * visible(p + s.n * 1e-3, to, FAR));
+        out.light += capped(beta * light * visible(p + s.n * (1e-3 * side), to, FAR));
       }
     }
     // on to the next surface
@@ -322,17 +333,18 @@ fn trace(o0: vec3f, d0: vec3f) -> Path {
     let f = basis(s.ns);
     let u1 = rnd();
     let turn = TAU * rnd();
+    var goes = 1.0;
     if (rnd() < p_spec) {
       let a = max(s.rough * s.rough, 0.002);
       let th = atan(a * sqrt(u1 / max(1.0 - u1, 1e-6)));
       wi = reflect(d, normalize(f.t * (sin(th) * cos(turn)) + f.b * (sin(th) * sin(turn)) + s.ns * cos(th)));
-      sees_sun = s.rough < 0.15;
     } else {
-      wi = normalize(f.t * (sqrt(u1) * cos(turn)) + f.b * (sqrt(u1) * sin(turn)) + s.ns * sqrt(max(1.0 - u1, 0.0)));
-      sees_sun = false;
+      if (rnd() < s.through) { goes = -1.0; }
+      wi = normalize(f.t * (sqrt(u1) * cos(turn)) + f.b * (sqrt(u1) * sin(turn)) + s.ns * (goes * sqrt(max(1.0 - u1, 0.0))));
     }
-    let ci = dot(s.ns, wi);
-    if (ci <= 0.0 || dot(s.n, wi) <= 0.0) { break; }
+    sees_sun = false; // it was asked for directly, above
+    let ci = dot(s.ns, wi) * goes;
+    if (ci <= 0.0 || dot(s.n, wi) * goes <= 0.0) { break; }
     let r = bsdf(s, wo, wi, p_spec);
     if (r.w < 1e-8) { break; }
     beta *= r.xyz * (ci / r.w);
@@ -342,7 +354,7 @@ fn trace(o0: vec3f, d0: vec3f) -> Path {
       if (rnd() > q) { break; }
       beta /= q;
     }
-    o = p + s.n * 1e-3;
+    o = p + s.n * (1e-3 * goes);
     d = wi;
     bounce++;
   }

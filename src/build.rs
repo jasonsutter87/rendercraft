@@ -61,6 +61,8 @@ fn mat(s: &model::Surface, from: &model::Scene, pics: &mut Pictures) -> Mat {
         rough: m.and_then(|m| m.roughness).unwrap_or(if rough_map.is_some() { 1.0 } else { 0.6 }),
         metal: m.and_then(|m| m.metalness).unwrap_or(if metal_map.is_some() { 1.0 } else { 0.0 }),
         glow: glow * 10.0,
+        through: 0.0,
+        sheen: 0.0,
         picture,
         rough_map,
         metal_map,

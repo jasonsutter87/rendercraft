@@ -28,6 +28,10 @@ pub struct Mat {
     pub metal: f32,
     /// for `Light`: how bright
     pub glow: f32,
+    /// thin cloth, paper and leaves: the part of the scattered light that comes out on the other side
+    pub through: f32,
+    /// the pale rim of cloth seen edge on
+    pub sheen: f32,
     /// indices into `Scene::pictures`
     pub picture: Option<u32>,
     pub rough_map: Option<u32>,
@@ -38,7 +42,7 @@ pub struct Mat {
 
 impl Default for Mat {
     fn default() -> Self {
-        Mat { kind: Kind::Solid, color: Vec3::splat(0.8), rough: 0.6, metal: 0.0, glow: 0.0, picture: None, rough_map: None, metal_map: None, normal_map: None, bumps: 1.0 }
+        Mat { kind: Kind::Solid, color: Vec3::splat(0.8), rough: 0.6, metal: 0.0, glow: 0.0, through: 0.0, sheen: 0.0, picture: None, rough_map: None, metal_map: None, normal_map: None, bumps: 1.0 }
     }
 }
 
