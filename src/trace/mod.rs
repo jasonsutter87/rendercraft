@@ -60,7 +60,27 @@ pub struct Corners {
     pub uv: [Vec2; 3],
 }
 
+/// Something that shines, which the tracer asks for directly.
+#[derive(Clone, Debug)]
+pub enum Lamp {
+    /// a bulb: how much it sends in each direction
+    Ball { at: Vec3, radius: f32, light: Vec3 },
+    /// a glowing triangle (which is also in the scene): how bright its face is
+    Face { a: Vec3, e1: Vec3, e2: Vec3, light: Vec3 },
+}
+
+impl Lamp {
+    /// All the light it gives, to choose between them by.
+    pub fn power(&self) -> f32 {
+        match self {
+            Lamp::Ball { light, .. } => crate::look::luminance(*light) * 4.0 * std::f32::consts::PI,
+            Lamp::Face { e1, e2, light, .. } => crate::look::luminance(*light) * e1.cross(*e2).length() * std::f32::consts::PI,
+        }
+    }
+}
+
 pub struct Scene {
+    pub lamps: Vec<Lamp>,
     pub bvh: Bvh,
     /// by `Tri::id`
     pub corners: Vec<Corners>,
@@ -125,6 +145,11 @@ impl Sums {
     /// How much of each pixel is open sky, 0..1.
     pub fn open_sky(&self) -> Vec<f32> {
         self.sky.iter().map(|s| s / self.samples.max(1) as f32).collect()
+    }
+
+    /// The colour of what each pixel shows, as if evenly lit.
+    pub fn colours(&self) -> Vec<Vec3> {
+        self.albedo.iter().map(|c| *c / self.samples.max(1) as f32).collect()
     }
 
     /// The light of each pixel, without its grain.

@@ -11,6 +11,7 @@ struct Params {
   size: vec4u,     // width, height, bounces, seed
   job: vec4u,      // first row, rows, first sample, samples
   lens: vec4f,     // radius, distance in focus, _, triangles (bits)
+  lamps: vec4u,    // how many, and where in `mats`
 }
 
 @group(0) @binding(0) var<uniform> P: Params;
@@ -258,6 +259,44 @@ fn sky(d: vec3f) -> vec3f {
   return (base + vec3f(1.0, 0.9, 0.75) * (g4 * g4 * 0.5)) * 0.55 * P.up.w;
 }
 
+// ---- lamps: 4 entries each in `mats`
+//   a point, or a triangle's corner; its kind (0: a small ball, 1: a triangle)
+//   a triangle's edge;  the chance of this one or an earlier one
+//   its other edge;     the chance of this one
+//   how bright;         a ball's radius, or a triangle's area
+struct Lit { to: vec3f, far: f32, light: vec3f }
+
+/// light from one lamp, chosen by how strong they are, falling on `p`
+fn lamp(p: vec3f) -> Lit {
+  let goal = rnd();
+  var lo = 0u;
+  var hi = P.lamps.x - 1u;
+  while (lo < hi) {
+    let mid = (lo + hi) / 2u;
+    if (mats[P.lamps.y + 4u * mid + 1u].w <= goal) { lo = mid + 1u; } else { hi = mid; }
+  }
+  let at = P.lamps.y + 4u * lo;
+  let a = mats[at];
+  let e1 = mats[at + 1u].xyz;
+  let e2 = mats[at + 2u];
+  let l = mats[at + 3u];
+  if (a.w < 0.5) {
+    // anywhere in the ball, so its shadows are soft
+    let z = rnd() * 2.0 - 1.0;
+    let turn = TAU * rnd();
+    let flat_r = sqrt(max(1.0 - z * z, 0.0));
+    let v = a.xyz + vec3f(flat_r * cos(turn), flat_r * sin(turn), z) * l.w - p;
+    let d = max(length(v), 1e-4);
+    return Lit(v / d, d - 1e-3, l.xyz / (max(d * d, l.w * l.w) * e2.w));
+  }
+  let r = sqrt(rnd());
+  let u = rnd();
+  let v = a.xyz + e1 * (r * (1.0 - u)) + e2.xyz * (r * u) - p;
+  let d = max(length(v), 1e-4);
+  let facing = abs(dot(normalize(cross(e1, e2.xyz)), v / d));
+  return Lit(v / d, d - 2e-3, l.xyz * (l.w * facing / (max(d * d, 1e-5) * e2.w)));
+}
+
 // ---- a path
 struct Path { light: vec3f, albedo: vec3f, normal: vec3f, missed: f32 }
 
@@ -271,7 +310,7 @@ fn trace(o0: vec3f, d0: vec3f) -> Path {
   var d = d0;
   var out = Path(vec3f(0.0), vec3f(0.0), vec3f(0.0), 0.0);
   var beta = vec3f(1.0);
-  var sees_sun = true;
+  var sees_lights = true; // false: the sun and the lamps were asked for directly, so finding one by luck doesn't count
   var first = true; // nothing but glass so far: the denoiser is told what is behind a window, not the pane
   var bounce = 0u;
   for (var step = 0u; step < P.size.z + 8u && bounce < P.size.z; step++) {
@@ -289,7 +328,7 @@ fn trace(o0: vec3f, d0: vec3f) -> Path {
       if (step == 0u) { out.missed = 1.0; }
       var l = sky(d);
       if (first) { out.albedo = min(l, vec3f(1.0)); }
-      if (sees_sun && dot(d, P.sun.xyz) > P.sun.w) { l += P.sun_e.xyz * 2000.0; }
+      if (sees_lights && dot(d, P.sun.xyz) > P.sun.w) { l += P.sun_e.xyz * 2000.0; }
       out.light += capped(beta * l);
       break;
     }
@@ -310,11 +349,15 @@ fn trace(o0: vec3f, d0: vec3f) -> Path {
       first = false;
     }
     if (s.kind == LIGHT) {
-      out.light += capped(beta * s.albedo * s.glow);
+      if (sees_lights || P.lamps.x == 0u) { out.light += capped(beta * s.albedo * s.glow); }
       break;
     }
     let wo = -d;
     let p_spec = 0.25 + 0.75 * s.metal;
+    // a mirror finds its lights by looking; anything duller asks for them
+    let mirror = s.rough < 0.12;
+    var dull = s;
+    if (mirror) { dull.rough = 1.0; dull.albedo *= 1.0 - s.metal; dull.metal = 0.0; }
     // straight from the sun, somewhere on its disk
     let side = select(-1.0, 1.0, dot(s.n, P.sun.xyz) > 0.0);
     if (side > 0.0 || s.through > 0.0) {
@@ -324,8 +367,20 @@ fn trace(o0: vec3f, d0: vec3f) -> Path {
       let to = normalize(P.sun.xyz + (f.t * cos(turn) + f.b * sin(turn)) * r);
       let ci = dot(s.ns, to) * side;
       if (ci > 0.0) {
-        let light = P.sun_e.xyz * bsdf(s, wo, to, p_spec).xyz * ci;
+        let light = P.sun_e.xyz * bsdf(dull, wo, to, p_spec).xyz * ci;
         out.light += capped(beta * light * visible(p + s.n * (1e-3 * side), to, FAR));
+      }
+    }
+    if (P.lamps.x > 0u) {
+      let l = lamp(p);
+      let side = select(-1.0, 1.0, dot(s.n, l.to) > 0.0);
+      let ci = dot(s.ns, l.to) * side;
+      if (ci > 0.0 && l.far > 0.0 && (side > 0.0 || s.through > 0.0)) {
+        let light = l.light * bsdf(dull, wo, l.to, p_spec).xyz * ci;
+        // (too faint to see isn't worth a look)
+        if (max(light.x, max(light.y, light.z)) * max(beta.x, max(beta.y, beta.z)) > 1e-7) {
+          out.light += capped(beta * light * visible(p + s.n * (1e-3 * side), l.to, l.far));
+        }
       }
     }
     // on to the next surface
@@ -334,7 +389,9 @@ fn trace(o0: vec3f, d0: vec3f) -> Path {
     let u1 = rnd();
     let turn = TAU * rnd();
     var goes = 1.0;
+    sees_lights = false;
     if (rnd() < p_spec) {
+      sees_lights = mirror;
       let a = max(s.rough * s.rough, 0.002);
       let th = atan(a * sqrt(u1 / max(1.0 - u1, 1e-6)));
       wi = reflect(d, normalize(f.t * (sin(th) * cos(turn)) + f.b * (sin(th) * sin(turn)) + s.ns * cos(th)));
@@ -342,7 +399,6 @@ fn trace(o0: vec3f, d0: vec3f) -> Path {
       if (rnd() < s.through) { goes = -1.0; }
       wi = normalize(f.t * (sqrt(u1) * cos(turn)) + f.b * (sqrt(u1) * sin(turn)) + s.ns * (goes * sqrt(max(1.0 - u1, 0.0))));
     }
-    sees_sun = false; // it was asked for directly, above
     let ci = dot(s.ns, wi) * goes;
     if (ci <= 0.0 || dot(s.n, wi) * goes <= 0.0) { break; }
     let r = bsdf(s, wo, wi, p_spec);

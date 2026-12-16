@@ -121,11 +121,13 @@ pub fn kind_of(material: &str, props: Option<&Material>, color: [f32; 3], names:
             return Glow;
         }
     }
+    // a rug is woven from the same cloths as a sofa, but it isn't as fine
+    let rug = names.iter().flat_map(|n| words(n)).any(|w| has("rug carpet doormat", &w));
     let called = if material.starts_with('#') { vec![] } else { words(material) };
     if !called.iter().all(|w| has(COLOURS, w)) {
         let clear = props.is_none_or(|m| m.glass != Some(false));
         if let Some((k, _)) = MATERIALS.iter().find(|(k, list)| (clear || *k != Glass) && called.iter().any(|w| has(list, w))) {
-            return *k;
+            return if rug && *k == Cloth { Carpet } else { *k };
         }
     }
     let (rough, metal) = (props.and_then(|m| m.roughness), props.and_then(|m| m.metalness));
@@ -152,6 +154,28 @@ pub fn thin(kind: Kind, names: &[String]) -> bool {
         Cloth | Paint => names.iter().flat_map(|n| words(n)).any(|w| has("curtain curtains drape drapes sheer shade lampshade blind valance lantern", &w)),
         _ => false,
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Fitting {
+    /// a shade with room for a bulb in it
+    Shade,
+    /// let into the ceiling, or flat against it
+    Ceiling,
+}
+
+/// Is this where the light of a lamp comes from?
+pub fn lamp(names: &[String]) -> Option<Fitting> {
+    let last = words(names.last()?);
+    let all: Vec<String> = names.iter().flat_map(|n| words(n)).collect();
+    let any = |of: &[String], list| of.iter().any(|w| has(list, w));
+    if !any(&all, "lamp light lights lantern chandelier pendant sconce downlight spotlight floorlamp tablelamp") || any(&all, "switch head tail traffic") {
+        return None;
+    }
+    if any(&last, "shade lampshade globe") {
+        return Some(Fitting::Shade);
+    }
+    (any(&last, "light lights downlight spotlight") && any(&last, "can recessed ceiling pot down spot downlight spotlight")).then_some(Fitting::Ceiling)
 }
 
 #[cfg(test)]
@@ -193,6 +217,15 @@ mod tests {
     fn a_white_fridge_is_not_steel() {
         let fridge = ["Refrigerator".to_string()];
         assert_eq!((kind_of("", None, [0.94, 0.94, 0.93], &fridge), kind_of("", None, [0.7; 3], &fridge)), (Paint, Metal));
+    }
+
+    #[test]
+    fn lamps_are_lit_in_their_shades() {
+        let of = |names: &[&str]| lamp(&names.iter().map(|n| n.to_string()).collect::<Vec<_>>());
+        assert_eq!(of(&["Floor lamp", "Lamp", "Shade"]), Some(Fitting::Shade));
+        assert_eq!(of(&["Chandelier shade"]), Some(Fitting::Shade));
+        assert_eq!(of(&["Can light"]), Some(Fitting::Ceiling));
+        assert_eq!((of(&["Floor lamp", "Lamp", "Pole"]), of(&["Window", "Shade"]), of(&["Car headlight"])), (None, None, None));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! The tracer's side of the graphics card: sends the scene, and asks for samples a piece at a time (the card also draws the
 //! screen, and Windows stops one that is busy for 2 seconds). Grown from SketchCraft's pt/gpu.rs.
 
-use super::{Camera, Kind, Light, Scene, Shot, Sums};
+use super::{Camera, Kind, Lamp, Light, Scene, Shot, Sums};
 use anyhow::{bail, ensure, Context, Result};
 use glam::{Vec3, Vec4};
 use std::sync::{Arc, Mutex};
@@ -29,6 +29,8 @@ pub struct Uploaded {
     tables: [wgpu::Buffer; 5],
     ground_z: f32,
     triangles: u32,
+    /// how many, and where in the table of materials
+    lamps: [u32; 2],
 }
 
 /// A picture being drawn.
@@ -39,7 +41,6 @@ pub struct Job<'a> {
     sums: wgpu::Buffer,
     back: wgpu::Buffer,
     fixed: Vec<[f32; 4]>,
-    triangles: u32,
     shot: Shot,
     samples: u32,
     /// pixels x samples a piece holds, as last found
@@ -143,10 +144,22 @@ impl Card {
             let part = |v: f32| (v.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16;
             texels.extend(p.px.iter().flat_map(|c| [part(c.x), part(c.y), part(c.z), 0]).flat_map(u16::to_le_bytes));
         }
+        let lamps_at = mats.len() as u32;
+        let lamps: Vec<(&Lamp, f32)> = s.lamps.iter().map(|l| (l, l.power())).filter(|l| l.1 > 0.0 && l.1.is_finite()).collect();
+        let all: f32 = lamps.iter().map(|l| l.1).sum();
+        let mut so_far = 0.0;
+        for (i, (l, power)) in lamps.iter().enumerate() {
+            let chance = power / all;
+            so_far = if i + 1 == lamps.len() { 2.0 } else { so_far + chance };
+            mats.extend(match l {
+                Lamp::Ball { at, radius, light } => [v4(*at, 0.0), v4(Vec3::X, so_far), v4(Vec3::Y, chance), v4(*light, *radius)],
+                Lamp::Face { a, e1, e2, light } => [v4(*a, 1.0), v4(*e1, so_far), v4(*e2, chance), v4(*light, e1.cross(*e2).length() * 0.5)],
+            });
+        }
         let st = wgpu::BufferUsages::STORAGE;
         let tables = [self.buffer(&bytes(&nodes), st)?, self.buffer(&bytes(&tris), st)?, self.buffer(&bytes(&corners), st)?, self.buffer(&bytes(&mats), st)?, self.buffer(&texels, st)?];
         self.fine()?;
-        Ok(Uploaded { tables, ground_z: s.ground_z, triangles: s.bvh.tris.len() as u32 })
+        Ok(Uploaded { tables, ground_z: s.ground_z, triangles: s.bvh.tris.len() as u32, lamps: [lamps.len() as u32, lamps_at] })
     }
 
     pub fn start(&self, up: &Uploaded, camera: &Camera, light: &Light, shot: &Shot) -> Result<Job<'_>> {
@@ -156,7 +169,7 @@ impl Card {
         let make = |usage| self.device.create_buffer(&wgpu::BufferDescriptor { label: None, size, usage, mapped_at_creation: false });
         let sums = make(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
         let back = make(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
-        let params = self.buffer(&[0; 160], wgpu::BufferUsages::UNIFORM)?;
+        let params = self.buffer(&[0; 176], wgpu::BufferUsages::UNIFORM)?;
         let parts: Vec<&wgpu::Buffer> = std::iter::once(&params).chain(&up.tables).chain([&sums]).collect();
         let entries: Vec<_> = parts.iter().enumerate().map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32, resource: b.as_entire_binding() }).collect();
         let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &self.pipeline.get_bind_group_layout(0), entries: &entries });
@@ -173,10 +186,10 @@ impl Card {
             v4(light.sun_strength, if light.ground.is_some() { 1.0 } else { 0.0 }),
             v4(light.ground.unwrap_or_default(), shot.cap),
         ];
-        let mut job = Job { card: self, group, params, sums, back, fixed, triangles: up.triangles, shot: shot.clone(), samples: 0, pace: 20_000.0 };
-        job.focus(camera);
+        let lens = [camera.lens, camera.focus.unwrap_or(camera.eye.distance(camera.target)).max(0.01), 0.0, bits(up.triangles)];
+        let fixed = [fixed, vec![lens, [bits(up.lamps[0]), bits(up.lamps[1]), 0.0, 0.0]]].concat();
         self.fine()?;
-        Ok(job)
+        Ok(Job { card: self, group, params, sums, back, fixed, shot: shot.clone(), samples: 0, pace: 20_000.0 })
     }
 
     /// Wait for what was sent.
@@ -189,10 +202,6 @@ impl Card {
 }
 
 impl Job<'_> {
-    fn focus(&mut self, c: &Camera) {
-        self.fixed.push([c.lens, c.focus.unwrap_or(c.eye.distance(c.target)).max(0.01), 0.0, bits(self.triangles)]);
-    }
-
     /// Adds `n` samples to every pixel.
     pub fn add(&mut self, n: u32) -> Result<()> {
         let (w, h) = (self.shot.width as usize, self.shot.height as usize);
@@ -206,7 +215,7 @@ impl Job<'_> {
             let mut p = self.fixed[..7].to_vec();
             p.push([w as u32, h as u32, self.shot.bounces, 1].map(bits));
             p.push([y as u32, rows as u32, self.samples, samples].map(bits));
-            p.push(self.fixed[7]);
+            p.extend(&self.fixed[7..]);
             self.card.queue.write_buffer(&self.params, 0, &bytes(&p));
             let t = Instant::now();
             let mut enc = self.card.device.create_command_encoder(&Default::default());
@@ -252,7 +261,8 @@ mod tests {
     use super::*;
 
     /// What a camera in the middle of a closed white box, or over a sheet, sees on average. Says nothing without a card.
-    fn seen(card: &Card, mats: Vec<Mat>, quads: &[([f32; 3], [f32; 3], [f32; 3], u32)], camera: Camera, light: Light) -> Vec3 {
+    type Quad = ([f32; 3], [f32; 3], [f32; 3], u32);
+    fn seen(card: &Card, mats: Vec<Mat>, quads: &[Quad], lamps: Vec<Lamp>, camera: Camera, light: Light) -> Vec3 {
         let (mut tris, mut corners) = (vec![], vec![]);
         for (a, e1, e2, mat) in quads {
             let (a, e1, e2) = (Vec3::from(*a), Vec3::from(*e1), Vec3::from(*e2));
@@ -261,7 +271,7 @@ mod tests {
                 corners.push(Corners { normals: [e1.cross(e2).normalize(); 3], uv: Default::default() });
             }
         }
-        let up = card.upload(&Scene { bvh: Bvh::build(tris), corners, mats, pictures: vec![], ground_z: -100.0 }).unwrap();
+        let up = card.upload(&Scene { bvh: Bvh::build(tris), lamps, corners, mats, pictures: vec![], ground_z: -100.0 }).unwrap();
         let mut job = card.start(&up, &camera, &light, &Shot { width: 32, height: 32, bounces: 40, cap: f32::MAX }).unwrap();
         job.add(256).unwrap();
         let s = job.sums().unwrap();
@@ -278,10 +288,28 @@ mod tests {
         let Ok(card) = Card::open() else { return println!("no graphics card here: not tested") };
         let sheet = |through| vec![Mat { color: Vec3::splat(0.5), rough: 1.0, through, ..Default::default() }];
         let quad = [([-50.0, -50.0, 0.0], [100.0, 0.0, 0.0], [0.0, 100.0, 0.0], 0)];
-        let from = |z: f32, through| seen(&card, sheet(through), &quad, Camera { eye: Vec3::new(0.0, 0.1, z), target: Vec3::ZERO, fov: 20.0, lens: 0.0, focus: None }, even_sky(std::f32::consts::PI)).x;
+        let from = |z: f32, through| seen(&card, sheet(through), &quad, vec![], Camera { eye: Vec3::new(0.0, 0.1, z), target: Vec3::ZERO, fov: 20.0, lens: 0.0, focus: None }, even_sky(std::f32::consts::PI)).x;
         let (above, below) = (from(1.0, 0.0), from(-1.0, 0.0));
         assert!((0.47..0.56).contains(&above) && below == 0.0, "solid: {above} above, {below} below");
         let (above, below) = (from(1.0, 0.4), from(-1.0, 0.4));
         assert!((below - 0.2).abs() < 0.02 && (0.28..0.36).contains(&above), "thin: {above} above, {below} below");
+    }
+
+    /// A lamp lights a surface as much whether it is asked for directly or only found by chance, and a bulb obeys the inverse
+    /// square.
+    #[test]
+    fn lamps_give_the_light_they_should() {
+        let Ok(card) = Card::open() else { return println!("no graphics card here: not tested") };
+        let floor: Quad = ([-50.0, -50.0, 0.0], [100.0, 0.0, 0.0], [0.0, 100.0, 0.0], 0);
+        let panel: Quad = ([-1.0, -1.0, 2.0], [2.0, 0.0, 0.0], [0.0, 2.0, 0.0], 1);
+        let mats = vec![Mat { color: Vec3::splat(0.5), rough: 1.0, ..Default::default() }, Mat { kind: Kind::Light, color: Vec3::ONE, glow: 3.0, ..Default::default() }];
+        let cam = || Camera { eye: Vec3::new(0.0, 0.3, 1.0), target: Vec3::ZERO, fov: 10.0, lens: 0.0, focus: None };
+        let (a, e1, e2) = (Vec3::new(-1.0, -1.0, 2.0), Vec3::X * 2.0, Vec3::Y * 2.0);
+        let faces = [(e1, e1 + e2), (e1 + e2, e2)].map(|(e1, e2)| Lamp::Face { a, e1, e2, light: Vec3::splat(3.0) });
+        let (asked, found) = (seen(&card, mats.clone(), &[floor, panel], faces.to_vec(), cam(), even_sky(0.0)).x, seen(&card, mats.clone(), &[floor, panel], vec![], cam(), even_sky(0.0)).x);
+        assert!((asked / found - 1.0).abs() < 0.03, "asked for {asked}, found {found}");
+        let bulb = |z: f32| seen(&card, mats.clone(), &[floor], vec![Lamp::Ball { at: Vec3::Z * z, radius: 0.01, light: Vec3::ONE }], cam(), even_sky(0.0)).x;
+        let (near, far) = (bulb(2.0), bulb(4.0));
+        assert!((near / far - 4.0).abs() < 0.15 && (near - 0.5 / std::f32::consts::PI / 4.0).abs() < 0.004, "{near} at 2 m, {far} at 4 m");
     }
 }
