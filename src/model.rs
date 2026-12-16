@@ -1,9 +1,9 @@
 //! A SketchCraft model as plain surfaces: where each one is, what it's painted with, and what it's called.
 
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, Context, Result};
 use glam::DVec3;
 use sketchcraft::components::WFace;
-use sketchcraft::model::{Id, Material, Model, View};
+use sketchcraft::model::{Id, Material, Model};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -27,25 +27,31 @@ pub struct Surface {
 pub struct Scene {
     pub surfaces: Vec<Surface>,
     pub materials: HashMap<String, Material>,
-    pub views: Vec<View>,
-    pub model: Model,
 }
 
 const UNPAINTED: [f32; 3] = [0.95, 0.94, 0.91];
 
-pub fn open(path: &Path) -> Result<Scene> {
-    let path = path.to_str().ok_or_else(|| anyhow!("the file's name isn't text"))?;
-    Ok(read(sketchcraft::library::load_file(path)?))
+/// A .sketchcraft file, or one of SketchUp's (.skp), an .fbx or an .obj.
+pub fn open(path: &Path) -> Result<Model> {
+    let name = path.to_str().ok_or_else(|| anyhow!("the file's name isn't text"))?;
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("sketchcraft")) {
+        let text = std::fs::read_to_string(path).with_context(|| format!("couldn't read {name}"))?;
+        return Ok(sketchcraft::library::parse_model(&text, name)?.0);
+    }
+    sketchcraft::library::load_file(name).with_context(|| format!("couldn't open {name}"))
 }
 
-pub fn read(mut model: Model) -> Scene {
+/// Everything there is to see, for a camera at `eye` (flat people and trees turn to face it).
+pub fn read(model: &Model, eye: DVec3) -> Scene {
+    let turned = model.facing(eye);
+    let model = turned.as_ref().unwrap_or(model);
     let mut materials: HashMap<String, Material> = HashMap::new();
-    for m in std::iter::once(&model).chain(model.definitions.values().map(|d| &*d.model)) {
+    for m in std::iter::once(model).chain(model.definitions.values().map(|d| &*d.model)) {
         for (name, mat) in &m.materials {
             materials.entry(name.clone()).or_insert_with(|| mat.clone());
         }
     }
-    let placed: HashMap<Id, Vec<String>> = model.instances.iter().map(|(id, i)| (*id, above(&model, i.parent).into_iter().chain((!i.name.is_empty()).then(|| i.name.clone())).collect())).collect();
+    let placed: HashMap<Id, Vec<String>> = model.instances.iter().map(|(id, i)| (*id, above(model, i.parent).into_iter().chain((!i.name.is_empty()).then(|| i.name.clone())).collect())).collect();
 
     let mut labelled = model.clone();
     label(&mut labelled, None);
@@ -53,18 +59,17 @@ pub fn read(mut model: Model) -> Scene {
         let name = d.name.clone();
         label(Arc::make_mut(&mut d.model), Some(&name));
     }
-    let surfaces = labelled.world_faces().into_iter().map(|face| {
+    let surfaces = labelled.world_faces().into_iter().map(|mut face| {
         let tag = face.material.clone().unwrap_or_default();
         let mut parts = tag.split(MARK);
         let material = parts.next().filter(|m| !m.is_empty()).map(str::to_string);
         let mut names = if face.face.is_none() { placed.get(&face.owner).cloned().unwrap_or_default() } else { vec![] };
         names.extend(parts.map(str::to_string));
         let color = material.as_ref().and_then(|m| materials.get(m)).map(|m| m.color).or(face.color).unwrap_or(UNPAINTED);
+        face.material = material.clone();
         Surface { outer: face.outer.clone(), holes: face.holes.clone(), normal: face.normal, names, material, color, face }
     });
-    let surfaces = surfaces.collect();
-    let views = std::mem::take(&mut model.views);
-    Scene { surfaces, materials, views, model }
+    Scene { surfaces: surfaces.collect(), materials }
 }
 
 /// The engine lays faces out in the world, but doesn't say which group inside a component each came from. So each face
@@ -102,7 +107,7 @@ mod tests {
 
     #[test]
     fn the_room_knows_its_furniture() {
-        let s = open(Path::new("scene/room.sketchcraft")).unwrap();
+        let s = read(&open(Path::new("scene/room.sketchcraft")).unwrap(), DVec3::ZERO);
         let shade = s.surfaces.iter().find(|f| f.names.first().is_some_and(|n| n == "Floor lamp") && f.names.last().is_some_and(|n| n == "Shade"));
         assert_eq!(shade.unwrap().material.as_deref(), Some("linen"));
         assert!(s.surfaces.iter().any(|f| f.material.as_deref() == Some("glass") && f.names[0] == "Picture window"));
@@ -122,7 +127,7 @@ mod tests {
         for (id, name, x) in [(2, "Left", 0.0), (3, "", 5.0)] {
             m.instances.insert(id, serde_json::from_value(serde_json::json!({"def": 1, "name": name, "transform": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, 0, 0, 1]})).unwrap());
         }
-        let s = read(m);
+        let s = read(&m, DVec3::ZERO);
         assert_eq!(s.surfaces.iter().map(|f| f.names.join("/")).collect::<Vec<_>>(), ["Left/Window/Pane", "Window/Pane"]);
         assert_eq!((s.surfaces[0].material.as_deref(), s.surfaces[0].color), (Some("clear"), [0.5, 0.6, 0.7]));
         assert_eq!(s.surfaces[1].outer[0].x, 5.0);
