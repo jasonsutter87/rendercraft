@@ -1232,8 +1232,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "glam",
+ "image",
  "serde_json",
  "sketchcraft-core",
+ "wgpu",
 ]
 
 [[package]]
