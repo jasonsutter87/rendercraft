@@ -35,7 +35,7 @@ class Mat:
         """a surface picture laid from three sides, at its real size"""
         c = s.new("ShaderNodeTexCoord"); m = s.new("ShaderNodeMapping")
         m.inputs["Scale"].default_value = (1 / size,) * 3; m.inputs["Rotation"].default_value = turn
-        t = s.new("ShaderNodeTexImage"); t.image = bpy.data.images.load(str(HERE / "textures" / file), check_existing=True)
+        t = s.new("ShaderNodeTexImage"); t.image = bpy.data.images.load(str(HERE / "reference/textures" / file), check_existing=True)
         t.projection, t.projection_blend = "BOX", 0.2
         s.l.new(c.outputs["Object"], m.inputs["Vector"]); s.l.new(m.outputs["Vector"], t.inputs["Vector"])
         return t

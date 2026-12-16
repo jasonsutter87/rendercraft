@@ -2,6 +2,7 @@ mod build;
 #[allow(dead_code)]
 mod denoise;
 mod look;
+mod materials;
 mod model;
 mod surfaces;
 mod trace;
