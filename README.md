@@ -9,16 +9,28 @@ where the bulbs are, where the sun would come in, how bright to make it, and tha
 
 It opens `.sketchcraft`, `.skp`, `.fbx` and `.obj` files.
 
-## Run it
+![The window](docs/window.png)
 
-Needs [Rust](https://rustup.rs) to build.
+## Get it
+
+The apps aren't published yet. Each comes as one file, with nothing else to install:
+
+- **Mac** (12 or later, Intel or Apple): open the `.dmg` and drag RenderCraft to Applications. It isn't signed with an Apple
+  certificate yet, so the first time macOS stops it: go to System Settings › Privacy & Security and press Open Anyway.
+- **Windows** (64-bit): unzip it and open `RenderCraft.exe`. Windows may warn that it doesn't know the app: More info › Run anyway.
+- **Linux** (x86-64): unpack it and run `./rendercraft`. It needs Vulkan, which comes with most graphics drivers.
+
+It works on the graphics card, so a faster one means less waiting.
+
+## Or build it
+
+Needs [Rust](https://rustup.rs).
 
 ```sh
 cargo run --release                                  # the window: open a model, look around, save a picture
 cargo run --release -- scene/room.sketchcraft        # or straight to a picture
+packaging/mac.sh                                     # the Mac app, in dist/
 ```
-
-![The window](docs/window.png)
 
 `--help` lists the rest: your own camera, size, sun and brightness.
 
@@ -34,6 +46,7 @@ cargo run --release -- scene/room.sketchcraft        # or straight to a picture
 - [x] softer edges and plumper cushions
 - [x] a better sky and ground outdoors
 - [x] a window to do it all in
+- [x] a ceiling for rooms drawn without one
 - [ ] an app to download (Mac, Windows, Linux)
 - [ ] detailed furniture and trees in place of simple ones
 - [ ] light a scene with a model's own HDRI
