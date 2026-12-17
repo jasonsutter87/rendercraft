@@ -13,6 +13,8 @@ for p in sorted(meta["packages"], key=lambda p: p["name"]):
     if p["id"] == meta["resolve"]["root"]:
         continue
     print("=" * 80 + f"\n{p['name']} {p['version']} ({p['license'] or 'see below'}) {p['repository'] or ''}\n")
-    for f in sorted(Path(p["manifest_path"]).parent.iterdir()):
+    home = Path(p["manifest_path"]).parent
+    # (openh264 has the licence of what it's made from in there)
+    for f in sorted(home.iterdir()) + sorted((home / "upstream").glob("*")):
         if f.is_file() and f.name.upper().startswith(("LICENSE", "LICENCE", "COPYING", "NOTICE")):
             print(f.read_text(encoding="utf-8", errors="replace") + "\n")

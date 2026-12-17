@@ -4,6 +4,7 @@
 mod build;
 #[allow(dead_code)]
 mod denoise;
+mod film;
 mod look;
 mod materials;
 mod model;
@@ -16,6 +17,7 @@ mod sun;
 mod surfaces;
 mod trace;
 mod update;
+mod video;
 mod window;
 
 use anyhow::{bail, Context, Result};
@@ -37,6 +39,10 @@ rendercraft <model> [options]       draws a picture without one (.sketchcraft, .
   --sun DIRECTION,HEIGHT    degrees from north, and above the horizon (if you don't say, it finds a good
                         place: through a window, indoors). Below it, -4 is dusk and -14 night
   --exposure 1          2 is twice as bright as it would be, 0.5 half
+  --move NAME           makes a film instead (-o film.mp4 or .gif): pan-left, pan-right, tilt-up, tilt-down,
+                        track-left, track-right, push-in, pull-back or go-round
+  --day                 a film of a day going by, which may have a move in it too
+  --seconds 5           how long the film is
   --no-lamps            by daylight only
   --no-ceiling          leave a room open if it was drawn without a ceiling";
 
@@ -51,6 +57,9 @@ struct Args {
     samples: u32,
     sun: Option<[f32; 2]>,
     exposure: f32,
+    how: Option<film::Move>,
+    day: bool,
+    seconds: f32,
     dark: bool,
     bare: bool,
     window: bool,
@@ -62,7 +71,7 @@ fn numbers<T: std::str::FromStr + Copy + Default, const N: usize>(flag: &str, te
 }
 
 fn args() -> Result<Args> {
-    let mut a = Args { model: PathBuf::new(), out: None, view: None, eye: None, target: None, fov: None, size: [1280, 720], samples: 32, sun: None, exposure: 1.0, dark: false, bare: false, window: false };
+    let mut a = Args { model: PathBuf::new(), out: None, view: None, eye: None, target: None, fov: None, size: [1280, 720], samples: 32, sun: None, exposure: 1.0, how: None, day: false, seconds: 5.0, dark: false, bare: false, window: false };
     let mut given = std::env::args().skip(1);
     while let Some(arg) = given.next() {
         let mut value = || given.next().with_context(|| format!("{arg} needs a value"));
@@ -76,6 +85,12 @@ fn args() -> Result<Args> {
             "--samples" => a.samples = numbers::<_, 1>(&arg, &value()?)?[0],
             "--sun" => a.sun = Some(numbers(&arg, &value()?)?),
             "--exposure" => a.exposure = numbers::<_, 1>(&arg, &value()?)?[0],
+            "--move" => {
+                let name = value()?;
+                a.how = Some(film::MOVES.iter().find(|m| m.1.to_lowercase().replace(' ', "-") == name).with_context(|| format!("there is no move called \"{name}\""))?.0);
+            }
+            "--day" => a.day = true,
+            "--seconds" => a.seconds = numbers::<_, 1>(&arg, &value()?)?[0],
             "--no-lamps" => a.dark = true,
             "--no-ceiling" => a.bare = true,
             "--window" => a.window = true,
@@ -111,6 +126,21 @@ fn draw(a: Args) -> Result<()> {
         println!("{}: --sun {:.0},{:.0}", if p.indoors { "indoors, with the sun coming in" } else { "outdoors" }, at[0], at[1]);
         at
     });
+    if a.how.is_some() || a.day {
+        let setup = setup::Setup { sun: [direction, height], brighter: a.exposure.log2(), lamps: !a.dark, ..Default::default() };
+        let mut film = film::Film { length: a.seconds.clamp(film::SHORTEST, film::LONGEST), ..Default::default() };
+        if let Some(how) = a.how {
+            film.go(camera.clone(), how, |p, d| scene.bvh.hit(p, d).map_or(f32::MAX, |h| h.0));
+        }
+        if a.day {
+            film.day(&setup);
+        }
+        let take = studio::Take { film, camera, setup, ceiling: !a.bare, size: a.size.map(|s| s & !1), samples: a.samples.max(1), to: a.out.unwrap_or_else(|| a.model.with_extension("mp4")) };
+        let t = Instant::now();
+        studio::shoot(&card, &stage, &take, |_, _, _| true)?;
+        println!("{}: {} pictures in {:.0} s", take.to.display(), take.frames(), t.elapsed().as_secs_f32());
+        return Ok(());
+    }
     let light = Light { lamps: !a.dark, ..sun::light(direction, height) };
     let t = Instant::now();
     let by = studio::meter(&card, up, &camera, &light, a.size)?;

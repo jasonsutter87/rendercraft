@@ -1,6 +1,8 @@
 //! The window: the picture, drawn as you look around in it, and the few things worth changing beside it.
 
-use crate::studio::{self, Ask, Plain, Tell, Wish};
+use crate::film::{self, Film, MOVES};
+use crate::studio::{self, Ask, Plain, Take, Tell, Wish};
+use crate::video;
 use crate::style::{self, button, colours, heading, hint, strong, Art, WIDE};
 use crate::setup::{self, Setup};
 use crate::sun;
@@ -22,6 +24,37 @@ const EXAMPLE_NAME: &str = "Living room";
 /// Times to see it at, and how high the sun is then; by day, wherever is good.
 const TIMES: [(&str, f32); 3] = [("Day", 0.0), ("Dusk", -5.0), ("Night", sun::NIGHT)];
 const QUALITIES: [(&str, u32, &str); 3] = [("Draft", 8, "Quick, with a little grain"), ("Good", 32, "Right for most pictures"), ("Best", 128, "The cleanest, and the slowest")];
+
+/// Of a film every picture is cleaned up too, and there are many.
+const FILM_QUALITIES: [(&str, u32, &str); 3] = [("Draft", 4, "To see how it moves"), ("Good", 16, "Right for most films"), ("Best", 64, "The cleanest. It can take hours")];
+
+/// What there are moments of in a film.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Track {
+    Camera,
+    Light,
+}
+
+/// Making a film, and where in it we are.
+#[derive(Default)]
+struct Filming {
+    on: bool,
+    film: Film,
+    /// as it was last kept
+    kept: Film,
+    at: f32,
+    /// since when it plays, and from where
+    playing: Option<(Instant, f32)>,
+    /// a point being dragged along
+    hold: Option<(Track, usize)>,
+    /// how the picture was, to go back to
+    still: Option<(Camera, Setup)>,
+    /// where the camera was before it was given a move
+    home: Option<Camera>,
+    gif: bool,
+    size: usize,
+    quality: usize,
+}
 
 /// One of the lights.
 #[derive(Clone, Copy, PartialEq)]
@@ -131,6 +164,7 @@ struct App {
     changed: Option<Instant>,
     moving: bool,
     asked_for: [u32; 2],
+    reel: Filming,
 }
 
 pub fn open(model: Option<PathBuf>) -> anyhow::Result<()> {
@@ -172,7 +206,7 @@ impl App {
             art: Art::load(ctx), ask, told, name: None, opening: false, waiting: false, views: vec![], small: vec![], view: None,
             camera: Camera { eye: Vec3::ZERO, target: Vec3::Y, fov: 45.0, lens: 0.0, focus: None },
             sun: [135.0, 35.0], brighter: 0.0, lamps: true, dials: Dials::default(), pick: None, under: None, pointed: None, names: HashMap::new(), naming: None, keep: None, kept: Setup::default(), came: Setup::default(), find: String::new(), click: Click::Look, reveal: false, grab: None, update: Update::None, news, tell_news, tab: 0, haze: 0.0, model: None, roofless: false, ceiling: true, size: 1, quality: 1,
-            picture: None, progress: None, stopping: false, note: None, knows: false, changed: None, moving: false, asked_for: [0, 0],
+            picture: None, progress: None, stopping: false, note: None, knows: false, changed: None, moving: false, asked_for: [0, 0], reel: Filming { quality: 1, ..Default::default() },
         }
     }
 
@@ -185,6 +219,7 @@ impl App {
         (self.dials, self.pick, self.click, self.haze) = (Dials::default(), None, Click::Look, 0.0);
         self.find.clear();
         self.lamps = true;
+        self.reel = Filming { gif: self.reel.gif, size: self.reel.size, quality: self.reel.quality, ..Default::default() };
         let _ = self.ask.send(Ask::Open(path));
     }
 
@@ -250,7 +285,17 @@ impl App {
 
     /// Keeps how it's lit for next time, if that changed.
     fn keep_setup(&mut self) {
-        let now = self.setup();
+        if let Some(at) = self.keep.as_ref().filter(|_| self.name.is_some() && !self.waiting && self.reel.film != self.reel.kept) {
+            if let Err(e) = setup::write(&at.with_extension("film.json"), &self.reel.film) {
+                eprintln!("the film couldn't be kept in {}: {e}", at.display());
+            }
+            self.reel.kept = self.reel.film.clone();
+        }
+        // (in a film with light of its own, that of the picture is put aside)
+        let now = match &self.reel.still {
+            Some((_, s)) if !self.reel.film.light.is_empty() => Setup { names: self.names.clone(), ..s.clone() },
+            _ => self.setup(),
+        };
         let Some(at) = self.keep.as_ref().filter(|_| self.name.is_some() && !self.waiting && now != self.kept) else { return };
         // (it can't be helped, and there's a picture to make: said once, where it can be read)
         if let Err(e) = setup::write(at, &now) {
@@ -274,8 +319,7 @@ impl App {
     }
 
     fn light(&self) -> Light {
-        // (the first wisps count most)
-        Light { lamps: self.lamps, haze: (self.haze / 100.0).powi(2) * 0.5, ..sun::light(self.sun[0], self.sun[1]) }
+        self.setup().light()
     }
 
     fn touch(&mut self, moving: bool) {
@@ -302,9 +346,12 @@ impl App {
                     if std::mem::take(&mut self.waiting) {
                         self.came = self.setup();
                         self.kept = self.came.clone();
-                        if let Some(s) = self.keep.as_deref().and_then(setup::read) {
+                        if let Some(s) = self.keep.as_deref().and_then(setup::read::<Setup>) {
                             self.kept = s.clone();
                             self.put(s);
+                        }
+                        if let Some(f) = self.keep.as_deref().and_then(|k| setup::read::<Film>(&k.with_extension("film.json"))) {
+                            (self.reel.kept, self.reel.film) = (f.clone(), f);
                         }
                     }
                     self.touch(false);
@@ -315,6 +362,9 @@ impl App {
                     }
                 }
                 Tell::Drawn(picture) => {
+                    if self.reel.playing.is_some() && !self.saving() {
+                        self.play_on();
+                    }
                     let img = pixels(&picture);
                     match &mut self.picture {
                         Some(t) => t.set(img, TextureOptions::LINEAR),
@@ -326,7 +376,12 @@ impl App {
                         (p.0, p.1) = (done, of);
                     }
                 }
-                Tell::Saved(to) => (self.note, self.progress, self.stopping) = (Some(Note::Saved(to)), None, false),
+                Tell::Saved(to) => {
+                    (self.note, self.progress, self.stopping) = (Some(Note::Saved(to)), None, false);
+                    if self.reel.on {
+                        self.touch(false);
+                    }
+                }
                 Tell::Stopped => {
                     (self.progress, self.stopping) = (None, false);
                     self.touch(false);
@@ -340,11 +395,348 @@ impl App {
         self.progress.is_some()
     }
 
+    /// What's being made: how big it is.
+    fn out(&self) -> [u32; 2] {
+        match &self.reel {
+            f if f.on && f.gif => video::GIF_SIZE,
+            f if f.on => SIZES[f.size].1,
+            _ => SIZES[self.size].1,
+        }
+    }
+
+    fn save_film(&mut self) {
+        self.settle();
+        self.reel.playing = None;
+        let name = self.name.clone().unwrap_or_default();
+        let (kind, says) = if self.reel.gif { ("gif", "GIF") } else { ("mp4", "MP4 video") };
+        if let Some(to) = rfd::FileDialog::new().set_file_name(format!("{name}.{kind}")).add_filter(says, &[kind]).save_file() {
+            // (what it's called says what it is)
+            let to = if to.extension().is_some_and(|e| e.eq_ignore_ascii_case(kind)) { to } else { PathBuf::from(format!("{}.{kind}", to.display())) };
+            let take = self.take_of(to);
+            (self.progress, self.note, self.changed) = (Some((0, take.frames() * take.samples, Instant::now())), None, None);
+            let _ = self.ask.send(Ask::Film(Box::new(take)));
+        }
+    }
+
+    fn take_of(&self, to: PathBuf) -> Take {
+        Take { film: self.reel.film.clone(), camera: self.camera.clone(), setup: self.setup(), ceiling: self.ceiling, size: self.out(), samples: FILM_QUALITIES[self.reel.quality].1, to }
+    }
+
+    /// Between making a picture and making a film.
+    fn turn_film(&mut self, on: bool) {
+        if on == self.reel.on {
+            return;
+        }
+        (self.pick, self.naming, self.click, self.note) = (None, None, Click::Look, None);
+        if on {
+            self.number_lights();
+            self.reel.still = Some((self.camera.clone(), self.setup()));
+            self.reel.on = true;
+            self.go_to(self.reel.at, false);
+        } else {
+            self.settle();
+            (self.reel.on, self.reel.playing) = (false, None);
+            if let Some((camera, s)) = self.reel.still.take() {
+                if !self.reel.film.camera.is_empty() {
+                    (self.camera, self.view) = (camera, None);
+                }
+                if !self.reel.film.light.is_empty() {
+                    let names = std::mem::take(&mut self.names);
+                    self.put(Setup { names, ..s });
+                }
+            }
+        }
+        self.touch(false);
+    }
+
+    /// Each light that was added gets a number, to know it by at every moment of a film.
+    fn number_lights(&mut self) {
+        let mut most = self.dials.own.iter().chain(self.reel.film.light.iter().flat_map(|l| &l.1.dials.own)).map(|o| o.id).max().unwrap_or(0);
+        for o in self.dials.own.iter_mut().filter(|o| o.id == 0) {
+            most += 1;
+            o.id = most;
+        }
+    }
+
+    /// The point of a track that we're at.
+    fn on_point(&self, track: Track) -> Option<usize> {
+        let at = |t: f32| (t - self.reel.at).abs() < 1e-4;
+        match track {
+            Track::Camera => self.reel.film.camera.iter().position(|k| at(k.0)),
+            Track::Light => self.reel.film.light.iter().position(|k| at(k.0)),
+        }
+    }
+
+    /// What was changed at a point is part of the film.
+    fn settle(&mut self) {
+        if !self.reel.on || self.reel.playing.is_some() || self.grab.is_some() {
+            return;
+        }
+        self.number_lights();
+        for o in &self.dials.own {
+            self.reel.film.know(o);
+            if let Some((_, s)) = self.reel.still.as_mut().filter(|s| s.1.dials.own.iter().all(|x| x.id != o.id)) {
+                s.dials.own.push(o.clone());
+            }
+        }
+        if let Some(i) = self.on_point(Track::Camera) {
+            self.reel.film.camera[i].1 = self.camera.clone();
+        }
+        if let Some(i) = self.on_point(Track::Light) {
+            self.reel.film.light[i].1 = self.setup();
+        }
+    }
+
+    fn fixtures(&self) -> Vec<u64> {
+        self.seen().map(|s| s.fixtures.iter().map(|f| f.key).collect()).unwrap_or_default()
+    }
+
+    /// Shows the film at a moment.
+    fn go_to(&mut self, t: f32, moving: bool) {
+        self.reel.at = t.clamp(0.0, self.reel.film.length);
+        if let Some(c) = self.reel.film.camera_at(self.reel.at) {
+            (self.camera, self.view) = (c, None);
+        }
+        if let Some(s) = self.reel.film.light_at(self.reel.at, &self.fixtures()) {
+            (self.sun, self.brighter, self.haze, self.lamps, self.dials) = (s.sun, s.brighter, s.haze, s.lamps, s.dials);
+            if matches!(self.pick, Some(Pick::Own(i)) if i >= self.dials.own.len()) {
+                self.pick = None;
+            }
+        }
+        self.touch(moving);
+    }
+
+    fn play(&mut self, on: bool) {
+        self.settle();
+        if on {
+            let from = if self.reel.at >= self.reel.film.length - 0.02 { 0.0 } else { self.reel.at };
+            self.reel.playing = Some((Instant::now(), from));
+            self.go_to(from, true);
+        } else {
+            self.reel.playing = None;
+            self.touch(false);
+        }
+    }
+
+    /// The next picture, as late as it is: it plays at the right speed, with as many pictures as there's time for.
+    fn play_on(&mut self) {
+        let Some((since, from)) = self.reel.playing else { return };
+        let t = from + since.elapsed().as_secs_f32();
+        let done = t >= self.reel.film.length;
+        if done {
+            self.reel.playing = None;
+        }
+        self.go_to(t, !done);
+    }
+
+    /// Is what's shown not what the film has here?
+    fn loose(&self, track: Track) -> bool {
+        let f = &self.reel.film;
+        self.reel.playing.is_none() && self.on_point(track).is_none() && match track {
+            Track::Camera => f.camera_at(self.reel.at).is_some_and(|c| c != self.camera),
+            Track::Light => f.light_at(self.reel.at, &self.fixtures()).is_some_and(|s| Setup { names: HashMap::new(), ..s } != Setup { names: HashMap::new(), ..self.setup() }),
+        }
+    }
+
+    fn add_point(&mut self, track: Track) {
+        self.number_lights();
+        let t = self.reel.at;
+        match track {
+            Track::Camera => {
+                self.reel.home = None;
+                self.reel.film.put_camera(t, self.camera.clone());
+            }
+            Track::Light => self.reel.film.put_light(t, self.setup()),
+        }
+        self.snap();
+        self.touch(false);
+    }
+
+    /// Onto the point that's here, if one nearly is.
+    fn snap(&mut self) {
+        let f = &self.reel.film;
+        let near = f.camera.iter().map(|k| k.0).chain(f.light.iter().map(|k| k.0)).min_by(|a, b| (a - self.reel.at).abs().total_cmp(&(b - self.reel.at).abs()));
+        if let Some(t) = near.filter(|t| (t - self.reel.at).abs() < 0.05) {
+            self.reel.at = t;
+        }
+    }
+
+    fn remove_points(&mut self) {
+        if let Some(i) = self.on_point(Track::Camera) {
+            self.reel.film.camera.remove(i);
+        }
+        if let Some(i) = self.on_point(Track::Light) {
+            self.reel.film.light.remove(i);
+        }
+        self.reel.home = None;
+        self.go_to(self.reel.at, false);
+    }
+
+    fn give_move(&mut self, how: film::Move) {
+        self.settle();
+        let moved = self.reel.film.camera_at(self.reel.at).is_some_and(|c| c != self.camera);
+        let from = self.reel.home.take().filter(|_| !moved).unwrap_or_else(|| self.camera.clone());
+        let scene = self.model.as_ref().map(|m| m.seen(&from, self.ceiling));
+        self.reel.film.go(from.clone(), how, |p, d| scene.and_then(|s| s.bvh.hit(p, d)).map_or(f32::MAX, |h| h.0));
+        self.reel.home = Some(from);
+        self.go_to(0.0, true);
+        self.play(true);
+    }
+
+    fn give_day(&mut self) {
+        self.settle();
+        self.number_lights();
+        let now = self.setup();
+        self.reel.film.day(&now);
+        self.go_to(0.0, true);
+        self.play(true);
+    }
+
+    /// Under the picture: the film, from its beginning to its end.
+    fn timeline(&mut self, ui: &mut egui::Ui) {
+        let c = colours(ui);
+        let length = self.reel.film.length;
+        ui.horizontal(|ui| {
+            let on = self.reel.playing.is_some();
+            let (b, r) = ui.allocate_exact_size(egui::vec2(44.0, 34.0), Sense::click());
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), if on { "Pause" } else { "Play" }));
+            ui.painter().rect_filled(b, 4.0, if r.hovered() { c.brand_hover } else { c.brand });
+            let m = b.center();
+            if on {
+                for x in [-4.0, 4.0] {
+                    ui.painter().rect_filled(egui::Rect::from_center_size(m + egui::vec2(x, 0.0), egui::vec2(4.0, 13.0)), 1.0, c.on_brand);
+                }
+            } else {
+                ui.painter().add(egui::Shape::convex_polygon(vec![m + egui::vec2(-5.0, -7.0), m + egui::vec2(7.0, 0.0), m + egui::vec2(-5.0, 7.0)], c.on_brand, Stroke::NONE));
+            }
+            let space = ui.ctx().memory(|m| m.focused().is_none()) && ui.input(|i| i.key_pressed(egui::Key::Space));
+            if r.on_hover_text("A quick look at how it moves (space)").clicked() || space {
+                self.play(!on);
+            }
+            ui.add_sized([86.0, 20.0], egui::Label::new(RichText::new(format!("{:.1} / {length:.0} s", self.reel.at)).font(strong(14.0))));
+            let moves = button(ui, None, "Camera move", false, None);
+            egui::Popup::menu(&moves).width(WIDE).show(|ui| {
+                for (how, name, what) in MOVES {
+                    if style::choice(ui, name, what).clicked() {
+                        self.give_move(how);
+                        ui.close();
+                    }
+                }
+            });
+            if button(ui, None, "Sunrise to night", false, None).on_hover_text("A whole day goes by, and the lamps come on at dusk").clicked() {
+                self.give_day();
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let mut long = length;
+                let r = ui.add(egui::DragValue::new(&mut long).range(film::SHORTEST..=film::LONGEST).speed(0.1).max_decimals(0).suffix(" s"));
+                if r.on_hover_text("How long the film is").changed() && long != length {
+                    self.reel.film.stretch(long);
+                    self.reel.at *= self.reel.film.length / length;
+                    self.snap();
+                }
+                ui.label("Length");
+                let here = self.on_point(Track::Camera).is_some() || self.on_point(Track::Light).is_some();
+                if here && self.reel.playing.is_none() && button(ui, None, "Remove point", false, None).clicked() {
+                    self.remove_points();
+                }
+            });
+        });
+        ui.add_space(2.0);
+        let all = ui.available_rect_before_wrap();
+        let names = 96.0;
+        let (ruler, row) = (18.0, 34.0);
+        for (i, (track, name, what)) in [(Track::Camera, "+ Camera", "Be here, at this moment"), (Track::Light, "+ Light", "Be lit like this, at this moment")].into_iter().enumerate() {
+            let at = egui::Rect::from_min_size(all.min + egui::vec2(0.0, ruler + row * i as f32 + 2.0), egui::vec2(names - 12.0, 30.0));
+            let loose = self.loose(track);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(at), |ui| {
+                let r = ui.add(egui::Button::new(RichText::new(name).font(strong(13.0)).color(if loose { c.on_brand } else { c.text })).fill(if loose { c.brand } else { c.surface }).min_size(at.size()));
+                if r.on_hover_text(what).clicked() {
+                    self.add_point(track);
+                }
+            });
+        }
+        let lane = egui::Rect::from_min_max(all.min + egui::vec2(names + 10.0, 0.0), egui::pos2(all.right() - 10.0, all.top() + ruler + 2.0 * row));
+        let x = |t: f32| egui::lerp(lane.x_range(), t / length);
+        let r = ui.interact(lane.expand2(egui::vec2(10.0, 0.0)), ui.scope_id().with("film"), Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let p = ui.painter();
+        let every = [1.0, 2.0, 5.0, 10.0].into_iter().find(|e| lane.width() / length * e > 44.0).unwrap_or(10.0);
+        for s in (0..).map(|i| i as f32 * every).take_while(|s| *s <= length + 1e-3) {
+            p.text(egui::pos2(x(s), lane.top()), egui::Align2::CENTER_TOP, format!("{s:.0}"), egui::FontId::proportional(12.0), c.muted);
+        }
+        let middle = |track: Track| lane.top() + ruler + row * (if track == Track::Camera { 0.5 } else { 1.5 });
+        let points: Vec<(Track, usize, f32)> = self.reel.film.camera.iter().enumerate().map(|(i, k)| (Track::Camera, i, k.0)).chain(self.reel.film.light.iter().enumerate().map(|(i, k)| (Track::Light, i, k.0))).collect();
+        for (track, words) in [(Track::Camera, "The camera stays where it is"), (Track::Light, "The light stays as it is")] {
+            let y = middle(track);
+            p.rect_filled(egui::Rect::from_x_y_ranges(lane.x_range().expand(10.0), y - 13.0..=y + 13.0), 4.0, c.bg);
+            let of: Vec<f32> = points.iter().filter(|q| q.0 == track).map(|q| q.2).collect();
+            if let (Some(a), Some(b)) = (of.first(), of.last()) {
+                p.line_segment([egui::pos2(x(*a), y), egui::pos2(x(*b), y)], Stroke::new(2.0, c.control));
+            } else {
+                p.text(egui::pos2(lane.left() + 8.0, y), egui::Align2::LEFT_CENTER, words, egui::FontId::proportional(13.0), c.muted);
+            }
+        }
+        let now = x(self.reel.at);
+        p.line_segment([egui::pos2(now, lane.top() + ruler - 4.0), egui::pos2(now, lane.bottom())], Stroke::new(2.0, c.brand));
+        p.add(egui::Shape::convex_polygon(vec![egui::pos2(now - 6.0, lane.top() + 8.0), egui::pos2(now + 6.0, lane.top() + 8.0), egui::pos2(now, lane.top() + ruler - 1.0)], c.brand, Stroke::NONE));
+        for (track, _, t) in &points {
+            let m = egui::pos2(x(*t), middle(*track));
+            let here = (t - self.reel.at).abs() < 1e-4;
+            let big = if here { 8.0 } else { 6.5 };
+            p.add(egui::Shape::convex_polygon([[0.0, -big], [big, 0.0], [0.0, big], [-big, 0.0]].map(|[a, b]| m + egui::vec2(a, b)).to_vec(), if *track == Track::Light { style::SUN } else { c.brand }, Stroke::new(1.5, if here { c.text } else { c.surface })));
+        }
+
+        // what the pointer does in it: takes a point along, or goes there
+        let Some(at) = r.interact_pointer_pos() else {
+            self.reel.hold = None;
+            return;
+        };
+        if ui.input(|i| i.pointer.primary_pressed()) {
+            self.settle();
+            self.reel.playing = None;
+            let near = points.iter().map(|q| (q, at.distance(egui::pos2(x(q.2), middle(q.0))))).filter(|q| q.1 < 12.0).min_by(|a, b| a.1.total_cmp(&b.1));
+            self.reel.hold = near.map(|(q, _)| (q.0, q.1));
+            if let Some((q, _)) = near {
+                self.go_to(q.2, false);
+            }
+        }
+        let t = ((at.x - lane.left()) / lane.width()).clamp(0.0, 1.0) * length;
+        match self.reel.hold {
+            Some((track, i)) if r.dragged() && r.drag_delta().x != 0.0 => {
+                // (never past the ones beside it)
+                let times: Vec<f32> = points.iter().filter(|q| q.0 == track).map(|q| q.2).collect();
+                let low = i.checked_sub(1).map_or(0.0, |j| times[j] + 0.1);
+                let high = times.get(i + 1).map_or(length, |n| n - 0.1);
+                if low <= high {
+                    let t = t.clamp(low, high);
+                    match track {
+                        Track::Camera => self.reel.film.camera[i].0 = t,
+                        Track::Light => self.reel.film.light[i].0 = t,
+                    }
+                    self.go_to(t, true);
+                }
+            }
+            Some(_) => {}
+            None => {
+                let was = self.reel.at;
+                self.reel.at = t;
+                // (onto a point when it's that close)
+                let near = points.iter().map(|q| q.2).min_by(|a, b| (a - t).abs().total_cmp(&(b - t).abs())).filter(|n| (x(*n) - x(t)).abs() < 6.0);
+                let t = near.unwrap_or(t);
+                if t != was {
+                    self.go_to(t, true);
+                }
+            }
+        }
+        if r.drag_stopped() || r.clicked() {
+            self.touch(false);
+        }
+    }
+
     fn save(&mut self) {
         let name = self.name.clone().unwrap_or_default();
         if let Some(to) = rfd::FileDialog::new().set_file_name(format!("{name}.png")).add_filter("PNG picture", &["png"]).save_file() {
             let samples = QUALITIES[self.quality].1;
-            let w = Wish { camera: self.camera.clone(), light: self.light(), lamps: self.dials.clone(), ceiling: self.ceiling, gain: self.brighter.exp2(), size: SIZES[self.size].1, samples, moving: false, save: Some(to) };
+            let w = Wish { camera: self.camera.clone(), light: self.light(), lamps: self.dials.clone(), plain: Dials::default(), ceiling: self.ceiling, gain: self.brighter.exp2(), size: SIZES[self.size].1, samples, moving: false, save: Some(to) };
             (self.progress, self.note, self.changed) = (Some((0, samples, Instant::now())), None, None);
             let _ = self.ask.send(Ask::Draw(Box::new(w)));
         }
@@ -438,8 +830,20 @@ impl App {
         }
 
         ui.add_space(4.0);
-        style::row(ui, &self.art.size, "Picture size", |ui| egui::ComboBox::from_id_salt("size").width(124.0).selected_text(SIZES[self.size].0).show_index(ui, &mut self.size, SIZES.len(), |i| SIZES[i].0));
-        ui.scope(|ui| style::choose(ui, &mut self.quality, &QUALITIES.map(|q| q.0))).response.on_hover_text(QUALITIES[self.quality].2);
+        let film = self.reel.on;
+        if film {
+            let mut kind = usize::from(self.reel.gif);
+            style::choose(ui, &mut kind, &["MP4 video", "GIF"]);
+            self.reel.gif = kind == 1;
+        }
+        let size = if film { &mut self.reel.size } else { &mut self.size };
+        if film && self.reel.gif {
+            style::row(ui, &self.art.size, "Video size", |ui| hint(ui, "640 × 360"));
+        } else {
+            style::row(ui, &self.art.size, if film { "Video size" } else { "Picture size" }, |ui| egui::ComboBox::from_id_salt("size").width(124.0).selected_text(SIZES[*size].0).show_index(ui, size, SIZES.len(), |i| SIZES[i].0));
+        }
+        let (quality, all) = if film { (&mut self.reel.quality, FILM_QUALITIES) } else { (&mut self.quality, QUALITIES) };
+        ui.scope(|ui| style::choose(ui, quality, &all.map(|q| q.0))).response.on_hover_text(all[*quality].2);
         ui.add_space(12.0);
     }
 
@@ -524,7 +928,7 @@ impl App {
         if self.pick.is_none() && !all.is_empty() {
             ui.add_space(6.0);
             hint(ui, "Click a light to set it, double-click to rename it.");
-            if self.setup() != self.came && button(ui, None, "Put everything back", false, Some(WIDE)).on_hover_text("The lights, the time of day and the haze, as they were when you first opened this model").clicked() {
+            if !self.reel.on && self.setup() != self.came && button(ui, None, "Put everything back", false, Some(WIDE)).on_hover_text("The lights, the time of day and the haze, as they were when you first opened this model").clicked() {
                 self.put(self.came.clone());
                 self.touch(false);
             }
@@ -570,8 +974,8 @@ impl App {
                 self.stopping = true;
                 let _ = self.ask.send(Ask::Stop);
             }
-        } else if ui.add_enabled_ui(self.picture.is_some(), |ui| button(ui, Some(&self.art.save), "Save picture", true, Some(WIDE))).inner.clicked() {
-            self.save();
+        } else if ui.add_enabled_ui(self.picture.is_some(), |ui| button(ui, Some(&self.art.save), if self.reel.on { "Save video" } else { "Save picture" }, true, Some(WIDE))).inner.clicked() {
+            if self.reel.on { self.save_film() } else { self.save() }
         }
     }
 
@@ -909,7 +1313,10 @@ impl App {
         match p {
             Pick::Own(i) => {
                 if let Some(o) = self.dials.own.get_mut(i) {
-                    o.name = name;
+                    o.name = name.clone();
+                    let id = o.id;
+                    let others = self.reel.film.light.iter_mut().map(|l| &mut l.1).chain(self.reel.still.as_mut().map(|s| &mut s.1));
+                    others.flat_map(|s| &mut s.dials.own).filter(|o| id != 0 && o.id == id).for_each(|o| o.name = name.clone());
                 }
             }
             Pick::Found(key) => {
@@ -1034,7 +1441,13 @@ impl App {
                 self.touch(false);
             }
             Pick::Own(i) if button(ui, None, "Remove", false, Some(WIDE)).clicked() => {
-                self.dials.own.remove(i);
+                let gone = self.dials.own.remove(i).id;
+                if gone != 0 {
+                    self.reel.film.forget(gone);
+                    if let Some((_, s)) = &mut self.reel.still {
+                        s.dials.own.retain(|o| o.id != gone);
+                    }
+                }
                 (self.pick, self.click) = (None, Click::Look);
                 self.touch(false);
             }
@@ -1045,7 +1458,7 @@ impl App {
 
     /// How many times taller than what will be saved the picture on the screen is.
     fn taller(&self, space: egui::Rect) -> f32 {
-        let [w, h] = SIZES[self.size].1;
+        let [w, h] = self.out();
         framed(space.size(), w as f32 / h as f32).1
     }
 
@@ -1077,7 +1490,7 @@ impl App {
         let fit = size * (space.width() / size.x).min(space.height() / size.y);
         ui.painter().image(t.id(), egui::Rect::from_center_size(space.center(), fit), egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
         // what will be saved, when there's more than that to see
-        let [w, h] = SIZES[self.size].1;
+        let [w, h] = self.out();
         let frame = framed(space.size(), w as f32 / h as f32).0;
         let frame = egui::Rect::from_center_size(space.center(), frame);
         if !self.saving() && (fit - frame.size()).abs().max_elem() > 2.0 {
@@ -1087,7 +1500,7 @@ impl App {
                 ui.painter().rect_filled(r, 0.0, dim);
             }
         }
-        if !self.saving() {
+        if !self.saving() && self.reel.playing.is_none() {
             if !self.pull(ui, &r, space) {
                 self.look_around(ui, &r, frame);
             }
@@ -1116,7 +1529,7 @@ impl App {
         if self.name.is_none() || self.waiting || self.saving() {
             return;
         }
-        let [w, h] = SIZES[self.size].1;
+        let [w, h] = self.out();
         let (frame, taller) = framed(space.size(), w as f32 / h as f32);
         // (as sharp as the screen, up to what keeps up)
         let scale = ctx.pixels_per_point().min(1280.0 / frame.x.max(1.0));
@@ -1125,15 +1538,21 @@ impl App {
             self.touch(false);
         }
         let Some(since) = self.changed else { return };
-        let settled = !self.moving || since.elapsed() > Duration::from_millis(180);
+        let playing = self.reel.playing.is_some();
+        let settled = !playing && (!self.moving || since.elapsed() > Duration::from_millis(180));
         let size = if settled { full } else { full.map(|s| s.div_ceil(3)) };
         let mut camera = self.camera.clone();
         camera.fov = (((camera.fov.to_radians() * 0.5).tan() * taller).atan() * 2.0).to_degrees();
-        let w = Wish { camera, light: self.light(), lamps: self.dials.clone(), ceiling: self.ceiling, gain: self.brighter.exp2(), size, samples: if settled { 192 } else { 2 }, moving: !settled, save: None };
+        let plain = if self.reel.on { self.reel.film.plain_at(self.reel.at, &self.fixtures()).map(|s| s.dials) } else { None }.unwrap_or_default();
+        let w = Wish { camera, light: self.light(), lamps: self.dials.clone(), plain, ceiling: self.ceiling, gain: self.brighter.exp2(), size, samples: if settled { 192 } else { 2 }, moving: !settled, save: None };
         let _ = self.ask.send(Ask::Draw(Box::new(w)));
         self.asked_for = full;
-        if settled {
+        if playing {
+            // (the next one when this has come)
+            self.changed = None;
+        } else if settled {
             (self.changed, self.moving) = (None, false);
+            self.settle();
             self.keep_setup();
         } else {
             ctx.request_repaint_after(Duration::from_millis(200));
@@ -1439,7 +1858,11 @@ impl eframe::App for App {
         egui::Panel::right("controls").resizable(false).exact_size(WIDE + 2.0 * EDGE).frame(egui::Frame::NONE.fill(c.panel)).show(ui, |ui| {
             egui::Panel::bottom("finish").resizable(false).frame(egui::Frame::NONE.fill(c.panel).inner_margin(pad(EDGE, 16.0))).show(ui, |ui| self.finish(ui));
             egui::CentralPanel::default().frame(egui::Frame::NONE.fill(c.panel)).show(ui, |ui| {
-                egui::Frame::NONE.inner_margin(pad(EDGE, 0.0)).show(ui, |ui| {
+                egui::Frame::NONE.inner_margin(egui::Margin { left: EDGE as i8, right: EDGE as i8, top: 14, bottom: 0 }).show(ui, |ui| {
+                    let mut film = usize::from(self.reel.on);
+                    if ui.add_enabled_ui(!self.saving(), |ui| style::choose(ui, &mut film, &["Picture", "Video"])).inner {
+                        self.turn_film(film == 1);
+                    }
                     style::tabs(ui, &mut self.tab, &["Scene", "Lights"]);
                 });
                 ui.add(egui::Separator::default().spacing(0.0));
@@ -1449,6 +1872,9 @@ impl eframe::App for App {
                 });
             });
         });
+        if self.reel.on {
+            egui::Panel::bottom("film").resizable(false).exact_size(156.0).frame(egui::Frame::NONE.fill(c.panel).inner_margin(pad(16.0, 12.0))).show(ui, |ui| ui.add_enabled_ui(!self.saving() && self.picture.is_some(), |ui| self.timeline(ui)));
+        }
         let frame = egui::Frame::NONE.fill(style::NIGHT);
         let space = egui::CentralPanel::default().frame(frame).show(ui, |ui| {
             let space = ui.available_rect_before_wrap();
@@ -1700,6 +2126,88 @@ mod tests {
         // anywhere else it's the view that turns
         drag(&mut app, egui::pos2(300.0, 600.0), egui::pos2(360.0, 600.0));
         assert!(app.camera.target != target && app.dials.own.len() == 2);
+    }
+
+    /// A film is made with clicks on its timeline, and the picture is as it was afterwards.
+    #[test]
+    fn a_film_is_made_on_the_timeline() {
+        let ctx = egui::Context::default();
+        style::dress(&ctx);
+        let (ask, _asked) = std::sync::mpsc::channel();
+        let (_tell, told) = std::sync::mpsc::channel();
+        let mut app = App::new(&ctx, ask, told);
+        let m = crate::model::open(Path::new("scene/room.sketchcraft")).unwrap();
+        app.camera = sketchcraft::render::camera_for(&m, &sketchcraft::render::RenderOpts { view: m.views[0].name.clone(), ..Default::default() }).into();
+        app.model = Some(Plain::of(crate::build::scene(&crate::model::read(&m, app.camera.eye.as_dvec3()))));
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(900.0, 122.0));
+        let frame = |app: &mut App, events: Vec<egui::Event>| {
+            let _ = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| app.timeline(ui));
+        };
+        let press = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        let drag = |app: &mut App, from: egui::Pos2, to: egui::Pos2| {
+            frame(app, vec![egui::Event::PointerMoved(from)]);
+            frame(app, vec![press(from, true)]);
+            for i in 1..=6 {
+                frame(app, vec![egui::Event::PointerMoved(from + (to - from) * (i as f32 / 6.0))]);
+            }
+            frame(app, vec![press(to, false)]);
+            frame(app, vec![]);
+            app.settle();
+        };
+        let (camera, setup) = (app.camera.clone(), app.setup());
+        app.turn_film(true);
+        frame(&mut app, vec![]);
+        // (as it's laid out: names, then five seconds to the edge)
+        let (left, right, top) = (106.0, 890.0, 34.0 + 8.0 + 2.0 + 8.0);
+        let x = |t: f32| left + (right - left) * t / 5.0;
+        let (cam, lit) = (top + 18.0 + 17.0, top + 18.0 + 51.0);
+        let click = |app: &mut App, p| drag(app, p, p);
+        // here at the start, somewhere else at four seconds
+        click(&mut app, egui::pos2(40.0, cam));
+        assert_eq!(app.reel.film.camera.len(), 1);
+        click(&mut app, egui::pos2(x(4.0), top + 5.0));
+        assert!((app.reel.at - 4.0).abs() < 0.02, "{}", app.reel.at);
+        turn(&mut app.camera, [0.3, 0.0]);
+        assert!(app.loose(Track::Camera) && !app.loose(Track::Light));
+        click(&mut app, egui::pos2(40.0, cam));
+        assert!(app.reel.film.camera.len() == 2 && !app.loose(Track::Camera));
+        // lit by day, and by night with a light more
+        click(&mut app, egui::pos2(40.0, lit));
+        click(&mut app, egui::pos2(x(0.0), top + 5.0));
+        assert!(app.camera == camera);
+        app.sun = [200.0, 40.0];
+        click(&mut app, egui::pos2(40.0, lit));
+        click(&mut app, egui::pos2(x(4.0), lit));
+        app.sun[1] = sun::NIGHT;
+        app.add_own(Own::new(Vec3::new(2.0, 2.0, 1.5), Dial::default()));
+        app.settle();
+        assert!(app.reel.film.light.len() == 2 && app.reel.film.light.iter().all(|l| l.1.dials.own.len() == 1));
+        assert!(app.reel.film.light[0].1.sun[1] == 40.0 && app.reel.film.light[1].1.sun[1] == sun::NIGHT);
+        // in between, it's in between; just looking changes nothing
+        let before = app.reel.film.clone();
+        drag(&mut app, egui::pos2(x(4.0), top + 5.0), egui::pos2(x(2.0), top + 5.0));
+        assert!(app.sun[1] < 35.0 && app.sun[1] > -10.0 && app.camera != camera && app.reel.film == before);
+        // a point is taken along
+        drag(&mut app, egui::pos2(x(4.0), cam), egui::pos2(x(3.0), cam));
+        assert!((app.reel.film.camera[1].0 - 3.0).abs() < 0.03 && app.reel.film.light == before.light, "{:?}", app.reel.film.camera[1].0);
+        app.remove_points();
+        assert_eq!(app.reel.film.camera.len(), 1);
+        // a move keeps to where it was, however often another is tried
+        app.go_to(0.0, false);
+        app.give_move(film::Move::PanLeft);
+        let pan = app.reel.film.camera.clone();
+        app.play(false);
+        app.go_to(5.0, false);
+        app.settle();
+        app.give_move(film::Move::TiltUp);
+        app.play(false);
+        app.give_move(film::Move::PanLeft);
+        app.play(false);
+        assert!(pan.iter().zip(&app.reel.film.camera).all(|(a, b)| a.1.target.distance(b.1.target) < 1e-3));
+        assert!(app.take_of("a.mp4".into()).frames() == 120);
+        // and back to the picture
+        app.turn_film(false);
+        assert!(app.camera == camera && app.sun == setup.sun && app.dials.own.len() == 1);
     }
 
     /// In the list: a click picks, the switch at the end of the row turns off only that one.

@@ -1,7 +1,9 @@
 //! Opens a model and draws it, over and over as it is looked at, on a thread of its own: the window only says what it wants.
 
 use crate::trace::{Camera, Card, Dials, Light, Scene, Shot, Sums, Uploaded};
-use crate::{build, look, model, rooms, sun, surfaces};
+use crate::film::Film;
+use crate::setup::Setup;
+use crate::{build, look, model, rooms, sun, surfaces, video};
 use anyhow::{bail, Result};
 use glam::{DVec3, Vec3};
 use image::RgbImage;
@@ -146,6 +148,8 @@ pub struct Wish {
     pub camera: Camera,
     pub light: Light,
     pub lamps: Dials,
+    /// what it's exposed for: the lights as they came, or in a film, as far as they've come on
+    pub plain: Dials,
     pub ceiling: bool,
     pub gain: f32,
     pub size: [u32; 2],
@@ -156,9 +160,97 @@ pub struct Wish {
     pub save: Option<PathBuf>,
 }
 
+/// A film to make.
+#[derive(Clone)]
+pub struct Take {
+    pub film: Film,
+    /// where it's seen from and how it's lit, if the film doesn't say
+    pub camera: Camera,
+    pub setup: Setup,
+    pub ceiling: bool,
+    pub size: [u32; 2],
+    pub samples: u32,
+    pub to: PathBuf,
+}
+
+/// One picture of it.
+struct Frame {
+    camera: Camera,
+    setup: Setup,
+    /// as it is, for how it's exposed
+    plain: Setup,
+}
+
+impl Take {
+    pub fn frames(&self) -> u32 {
+        ((self.film.length * video::rate(video::is_gif(&self.to))).round() as u32).max(2)
+    }
+
+    fn at(&self, t: f32, all: &[u64]) -> Frame {
+        let setup = self.film.light_at(t, all).unwrap_or_else(|| self.setup.clone());
+        let plain = self.film.plain_at(t, all).unwrap_or_else(|| Setup { dials: Dials::default(), haze: 0.0, ..self.setup.clone() });
+        Frame { camera: self.film.camera_at(t).unwrap_or_else(|| self.camera.clone()), setup, plain }
+    }
+}
+
+/// How often a film's exposure is looked at (seconds), and over how long it changes, as an eye does.
+const LOOKS: f32 = 0.25;
+const SLOWLY: f32 = 0.4;
+
+/// Makes a film. `say`: samples done, of how many, and each picture as it's finished; false stops it, and leaves nothing.
+pub fn shoot(card: &Card, stage: &Stage, take: &Take, mut say: impl FnMut(u32, u32, Option<RgbImage>) -> bool) -> Result<bool> {
+    let all: Vec<u64> = stage.scene.fixtures.iter().chain(stage.closed.iter().flat_map(|c| &c.0.fixtures)).map(|f| f.key).collect();
+    let n = take.frames();
+    let of = n * take.samples;
+    let mut file = video::Film::new(&take.to, take.size)?;
+    // exposed for what's coming as well as for what was, or it would flicker
+    let still = take.film.camera.len() < 2 && take.film.light.len() < 2;
+    let looks = if still { 1 } else { (take.film.length / LOOKS).ceil() as usize + 1 };
+    let mut seen = vec![];
+    for i in 0..looks {
+        let f = take.at(i as f32 * LOOKS, &all);
+        let (scene, up) = stage.seen(&f.camera, take.ceiling);
+        card.relight(up, scene, &f.plain.dials)?;
+        seen.push(meter(card, up, &f.camera, &f.plain.light(), take.size)?);
+        if !say(0, of, None) {
+            return Ok(false);
+        }
+    }
+    let exposed = |t: f32| {
+        let (mut stops, mut white, mut sum) = (0.0, Vec3::ZERO, 0.0);
+        for (i, m) in seen.iter().enumerate() {
+            let w = (-0.5 * ((i as f32 * LOOKS - t) / SLOWLY).powi(2)).exp();
+            (stops, white, sum) = (stops + m.exposure.log2() * w, white + m.white * w, sum + w);
+        }
+        if sum > 0.0 { Metered { exposure: (stops / sum).exp2(), white: white / sum } } else { seen[seen.len() - 1] }
+    };
+    for i in 0..n {
+        let t = i as f32 / (n - 1) as f32 * take.film.length;
+        let f = take.at(t, &all);
+        let (scene, up) = stage.seen(&f.camera, take.ceiling);
+        card.relight(up, scene, &f.setup.dials)?;
+        let (by, light) = (exposed(t), f.setup.light());
+        let mut job = card.start(up, &f.camera, &light, &shot(take.size, by.exposure / f.setup.dials.loudest()))?;
+        for s in 0..take.samples {
+            job.add(1)?;
+            if !say(i * take.samples + s + 1, of, None) {
+                return Ok(false);
+            }
+        }
+        let picture = develop(&job.sums()?, f.setup.brighter.exp2(), light.dark, Some(by));
+        file.add(&picture)?;
+        if !say((i + 1) * take.samples, of, Some(picture)) {
+            return Ok(false);
+        }
+    }
+    file.finish()?;
+    Ok(true)
+}
+
 pub enum Ask {
     Open(PathBuf),
     Draw(Box<Wish>),
+    Film(Box<Take>),
     /// never mind the picture that's being saved
     Stop,
     /// a good place for the sun, seen from here
@@ -229,12 +321,12 @@ pub fn run(asks: Receiver<Ask>, tell: impl Fn(Tell) -> bool) {
                     Err(_) => return,
                 },
             };
-            hear(ask, &card, &mut stage, &mut wish, &mut seen, &tell);
+            hear(ask, &card, &mut stage, &mut wish, &mut seen, &asks, &tell);
             continue;
         }
         let (Some(s), Some(w)) = (&stage, &wish) else { continue };
         match draw(&card, s, w, &mut seen, &asks, &tell) {
-            Ok(Some(ask)) => hear(ask, &card, &mut stage, &mut wish, &mut seen, &tell),
+            Ok(Some(ask)) => hear(ask, &card, &mut stage, &mut wish, &mut seen, &asks, &tell),
             Ok(None) => wish = None,
             Err(e) => {
                 wish = None;
@@ -246,10 +338,45 @@ pub fn run(asks: Receiver<Ask>, tell: impl Fn(Tell) -> bool) {
     }
 }
 
-fn hear(ask: Ask, card: &Card, stage: &mut Option<Stage>, wish: &mut Option<Wish>, seen: &mut usize, tell: &impl Fn(Tell) -> bool) {
+/// While a film is made: true to stop it, false if something else was asked, which is kept for later.
+fn then_stop(asks: &Receiver<Ask>, then: &mut Vec<Ask>) -> Option<bool> {
+    match asks.try_recv() {
+        Ok(Ask::Stop) => Some(true),
+        Ok(ask) => {
+            then.push(ask);
+            Some(false)
+        }
+        Err(_) => None,
+    }
+}
+
+fn hear(ask: Ask, card: &Card, stage: &mut Option<Stage>, wish: &mut Option<Wish>, seen: &mut usize, asks: &Receiver<Ask>, tell: &impl Fn(Tell) -> bool) {
     match ask {
         Ask::Draw(w) => *wish = Some(*w),
         Ask::Stop => {}
+        Ask::Film(take) => {
+            let Some(s) = stage else { return };
+            let mut then = vec![];
+            let done = shoot(card, s, &take, |done, of, picture| {
+                loop {
+                    match then_stop(asks, &mut then) {
+                        Some(true) => return false,
+                        Some(false) => continue,
+                        None => break,
+                    }
+                }
+                picture.is_none_or(|p| tell(Tell::Drawn(p))) && tell(Tell::Saving { done, of })
+            });
+            tell(match done {
+                Ok(true) => Tell::Saved(take.to.clone()),
+                Ok(false) => Tell::Stopped,
+                Err(e) => Tell::Trouble(format!("{e:#}")),
+            });
+            // (what was asked meanwhile)
+            for ask in then {
+                hear(ask, card, stage, wish, seen, asks, tell);
+            }
+        }
         Ask::Sun { from, ceiling } => {
             if let Some(s) = stage {
                 tell(Tell::Sun(sun::place(s.seen(&from, ceiling).0, &from, ASPECT).sun));
@@ -273,8 +400,8 @@ fn hear(ask: Ask, card: &Card, stage: &mut Option<Stage>, wish: &mut Option<Wish
 fn draw(card: &Card, stage: &Stage, w: &Wish, seen: &mut usize, asks: &Receiver<Ask>, tell: &impl Fn(Tell) -> bool) -> Result<Option<Ask>> {
     let (scene, up) = stage.seen(&w.camera, w.ceiling);
     // it is exposed for the lights as they came: otherwise turning one down would only turn up all the rest
-    let changed = w.lamps != Dials::default() || w.light.haze > 0.0;
-    card.relight(up, scene, &Dials::default())?;
+    let changed = w.lamps != w.plain || w.light.haze > 0.0;
+    card.relight(up, scene, &w.plain)?;
     let by = meter(card, up, &w.camera, &Light { haze: 0.0, ..w.light.clone() }, if w.moving { [400, 240] } else { w.size })?;
     card.relight(up, scene, &w.lamps)?;
     // (a lamp turned up may bring more than one as it came)
@@ -372,7 +499,7 @@ mod tests {
         assert_eq!((name.as_str(), views[0].0.as_str()), ("room", "Sofa"));
         let Tell::Sun(sun) = next() else { panic!("no sun") };
         let to = std::env::temp_dir().join(format!("rendercraft-test-{}.png", std::process::id()));
-        let wish = |samples, moving, save| Ask::Draw(Box::new(Wish { camera: views[0].1.clone(), light: Light { sun, ..Default::default() }, lamps: Dials::default(), ceiling: true, gain: 1.0, size: [160, 90], samples, moving, save }));
+        let wish = |samples, moving, save| Ask::Draw(Box::new(Wish { camera: views[0].1.clone(), light: Light { sun, ..Default::default() }, lamps: Dials::default(), plain: Dials::default(), ceiling: true, gain: 1.0, size: [160, 90], samples, moving, save }));
         for _ in 0..5 {
             ask.send(wish(2, true, None)).unwrap();
         }
@@ -406,6 +533,39 @@ mod tests {
         assert!(!to.exists());
     }
 
+    /// A film changes smoothly, in light and in view, and one that's stopped leaves nothing.
+    #[test]
+    fn films_are_shot_and_stopped() {
+        use crate::film::Move;
+        let Ok(card) = Card::open() else { return println!("no graphics card here: not tested") };
+        let stage = Stage::open(&card, Path::new("scene/room.sketchcraft"), None).unwrap();
+        let camera = stage.views[0].1.clone();
+        let setup = Setup { sun: [250.0, 30.0], lamps: true, ..Default::default() };
+        let mut film = Film { length: 3.0, ..Default::default() };
+        film.go(camera.clone(), Move::TrackRight, |p, d| stage.scene.bvh.hit(p, d).map_or(f32::MAX, |h| h.0));
+        film.day(&setup);
+        let dir = std::env::temp_dir().join(format!("rendercraft-shoot-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let take = Take { film, camera, setup, ceiling: true, size: [160, 90], samples: 8, to: dir.join("day.gif") };
+        let (mut shown, mut last) = (vec![], 0);
+        assert!(shoot(&card, &stage, &take, |done, of, p| {
+            assert!(done >= last && of == take.frames() * 8);
+            last = done;
+            shown.extend(p);
+            true
+        }).unwrap());
+        assert_eq!(shown.len(), take.frames() as usize);
+        let mean = |p: &RgbImage| p.as_raw().iter().map(|c| f32::from(*c)).sum::<f32>() / p.as_raw().len() as f32;
+        let all: Vec<f32> = shown.iter().map(mean).collect();
+        let most = all.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+        assert!(most < 16.0 && all.iter().all(|m| *m > 8.0), "{all:.0?}");
+        assert!(take.to.exists());
+        let never = Take { to: dir.join("never.mp4"), ..take };
+        assert!(!shoot(&card, &stage, &never, |done, _, _| done < 20).unwrap());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Each light does what its dial says, and only that. With RENDERCRAFT_LOOK set to a folder, the pictures are kept there.
     #[test]
     fn lights_do_as_they_are_told() {
@@ -426,7 +586,7 @@ mod tests {
         let camera = &stage.views[0].1;
         let shown = |name: &str, dials: Dials, haze: f32, height: f32| {
             let light = Light { haze, ..sun::light(250.0, height) };
-            let w = Wish { camera: camera.clone(), light, lamps: dials, ceiling: true, gain: 1.0, size, samples: if keep.is_some() { 64 } else { 16 }, moving: false, save: None };
+            let w = Wish { camera: camera.clone(), light, lamps: dials, plain: Dials::default(), ceiling: true, gain: 1.0, size, samples: if keep.is_some() { 64 } else { 16 }, moving: false, save: None };
             let (_tx, asks) = std::sync::mpsc::channel();
             let last = std::cell::RefCell::new(None);
             let mut seen = usize::MAX;

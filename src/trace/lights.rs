@@ -69,6 +69,9 @@ pub struct Own {
     /// a glowing sheet instead, round `at`: half its edges. It shines to the side their cross product points to
     #[serde(default)]
     pub panel: Option<[Vec3; 2]>,
+    /// which one it is, wherever it goes in a film
+    #[serde(default)]
+    pub id: u64,
 }
 
 fn small() -> f32 {
@@ -77,7 +80,7 @@ fn small() -> f32 {
 
 impl Own {
     pub fn new(at: Vec3, dial: Dial) -> Own {
-        Own { at, dial, shade: None, name: String::new(), radius: small(), panel: None }
+        Own { at, dial, shade: None, name: String::new(), radius: small(), panel: None, id: 0 }
     }
 
     /// The corners of a panel, in order round it.

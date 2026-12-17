@@ -1,7 +1,8 @@
 //! How a model was last lit: kept on this computer, so that it's the same when the model is opened again. The model's own
 //! file is never touched.
 
-use crate::trace::Dials;
+use crate::sun;
+use crate::trace::{Dials, Light};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -15,6 +16,14 @@ pub struct Setup {
     pub dials: Dials,
     /// what the model's own lights are called here, if not as they came
     pub names: HashMap<u64, String>,
+}
+
+impl Setup {
+    /// What there is to see by then.
+    pub fn light(&self) -> Light {
+        // (the first wisps of haze count most)
+        Light { lamps: self.lamps, haze: (self.haze / 100.0).powi(2) * 0.5, ..sun::light(self.sun[0], self.sun[1]) }
+    }
 }
 
 /// A number for some bytes that is the same in every version of this program (FNV-1a).
@@ -42,12 +51,12 @@ pub fn file(model: &Path) -> Option<PathBuf> {
 }
 
 /// None when there isn't one, or it can't be read: then the model is lit as it came.
-pub fn read(at: &Path) -> Option<Setup> {
+pub fn read<T: serde::de::DeserializeOwned>(at: &Path) -> Option<T> {
     serde_json::from_slice(&std::fs::read(at).ok()?).ok()
 }
 
 /// All of it or nothing: half a file would lose what was there.
-pub fn write(at: &Path, s: &Setup) -> std::io::Result<()> {
+pub fn write(at: &Path, s: &impl Serialize) -> std::io::Result<()> {
     if let Some(dir) = at.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -69,12 +78,12 @@ mod tests {
         let own = vec![Own { shade: Some(shade), name: "Key light".into(), radius: 0.2, ..Own::new(Vec3::ONE, dial) }, Own { panel: Some([Vec3::X, Vec3::Y]), ..Own::new(Vec3::ZERO, dial) }];
         let s = Setup { sun: [250.0, -14.0], brighter: 0.5, haze: 35.0, lamps: true, dials: Dials { set: [(u64::MAX, dial)].into(), own }, names: [(7, "By the door".into())].into() };
         let at = std::env::temp_dir().join(format!("rendercraft-setup-{}", std::process::id())).join("a.json");
-        assert!(read(&at).is_none());
+        assert!(read::<Setup>(&at).is_none());
         write(&at, &s).unwrap();
         write(&at, &s).unwrap();
         assert_eq!(read(&at), Some(s));
         std::fs::write(&at, b"{\"sun\":").unwrap();
-        assert!(read(&at).is_none());
+        assert!(read::<Setup>(&at).is_none());
         let _ = std::fs::remove_dir_all(at.parent().unwrap());
     }
 }

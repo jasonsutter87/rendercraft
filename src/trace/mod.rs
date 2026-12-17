@@ -8,7 +8,7 @@ pub use bvh::{Bvh, Tri};
 pub use gpu::{Card, Uploaded};
 #[cfg(test)]
 pub use lights::Within;
-pub use lights::{is_mouth, opaque, shade, Dial, Dials, Fixture, Own, BULB, MOST_OWN, WARM};
+pub use lights::{is_mouth, opaque, shade, Dial, Dials, Fixture, Own, white, BULB, MOST_OWN, WARM};
 
 use glam::{Vec2, Vec3};
 
@@ -111,7 +111,7 @@ pub struct Scene {
     pub pictures: Vec<Picture>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Camera {
     pub eye: Vec3,
     pub target: Vec3,
