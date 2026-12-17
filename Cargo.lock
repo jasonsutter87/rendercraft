@@ -2460,6 +2460,7 @@ dependencies = [
  "glam",
  "image",
  "rfd",
+ "serde",
  "serde_json",
  "sketchcraft-core",
  "wgpu 31.0.1",

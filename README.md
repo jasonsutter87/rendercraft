@@ -46,6 +46,7 @@ packaging/mac.sh                                     # the Mac app, in dist/
 - [x] day, dusk and night
 - [x] each lamp by itself: on or off, warm or cool, brighter, a colour
 - [x] spotlights, and haze in the air to see their beams in
+- [x] a list of every light, with names of your own; each model is lit as you left it
 - [x] softer edges and plumper cushions
 - [x] a better sky and ground outdoors
 - [x] a window to do it all in

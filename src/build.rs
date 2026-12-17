@@ -200,9 +200,9 @@ fn fixtures(from: &model::Scene, glows: impl Fn(usize) -> bool) -> (Vec<Fixture>
         }
     }
     let mut all: Vec<_> = found.into_iter().map(|(of, (lo, hi))| {
-        let mut h = std::hash::DefaultHasher::new();
-        (of.1, spot(lo)).hash(&mut h);
-        (of, Fixture { key: h.finish(), name: String::new(), lo: lo.as_vec3(), hi: hi.as_vec3() })
+        // (kept in files, so it mustn't change from one version to the next)
+        let key = crate::setup::number(format!("{}/{:?}", of.1.join("/"), spot(lo)).as_bytes());
+        (of, Fixture { key, name: String::new(), lo: lo.as_vec3(), hi: hi.as_vec3() })
     }).collect();
     // (a map has no order of its own, and the same model should make the same picture)
     all.sort_by(|a, b| a.1.lo.to_array().partial_cmp(&b.1.lo.to_array()).unwrap_or(std::cmp::Ordering::Equal).then(a.1.key.cmp(&b.1.key)));

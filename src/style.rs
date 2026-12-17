@@ -57,6 +57,7 @@ pub fn dress(ctx: &egui::Context) {
         ctx.style_mut_of(theme, |s| {
             s.text_styles = [(TextStyle::Body, 14.0), (TextStyle::Button, 14.0), (TextStyle::Small, 13.0), (TextStyle::Heading, 22.0)].map(|(t, z)| (t, FontId::proportional(z))).into_iter().chain([(TextStyle::Monospace, FontId::monospace(13.0))]).collect();
             s.spacing.item_spacing = egui::vec2(8.0, 8.0);
+            s.interaction.selectable_labels = false;
             s.spacing.button_padding = egui::vec2(12.0, 8.0);
             s.spacing.interact_size.y = 32.0;
             s.spacing.slider_rail_height = 4.0;

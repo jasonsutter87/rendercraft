@@ -6,6 +6,8 @@ mod lights;
 
 pub use bvh::{Bvh, Tri};
 pub use gpu::{Card, Uploaded};
+#[cfg(test)]
+pub use lights::Within;
 pub use lights::{is_mouth, opaque, shade, Dial, Dials, Fixture, Own, BULB, MOST_OWN, WARM};
 
 use glam::{Vec2, Vec3};

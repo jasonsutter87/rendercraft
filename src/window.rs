@@ -2,10 +2,12 @@
 
 use crate::studio::{self, Ask, Plain, Tell, Wish};
 use crate::style::{self, button, colours, heading, hint, strong, Art, WIDE};
+use crate::setup::{self, Setup};
 use crate::sun;
 use crate::trace::{shade, Camera, Dial, Dials, Fixture, Lamp, Light, Own, Scene, MOST_OWN};
 use eframe::egui::{self, Align, Color32, Layout, RichText, Sense, Stroke, TextureHandle, TextureOptions};
 use glam::{Quat, Vec3};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
@@ -76,6 +78,13 @@ struct App {
     /// the one under the pointer in the picture, and the one in the list
     under: Option<Pick>,
     pointed: Option<Pick>,
+    /// the model's lights that were given a name, and the one being given one now
+    names: HashMap<u64, String>,
+    naming: Option<(Pick, String)>,
+    /// where this model's setup is kept, the last one kept, and how the model came
+    keep: Option<PathBuf>,
+    kept: Setup,
+    came: Setup,
     /// what the list is narrowed to
     find: String,
     click: Click,
@@ -129,16 +138,41 @@ impl App {
         App {
             art: Art::load(ctx), ask, told, name: None, opening: false, waiting: false, views: vec![], small: vec![], view: None,
             camera: Camera { eye: Vec3::ZERO, target: Vec3::Y, fov: 45.0, lens: 0.0, focus: None },
-            sun: [135.0, 35.0], brighter: 0.0, lamps: true, dials: Dials::default(), pick: None, under: None, pointed: None, find: String::new(), click: Click::Look, reveal: false, tab: 0, haze: 0.0, model: None, roofless: false, ceiling: true, size: 1, quality: 1,
+            sun: [135.0, 35.0], brighter: 0.0, lamps: true, dials: Dials::default(), pick: None, under: None, pointed: None, names: HashMap::new(), naming: None, keep: None, kept: Setup::default(), came: Setup::default(), find: String::new(), click: Click::Look, reveal: false, tab: 0, haze: 0.0, model: None, roofless: false, ceiling: true, size: 1, quality: 1,
             picture: None, progress: None, stopping: false, note: None, knows: false, changed: None, moving: false, asked_for: [0, 0],
         }
     }
 
     fn load(&mut self, path: PathBuf) {
+        self.keep_setup();
+        self.keep = setup::file(&path);
+        self.names.clear();
+        self.naming = None;
         (self.opening, self.note, self.picture, self.name, self.brighter) = (true, None, None, None, 0.0);
         (self.dials, self.pick, self.click, self.haze) = (Dials::default(), None, Click::Look, 0.0);
         self.find.clear();
+        self.lamps = true;
         let _ = self.ask.send(Ask::Open(path));
+    }
+
+    fn setup(&self) -> Setup {
+        Setup { sun: self.sun, brighter: self.brighter, haze: self.haze, lamps: self.lamps, dials: self.dials.clone(), names: self.names.clone() }
+    }
+
+    fn put(&mut self, s: Setup) {
+        (self.sun, self.brighter, self.haze, self.lamps, self.dials, self.names) = (s.sun, s.brighter, s.haze, s.lamps, s.dials, s.names);
+        (self.pick, self.naming, self.click) = (None, None, Click::Look);
+    }
+
+    /// Keeps how it's lit for next time, if that changed.
+    fn keep_setup(&mut self) {
+        let now = self.setup();
+        let Some(at) = self.keep.as_ref().filter(|_| self.name.is_some() && !self.waiting && now != self.kept) else { return };
+        // (it can't be helped, and there's a picture to make: said once, where it can be read)
+        if let Err(e) = setup::write(at, &now) {
+            eprintln!("the lights couldn't be kept in {}: {e}", at.display());
+        }
+        self.kept = now;
     }
 
     fn pick(&mut self) {
@@ -177,8 +211,15 @@ impl App {
                     self.waiting = true;
                 }
                 Tell::Sun(to) => {
-                    self.waiting = false;
                     self.sun = sun::where_is(to).map(f32::round);
+                    if std::mem::take(&mut self.waiting) {
+                        self.came = self.setup();
+                        self.kept = self.came.clone();
+                        if let Some(s) = self.keep.as_deref().and_then(setup::read) {
+                            self.kept = s.clone();
+                            self.put(s);
+                        }
+                    }
                     self.touch(false);
                 }
                 Tell::Small(i, p) => {
@@ -355,6 +396,10 @@ impl App {
         egui::ScrollArea::vertical().id_salt("lights").max_height(most).auto_shrink([false, true]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for (p, name) in rows {
+                if self.naming.as_ref().is_some_and(|n| n.0 == p) {
+                    self.name_box(ui);
+                    continue;
+                }
                 let Some(mut d) = self.dial(p) else { continue };
                 let shines = self.lamps && d.on;
                 let mut on = shines;
@@ -375,6 +420,8 @@ impl App {
                     d.on = on;
                     self.set_dial(p, d);
                     self.touch(false);
+                } else if r.double_clicked() {
+                    (self.pick, self.naming) = (Some(p), Some((p, name)));
                 } else if r.clicked() {
                     self.pick = if self.pick == Some(p) { None } else { Some(p) };
                     self.click = Click::Look;
@@ -386,6 +433,14 @@ impl App {
                 }
             }
         });
+        if self.pick.is_none() && !all.is_empty() {
+            ui.add_space(6.0);
+            hint(ui, "Click a light to set it, double-click to rename it.");
+            if self.setup() != self.came && button(ui, None, "Put everything back", false, Some(WIDE)).on_hover_text("The lights, the time of day and the haze, as they were when you first opened this model").clicked() {
+                self.put(self.came.clone());
+                self.touch(false);
+            }
+        }
         if before.is_some() && self.pick.is_some() {
             ui.add_space(6.0);
             ui.separator();
@@ -507,11 +562,15 @@ impl App {
     /// What a light is called, and the corners of where it is.
     fn about(&self, p: Pick) -> Option<(String, [Vec3; 2])> {
         match p {
-            Pick::Found(key) => self.seen()?.fixtures.iter().find(|f| f.key == key).map(|f| (f.name.clone(), [f.lo, f.hi])),
+            Pick::Found(key) => self.seen()?.fixtures.iter().find(|f| f.key == key).map(|f| (self.names.get(&key).unwrap_or(&f.name).clone(), [f.lo, f.hi])),
             Pick::Own(i) => self.dials.own.get(i).map(|o| {
+                let place = o.shade.as_ref().map_or([o.at; 2], |w| [w.lo, w.hi]);
+                if !o.name.is_empty() {
+                    return (o.name.clone(), place);
+                }
                 let name = |o: &Own| if o.shade.is_some() { "Lamp" } else if o.dial.beam.is_some() { "Spotlight" } else { "Bulb" };
                 let before = self.dials.own[..i].iter().filter(|b| name(b) == name(o)).count();
-                (if before == 0 { name(o).into() } else { format!("{} {}", name(o), before + 1) }, o.shade.as_ref().map_or([o.at; 2], |w| [w.lo, w.hi]))
+                (if before == 0 { name(o).into() } else { format!("{} {}", name(o), before + 1) }, place)
             }),
         }
     }
@@ -527,7 +586,7 @@ impl App {
     fn lights(&mut self, ui: &egui::Ui, r: &egui::Response, space: egui::Rect) {
         let lens = Lens::of(&self.camera, space, self.taller(space));
         let over = r.hover_pos().filter(|_| !r.dragged());
-        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if self.naming.is_none() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             if self.click == Click::Look { self.pick = None } else { self.click = Click::Look }
         }
         // the ones added by hand can't be seen otherwise
@@ -579,7 +638,7 @@ impl App {
                 shade(s, [eye + to * (t - 0.02).max(0.0), to])
             });
             if let Some((_, within)) = found {
-                self.dials.own.push(Own { at: (within.lo + within.hi) * 0.5, dial: Dial::default(), shade: Some(within) });
+                self.dials.own.push(Own { at: (within.lo + within.hi) * 0.5, dial: Dial::default(), shade: Some(within), name: String::new() });
                 (self.pick, self.click) = (Some(Pick::Own(self.dials.own.len() - 1)), Click::Look);
                 self.show_picked();
                 self.touch(false);
@@ -600,7 +659,7 @@ impl App {
         } else {
             let spot = self.click == Click::Add;
             let dial = if spot { Dial { beam: Some(35.0), aim: Some(on), stops: 1.0, ..Default::default() } } else { Dial::default() };
-            self.dials.own.push(Own { at: from, dial, shade: None });
+            self.dials.own.push(Own { at: from, dial, shade: None, name: String::new() });
             self.pick = Some(Pick::Own(self.dials.own.len() - 1));
             self.show_picked();
             if spot && self.haze == 0.0 {
@@ -630,6 +689,50 @@ impl App {
     fn turn_dial(&mut self, to: Dial) {
         if let Some(p) = self.pick {
             self.set_dial(p, to);
+        }
+    }
+
+    /// Gives a light the name that was typed; nothing typed gives it its own back.
+    fn rename(&mut self) {
+        let Some((p, name)) = self.naming.take() else { return };
+        let name = name.trim().to_string();
+        match p {
+            Pick::Own(i) => {
+                if let Some(o) = self.dials.own.get_mut(i) {
+                    o.name = name;
+                }
+            }
+            Pick::Found(key) => {
+                let same = self.seen().is_some_and(|s| s.fixtures.iter().any(|f| f.key == key && f.name == name));
+                if name.is_empty() || same {
+                    self.names.remove(&key);
+                } else {
+                    self.names.insert(key, name);
+                }
+            }
+        }
+        self.keep_setup();
+    }
+
+    /// Where a name is typed, in place of the name.
+    fn name_box(&mut self, ui: &mut egui::Ui) {
+        let Some((_, name)) = &mut self.naming else { return };
+        let id = egui::Id::unique("a light's name");
+        let first = ui.ctx().memory(|m| !m.has_focus(id)) && !ui.ctx().data(|d| d.get_temp::<bool>(id).unwrap_or(false));
+        let out = egui::TextEdit::singleline(name).id(id).char_limit(60).desired_width(WIDE - 12.0).margin(egui::Margin::symmetric(8, 7)).show(ui);
+        if first {
+            // all of it, to type over
+            out.response.response.request_focus();
+            let mut state = out.state;
+            state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(name.chars().count()))));
+            state.store(ui.ctx(), id);
+            ui.ctx().data_mut(|d| d.insert_temp(id, true));
+        } else if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            ui.ctx().data_mut(|d| d.remove::<bool>(id));
+            self.naming = None;
+        } else if out.response.response.lost_focus() {
+            ui.ctx().data_mut(|d| d.remove::<bool>(id));
+            self.rename();
         }
     }
 
@@ -796,6 +899,7 @@ impl App {
         self.asked_for = full;
         if settled {
             (self.changed, self.moving) = (None, false);
+            self.keep_setup();
         } else {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
@@ -1019,6 +1123,10 @@ fn show_file(at: &Path) {
 }
 
 impl eframe::App for App {
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.keep_setup();
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.listen(&ctx);
@@ -1269,6 +1377,32 @@ mod tests {
         assert!(app.pick == Some(Pick::Found(key)) && app.dials.set.len() == 1 && !app.dials.set[&key].on);
         click_on(&mut app, egui::pos2(WIDE - 22.0, row.y));
         assert!(app.dials == Dials::default());
+        // twice on the name, and type
+        app.pick = None;
+        let twice = |app: &mut App| {
+            for _ in 0..60 {
+                frame(app, vec![], "");
+            }
+            let row = frame(app, vec![], &app.about(Pick::Found(key)).unwrap().0.clone()).unwrap();
+            click_on(app, row);
+            click_on(app, row);
+            assert!(app.naming.is_some() && app.pick == Some(Pick::Found(key)));
+            frame(app, vec![], "");
+        };
+        let enter = |app: &mut App| {
+            frame(app, vec![egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }], "");
+            frame(app, vec![], "");
+            frame(app, vec![], "");
+        };
+        twice(&mut app);
+        frame(&mut app, vec![egui::Event::Text("Reading lamp".into())], "");
+        enter(&mut app);
+        assert!(app.naming.is_none());
+        assert_eq!(app.about(Pick::Found(key)).unwrap().0, "Reading lamp");
+        // and its own name back
+        app.naming = Some((Pick::Found(key), "  ".into()));
+        app.rename();
+        assert_eq!(app.about(Pick::Found(key)).unwrap().0, "Table lamp");
     }
 
     #[test]

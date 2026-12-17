@@ -2,6 +2,7 @@
 
 use super::{Kind, Lamp, Mat, Scene};
 use glam::Vec3;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 /// What a household bulb sends each way. (The sun gives 6, so in life this would be a tenth of it; but a lamp that is on in
@@ -24,7 +25,8 @@ pub struct Fixture {
 }
 
 /// How a light is set.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Dial {
     pub on: bool,
     pub kelvin: f32,
@@ -45,23 +47,26 @@ impl Default for Dial {
 }
 
 /// How every light is set. What isn't here is as the model has it.
-#[derive(Clone, Default, PartialEq, Debug)]
+#[derive(Clone, Default, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Dials {
     pub set: HashMap<u64, Dial>,
     pub own: Vec<Own>,
 }
 
 /// A light added by hand.
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Own {
     pub at: Vec3,
     pub dial: Dial,
     /// what it's inside of, and lights up from there
     pub shade: Option<Within>,
+    /// given by hand; empty: by what it is
+    #[serde(default)]
+    pub name: String,
 }
 
 /// Something a bulb was put in: how to find it again (a place just off it, and the way in), and its corners.
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Within {
     pub ray: [Vec3; 2],
     pub lo: Vec3,
@@ -254,7 +259,7 @@ pub fn lamps(s: &Scene, d: &Dials) -> Vec<Lamp> {
         let dial = &d.set[&f.key];
         out.push(beam((f.lo + f.hi) * 0.5, (f.hi - f.lo) * 0.5, dial, dial.beam.unwrap_or(40.0), dial.on(light)));
     }
-    for Own { at, dial, shade } in d.own.iter().take(MOST_OWN) {
+    for Own { at, dial, shade, .. } in d.own.iter().take(MOST_OWN) {
         let light = dial.on(WARM * BULB);
         let half = shade.as_ref().map_or(Vec3::ZERO, |w| (w.hi - w.lo) * 0.5);
         let radius = if shade.is_some() { (half.max_element() * 0.24).clamp(0.01, 0.05) } else { 0.03 };
@@ -332,7 +337,7 @@ mod tests {
         let (tris, shut) = shade(&black, ray).unwrap();
         let [from, way] = shut.mouth.unwrap();
         assert!(tris.len() == 2 && from.distance(Vec3::new(0.1, 0.1, 1.0)) < 1e-3 && way.z < -0.99);
-        let own = Own { at: (shut.lo + shut.hi) * 0.5, dial: Dial::default(), shade: Some(shut) };
+        let own = Own { at: (shut.lo + shut.hi) * 0.5, dial: Dial::default(), shade: Some(shut), name: String::new() };
         let all = lamps(&black, &Dials { own: vec![own], ..Default::default() });
         assert!(matches!(all[..], [Lamp::Beam { at, to, .. }] if at.z < 1.0 && to.z < -0.99));
         assert!(shade(&black, [Vec3::new(5.0, 5.0, 5.0), Vec3::Z]).is_none());

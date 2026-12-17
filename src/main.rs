@@ -8,6 +8,7 @@ mod look;
 mod materials;
 mod model;
 mod rooms;
+mod setup;
 mod soften;
 mod studio;
 mod style;

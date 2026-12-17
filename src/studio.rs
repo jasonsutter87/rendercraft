@@ -451,7 +451,7 @@ mod tests {
         let bright = shown("bright", set(&[(table.key, Dial { stops: 3.0, ..d })]), 0.0, sun::NIGHT);
         let smoky = shown("smoky", set(&[]), 0.1, sun::NIGHT);
         let top = Vec3::new(2.4, 2.6, 2.3);
-        let spot = |at: Vec3, colour| Own { at, dial: Dial { beam: Some(34.0), aim: Some(Vec3::new(2.6, 2.4, 0.4)), colour: Some(colour), stops: 2.0, ..d }, shade: None };
+        let spot = |at: Vec3, colour| Own { at, dial: Dial { beam: Some(34.0), aim: Some(Vec3::new(2.6, 2.4, 0.4)), colour: Some(colour), stops: 2.0, ..d }, shade: None, name: String::new() };
         let off2 = Dial { on: false, ..d };
         let staged = Dials { set: [(floor.key, off2), (table.key, off2)].into(), own: vec![spot(top, Vec3::new(1.0, 0.05, 0.3)), spot(top - Vec3::X * 1.6, Vec3::new(0.05, 0.25, 1.0)), spot(top + Vec3::X * 1.6, Vec3::new(1.0, 0.5, 0.05))] };
         let stagey = shown("stage", staged, 0.12, sun::NIGHT);
@@ -466,7 +466,7 @@ mod tests {
         let found = [Some(aim(Vec3::new(2.4, 2.5, 0.47))), vase].into_iter().flatten().find_map(|ray| shade(s, ray)).expect("something small");
         let (tris, within) = found;
         assert!(tris.len() > 4 && (within.hi - within.lo).max_element() < 1.5);
-        let own = Own { at: (within.lo + within.hi) * 0.5, dial: Dial { stops: 2.0, ..d }, shade: Some(within) };
+        let own = Own { at: (within.lo + within.hi) * 0.5, dial: Dial { stops: 2.0, ..d }, shade: Some(within), name: String::new() };
         let glows = shown("bulb", Dials { own: vec![own], ..Default::default() }, 0.0, sun::NIGHT);
         assert!((glows - usual).length() > 0.3, "{glows} {usual}");
         shown("lamp-beam", set(&[(table.key, Dial { beam: Some(60.0), ..d })]), 0.0, sun::NIGHT);
