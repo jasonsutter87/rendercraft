@@ -394,7 +394,7 @@ impl App {
             }
             Update::Failed(why) => {
                 if button(ui, None, "Get the new version", false, None).on_hover_text(format!("It couldn't be put in by itself: {why}. This opens the page to download it from.")).clicked() {
-                    ui.ctx().open_url(egui::OpenUrl::new_tab("https://trysketchcraft.com/rendercraft/"));
+                    ui.ctx().open_url(egui::OpenUrl::new_tab("https://tryrendercraft.com/"));
                 }
             }
         }
