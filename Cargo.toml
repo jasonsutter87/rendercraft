@@ -20,6 +20,7 @@ serde_json = "1"
 # newer versions of the app
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 sha2 = "0.10"
+# (H.264 is patented: see "H.264 and patents" in the README before using this elsewhere)
 openh264 = { version = "0.9", default-features = false, features = ["source"] }
 gif = "0.14"
 

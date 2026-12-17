@@ -1,4 +1,9 @@
 //! Files that move: .mp4 (H.264, which everything plays) and .gif.
+//!
+//! Before you take this into a project of your own: RenderCraft's code is MIT licensed, but H.264 is a patented format,
+//! and neither that licence nor OpenH264's gives you any rights to those patents. We don't encourage using the .mp4 part
+//! in something you make money from without looking into that first. If you do use it, the risk, and any fees, are yours.
+//! See "H.264 and patents" in the README. The .gif part has nothing to do with it.
 
 use anyhow::{bail, ensure, Context, Result};
 use image::RgbImage;

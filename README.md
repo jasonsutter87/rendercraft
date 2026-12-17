@@ -79,6 +79,14 @@ On Windows and Linux, `command` is where you put `RenderCraft.exe` or `rendercra
 - [ ] detailed furniture and trees in place of simple ones
 - [ ] light a scene with a model's own HDRI
 
+## H.264 and patents
+
+RenderCraft's code is [MIT licensed](LICENSE), and that covers the code. It doesn't cover patents held by others. The `.mp4` files are H.264, a patented format, written with Cisco's [OpenH264](https://www.openh264.org/faq.html).
+
+If you take that part ([`src/video.rs`](src/video.rs)) into your own project, finding out whether you need a patent licence is up to you, and so are the risk and any fees. We don't encourage using it in something you make money from without looking into that first. This is a warning, not another condition on the licence.
+
+Making pictures, videos and GIFs with RenderCraft doesn't put you under any of RenderCraft's own terms: what you make is yours.
+
 ## Credits
 
 Furniture: SketchCraft Warehouse, CC0. Surface pictures: [ambientCG](https://ambientcg.com), CC0. Type: Hanken Grotesk, SIL Open Font License.
