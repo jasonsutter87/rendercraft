@@ -9,7 +9,6 @@ use anyhow::{bail, ensure, Context, Result};
 use image::RgbImage;
 use openh264::encoder::{BitRate, Encoder, EncoderConfig, FrameRate, IntraFramePeriod, RateControlMode, SpsPpsStrategy, VuiConfig};
 use openh264::formats::YUVSlices;
-use openh264::OpenH264API;
 use std::fs::File;
 use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -127,7 +126,7 @@ impl Mp4 {
             .intra_frame_period(IntraFramePeriod::from_num_frames(48))
             .sps_pps_strategy(SpsPpsStrategy::ConstantId)
             .vui(VuiConfig::bt709());
-        let encoder = Encoder::with_api_config(OpenH264API::from_source(), how)?;
+        let encoder = Encoder::with_api_config(crate::codec::load()?, how)?;
         let head = boxed(b"ftyp", &[b"isom", &[0, 0, 2, 0], b"isomiso2avc1mp41"]);
         file.write_all(&head)?;
         let from = head.len() as u64 + 16;

@@ -40,7 +40,7 @@ fn newer(answer: &serde_json::Value, than: &str) -> Option<Newer> {
     (url.starts_with(FROM) && !url.contains("..") && digest.len() == 64).then(|| Newer { version, url: url.into(), digest: digest.to_lowercase() })
 }
 
-fn get(url: &str, most: u64, time: u64) -> Result<Vec<u8>> {
+pub fn get(url: &str, most: u64, time: u64) -> Result<Vec<u8>> {
     let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(time))).https_only(true).user_agent("RenderCraft").build().into();
     let mut body = Vec::new();
     agent.get(url).call()?.body_mut().as_reader().take(most + 1).read_to_end(&mut body)?;

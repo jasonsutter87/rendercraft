@@ -2,6 +2,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod build;
+mod codec;
 #[allow(dead_code)]
 mod denoise;
 mod film;

@@ -31,8 +31,8 @@ pub fn number(of: &[u8]) -> u64 {
     of.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3))
 }
 
-/// Where programs keep things on this computer.
-fn home() -> Option<PathBuf> {
+/// Where this program keeps things on this computer.
+pub fn place() -> Option<PathBuf> {
     let var = |n: &str| std::env::var_os(n).filter(|v| !v.is_empty()).map(PathBuf::from);
     let at = if cfg!(target_os = "macos") {
         var("HOME")?.join("Library/Application Support")
@@ -41,18 +41,18 @@ fn home() -> Option<PathBuf> {
     } else {
         var("XDG_DATA_HOME").or_else(|| Some(var("HOME")?.join(".local/share")))?
     };
-    Some(at.join("RenderCraft").join("setups"))
+    Some(at.join("RenderCraft"))
 }
 
 /// The file for a model's setup.
 pub fn file(model: &Path) -> Option<PathBuf> {
     let whole = model.canonicalize().unwrap_or_else(|_| model.to_path_buf());
-    Some(home()?.join(format!("{:016x}.json", number(whole.to_string_lossy().as_bytes()))))
+    Some(place()?.join("setups").join(format!("{:016x}.json", number(whole.to_string_lossy().as_bytes()))))
 }
 
 /// Where it's remembered how the window is laid out.
 pub fn layout() -> Option<PathBuf> {
-    Some(home()?.parent()?.join("layout.json"))
+    Some(place()?.join("layout.json"))
 }
 
 /// None when there isn't one, or it can't be read: then the model is lit as it came.

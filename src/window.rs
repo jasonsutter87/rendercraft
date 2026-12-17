@@ -1,5 +1,6 @@
 //! The window: the picture, drawn as you look around in it, and the few things worth changing beside it.
 
+use crate::codec;
 use crate::film::{self, Film, MOVES};
 use crate::studio::{self, Ask, Plain, Take, Tell, Wish};
 use crate::video;
@@ -219,6 +220,8 @@ struct App {
     moving: bool,
     asked_for: [u32; 2],
     reel: Filming,
+    /// Cisco's, for .mp4: whether it may be used
+    encoder: bool,
     /// the file that's followed, and word that it changed
     followed: Option<(PathBuf, Receiver<()>)>,
     changed_there: bool,
@@ -282,7 +285,7 @@ impl App {
             art: Art::load(ctx), ask, told, name: None, opening: false, waiting: false, views: vec![], small: vec![], view: None,
             camera: Camera { eye: Vec3::ZERO, target: Vec3::Y, fov: 45.0, lens: 0.0, focus: None },
             sun: [135.0, 35.0], brighter: 0.0, lamps: true, dials: Dials::default(), pick: None, under: None, pointed: None, names: HashMap::new(), naming: None, keep: None, kept: Setup::default(), came: Setup::default(), find: String::new(), click: Click::Look, reveal: false, grab: None, update: Update::None, news, tell_news, tab: 0, haze: 0.0, model: None, roofless: false, ceiling: true, size: 1, quality: 1,
-            picture: None, progress: None, stopping: false, note: None, knows: false, changed: None, moving: false, asked_for: [0, 0], reel: Filming { quality: 1, ..Default::default() }, followed: None, changed_there: false, again: None, pen: Arc::default(), sketch: false, shown: None, asked: None, desk: Desk::default(), desk_kept: Desk::default(), opened: [None; 2],
+            picture: None, progress: None, stopping: false, note: None, knows: false, changed: None, moving: false, asked_for: [0, 0], reel: Filming { quality: 1, ..Default::default() }, encoder: codec::allowed(), followed: None, changed_there: false, again: None, pen: Arc::default(), sketch: false, shown: None, asked: None, desk: Desk::default(), desk_kept: Desk::default(), opened: [None; 2],
         }
     }
 
@@ -1090,6 +1093,20 @@ impl App {
             let mut kind = usize::from(self.reel.gif);
             style::choose(ui, &mut kind, &["MP4 video", "GIF"]);
             self.reel.gif = kind == 1;
+            if !self.reel.gif {
+                // (Cisco asks for the switch, and for these words beside it: see codec.rs)
+                let says = "It writes the MP4. It's fetched from Cisco the first time you save one, and turning this off takes it away. Its licence is in NOTICES.txt, which came with RenderCraft.";
+                let r = ui.allocate_ui_with_layout(egui::vec2(WIDE, 34.0), Layout::left_to_right(Align::Center), |ui| {
+                    ui.label("Cisco's encoder");
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| style::switch(ui, &mut self.encoder, "Cisco's encoder")).inner
+                }).inner.on_hover_text(says);
+                if r.changed() {
+                    if let Err(e) = codec::allow(self.encoder) {
+                        (self.encoder, self.note) = (codec::allowed(), Some(Note::Trouble(format!("{e:#}"))));
+                    }
+                }
+                ui.label(RichText::new(codec::CREDIT).size(12.0).color(colours(ui).muted));
+            }
         }
         let size = if film { &mut self.reel.size } else { &mut self.size };
         if film && self.reel.gif {
@@ -1229,7 +1246,7 @@ impl App {
                 self.stopping = true;
                 let _ = self.ask.send(Ask::Stop);
             }
-        } else if ui.add_enabled_ui(!self.waiting, |ui| button(ui, Some(&self.art.save), if self.reel.on { "Save video" } else { "Save picture" }, true, Some(WIDE))).inner.clicked() {
+        } else if ui.add_enabled_ui(!self.waiting && (!self.reel.on || self.reel.gif || self.encoder), |ui| button(ui, Some(&self.art.save), if self.reel.on { "Save video" } else { "Save picture" }, true, Some(WIDE))).inner.clicked() {
             if self.reel.on { self.save_film() } else { self.save() }
         }
     }
