@@ -253,6 +253,11 @@ mod tests {
         assert!(newer(&draft, "0.9.3").is_none());
     }
 
+    #[test]
+    fn this_copy_can_check_the_versions_after_it() {
+        PublicKey::decode(KEY.trim()).unwrap();
+    }
+
     /// (signed with a key that was made for this and thrown away)
     #[test]
     fn only_what_was_signed_will_do() {
