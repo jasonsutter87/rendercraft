@@ -1,0 +1,47 @@
+name: 🐞 Something doesn't work
+description: RenderCraft doesn't start, stops, or does something it shouldn't.
+title: "Bug: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for telling us. Does a model not open, or does its picture look wrong? Then pick **A model or picture comes out wrong** instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what you got. If there was a message, what did it say?
+      placeholder: "I pressed Save video, and…"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: RenderCraft version
+      description: It's in the name of the file you downloaded. On a Mac, Get Info shows it too. Updated since, or not sure? Write "latest".
+      placeholder: "0.2.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Your computer
+      options:
+        - Mac (Apple chip)
+        - Mac (Intel)
+        - Windows
+        - Linux
+    validations:
+      required: true
+  - type: input
+    id: graphics
+    attributes:
+      label: Graphics card
+      description: RenderCraft works on it, so it often matters.
+      placeholder: "M1 / NVIDIA RTX 3060 / Intel Iris Xe"
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else?
+      description: Drag pictures or a short video here. They help a lot.
