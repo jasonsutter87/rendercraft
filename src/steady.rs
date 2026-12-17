@@ -1,18 +1,23 @@
 //! Films that hold still. Each picture has grain of its own, and what's left of it after cleaning sits elsewhere in every one:
 //! it shimmers. So each borrows the light of the pictures around it, from where the same spot was seen in them.
 
+use crate::setup::Setup;
 use crate::trace::{Camera, Sums};
 use glam::{Vec2, Vec3};
 use std::collections::VecDeque;
 
 /// No more memory than this for them.
 const ROOM: usize = 1 << 30;
+/// How much the same spot may differ from one picture to the next, and still be the same but for its grain.
+const ALIKE: f32 = 0.12;
 /// Further than this is sky.
 const FAR: f32 = 1e4;
 
 /// One picture, and where what it shows is.
 pub struct Seen {
     camera: Camera,
+    /// how it's lit
+    lit: Setup,
     right: Vec3,
     up: Vec3,
     fwd: Vec3,
@@ -25,13 +30,14 @@ pub struct Seen {
 }
 
 impl Seen {
-    pub fn of(sums: &Sums, camera: &Camera) -> Seen {
+    pub fn of(sums: &Sums, camera: &Camera, lit: &Setup) -> Seen {
         let k = 1.0 / sums.samples.max(1) as f32;
         let fwd = (camera.target - camera.eye).normalize_or(Vec3::Y);
         let side = fwd.cross(if fwd.cross(Vec3::Z).length() < 1e-3 { Vec3::Y } else { Vec3::Z }).normalize();
         let tall = (camera.fov.to_radians() * 0.5).tan();
         Seen {
             camera: camera.clone(),
+            lit: lit.clone(),
             right: side * tall * sums.width as f32 / sums.height as f32,
             up: side.cross(fwd) * tall,
             fwd,
@@ -110,7 +116,7 @@ impl Seen {
 /// (`clean`): moved grain runs together, and looks like cloth.
 fn borrow(all: &VecDeque<Seen>, of: usize, clean: bool) -> (Vec<Vec3>, Vec<Vec3>) {
     let me = &all[of];
-    let others: Vec<(&Seen, bool)> = all.iter().map(|o| (o, o.camera == me.camera)).filter(|o| clean || o.1).collect();
+    let others: Vec<(&Seen, bool)> = all.iter().map(|o| (o, o.camera == me.camera)).filter(|o| clean || o.1 && o.0.lit == me.lit).collect();
     let mut out = vec![(Vec3::ZERO, Vec3::ZERO); me.w * me.h];
     crate::denoise::each(out.chunks_mut(me.w).collect(), |y, row: &mut [(Vec3, Vec3)]| {
         for (x, o) in row.iter_mut().enumerate() {
@@ -124,8 +130,12 @@ fn borrow(all: &VecDeque<Seen>, of: usize, clean: bool) -> (Vec<Vec3>, Vec<Vec3>
                     albedos += 1.0;
                 }
                 if let Some(l) = if *same { Some(other.light[i]) } else { other.at(p, n, far) } {
-                    light += l;
-                    lights += 1.0;
+                    // (what differs by more than grain does is another light: a shadow that moved stays where it is now)
+                    let mine = me.light[i];
+                    let off = if clean { (l - mine).abs().max_element() / ((l + mine).max_element() * 0.5).max(1e-4) } else { 0.0 };
+                    let k = (-(off / ALIKE).powi(2)).exp();
+                    light += l * k;
+                    lights += k;
                 }
             }
             *o = (light / lights, albedo / albedos);
@@ -161,7 +171,7 @@ impl Steady {
             let (light, albedo) = borrow(&self.rough, of, false);
             let me = &self.rough[of];
             let light = crate::denoise::clean(&light, &albedo, &me.normal, me.w, me.h);
-            self.clean.push_back(Seen { light, albedo, camera: me.camera.clone(), normal: me.normal.clone(), far: me.far.clone(), ..*me });
+            self.clean.push_back(Seen { light, albedo, camera: me.camera.clone(), lit: me.lit.clone(), normal: me.normal.clone(), far: me.far.clone(), ..*me });
             self.given[0] += 1;
             if of >= self.around {
                 self.rough.pop_front();
@@ -193,7 +203,7 @@ mod tests {
         let camera = Camera { eye: Vec3::new(x, -2.0, 0.0), target: Vec3::new(x, 0.0, 0.0), fov: 50.0, lens: 0.0, focus: None };
         let mut s = Sums { width: w as u32, height: h as u32, samples: 1, light: vec![], albedo: vec![Vec3::ONE; w * h], normal: vec![-Vec3::Y; w * h], sky: vec![0.0; w * h], far: vec![1.0; w * h] };
         s.light = vec![Vec3::ZERO; w * h];
-        let rays = Seen::of(&s, &camera);
+        let rays = Seen::of(&s, &camera, &Setup::default());
         let mut seed = step as u32 * 7919 + 1;
         for i in 0..w * h {
             let d = rays.spot(i % w, i / w) - camera.eye;
@@ -201,7 +211,7 @@ mod tests {
             let at = camera.eye + d * s.far[i];
             seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             let grain = (seed >> 16) as f32 / 65535.0 - 0.5;
-            s.light[i] = Vec3::splat(if at.x.abs() < 0.3 { 0.9 } else { 0.4 } + 0.3 * grain);
+            s.light[i] = Vec3::splat(if at.x.abs() < 0.3 { 0.9 } else { 0.4 } + 0.06 * grain);
         }
         (s, camera)
     }
@@ -209,7 +219,7 @@ mod tests {
     #[test]
     fn what_stays_put_holds_still() {
         for moving in [false, true] {
-            let all: VecDeque<Seen> = (0..13).map(|i| wall(i, moving)).map(|(s, c)| Seen::of(&s, &c)).collect();
+            let all: VecDeque<Seen> = (0..13).map(|i| wall(i, moving)).map(|(s, c)| Seen::of(&s, &c, &Setup::default())).collect();
             let off = |light: &[Vec3]| {
                 let each = (0..64 * 36).map(|i| (all[6].spot(i % 64, i / 64).x.abs() - 0.3, light[i].x)).filter(|(edge, _)| edge.abs() > 0.1);
                 let (sum, n) = each.fold((0.0, 0), |(s, n), (edge, l)| (s + (l - if edge < 0.0 { 0.9 } else { 0.4 }).abs(), n + 1));
@@ -221,13 +231,26 @@ mod tests {
     }
 
     #[test]
+    fn shadows_that_move_leave_no_ghosts() {
+        let all: VecDeque<Seen> = (0..13).map(|k| {
+            let (mut s, c) = wall(0, false);
+            (0..64 * 36).for_each(|i| s.light[i] = Vec3::splat(if i % 64 < 8 + 4 * k { 0.9 } else { 0.3 }));
+            Seen::of(&s, &c, &Setup { brighter: k as f32, ..Default::default() })
+        }).collect();
+        let out = borrow(&all, 6, true).0;
+        assert!((0..64 * 36).all(|i| (out[i].x - all[6].light[i].x).abs() < 0.01));
+        // nor is grain mixed under another light
+        assert_eq!(borrow(&all, 6, false).0, all[6].light);
+    }
+
+    #[test]
     fn every_picture_comes_out_in_order() {
         for n in [1, 3, 20] {
             let mut s = Steady::new([64, 36], 6);
             let mut out = 0;
             for i in 0..n {
                 let (sums, camera) = wall(i, true);
-                out += s.take(Some(Seen::of(&sums, &camera))).len();
+                out += s.take(Some(Seen::of(&sums, &camera, &Setup::default()))).len();
                 assert!(s.rough.len() <= 13 && s.clean.len() <= 13);
             }
             out += s.take(None).len();

@@ -275,7 +275,7 @@ pub fn shoot(card: &Card, stage: &Stage, take: &Take, mut say: impl FnMut(u32, u
                 }
             }
             let gain = by.white * by.exposure * f.setup.brighter.exp2();
-            if give.send(Some((Seen::of(&job.sums()?, &f.camera), gain))).is_err() {
+            if give.send(Some((Seen::of(&job.sums()?, &f.camera, &f.setup), gain))).is_err() {
                 bail!("the pictures couldn't be cleaned");
             }
             for p in pictures.try_iter() {
