@@ -1,0 +1,119 @@
+//! Saving a picture or a film, and saying how it went.
+
+use eframe::egui;
+use crate::style;
+use crate::studio::{Ask, Take, Wish};
+use crate::style::{button, colours, strong, WIDE};
+use crate::trace::Dials;
+use eframe::egui::{RichText, Sense};
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+use super::{App, FILM_QUALITIES, Note, QUALITIES, SIZES};
+use super::widgets::trouble;
+
+fn time_left(done: u32, of: u32, secs: f32) -> String {
+    if done == 0 {
+        return "Starting…".into();
+    }
+    if done >= of {
+        return "Finishing…".into();
+    }
+    match secs / done as f32 * (of - done) as f32 {
+        s if s < 55.0 => format!("About {:.0} s left", (s / 5.0).ceil() * 5.0),
+        s => format!("About {:.0} min left", (s / 60.0).ceil()),
+    }
+}
+
+/// In Finder, Explorer or whatever there is.
+fn show_file(at: &Path) {
+    use std::process::Command;
+    let _ = if cfg!(target_os = "macos") {
+        Command::new("open").arg("-R").arg(at).spawn()
+    } else if cfg!(windows) {
+        Command::new("explorer").arg("/select,").arg(at).spawn()
+    } else {
+        Command::new("xdg-open").arg(at.parent().unwrap_or(at)).spawn()
+    };
+}
+
+impl App {
+    fn save_film(&mut self) {
+        self.settle();
+        self.reel.playing = None;
+        let name = self.name.clone().unwrap_or_default();
+        let (kind, says) = if self.reel.gif { ("gif", "GIF") } else { ("mp4", "MP4 video") };
+        if let Some(to) = rfd::FileDialog::new().set_file_name(format!("{name}.{kind}")).add_filter(says, &[kind]).save_file() {
+            // (what it's called says what it is)
+            let to = if to.extension().is_some_and(|e| e.eq_ignore_ascii_case(kind)) { to } else { PathBuf::from(format!("{}.{kind}", to.display())) };
+            let take = self.take_of(to);
+            (self.progress, self.note, self.changed) = (Some((0, take.frames() * take.samples, Instant::now())), None, None);
+            let _ = self.ask.send(Ask::Film(Box::new(take)));
+        }
+    }
+
+    pub(super) fn take_of(&self, to: PathBuf) -> Take {
+        Take { film: self.reel.film.clone(), camera: self.camera.clone(), setup: self.setup(), ceiling: self.ceiling, size: self.out(), samples: FILM_QUALITIES[self.reel.quality].1, to, replace: true }
+    }
+
+    fn save(&mut self) {
+        let name = self.name.clone().unwrap_or_default();
+        if let Some(to) = rfd::FileDialog::new().set_file_name(format!("{name}.png")).add_filter("PNG picture", &["png"]).save_file() {
+            let samples = QUALITIES[self.quality].1;
+            let w = Wish { camera: self.camera.clone(), light: self.light(), lamps: self.dials.clone(), plain: Dials::default(), ceiling: self.ceiling, gain: self.brighter.exp2(), size: SIZES[self.size].1, samples, moving: false, save: Some(to) };
+            (self.progress, self.note, self.changed) = (Some((0, samples, Instant::now())), None, None);
+            let _ = self.ask.send(Ask::Draw(Box::new(w)));
+        }
+    }
+
+    /// At the foot of the controls: saving, and how it went.
+    pub(super) fn finish(&mut self, ui: &mut egui::Ui) {
+        let c = colours(ui);
+        match &self.note {
+            Some(Note::Saved(to)) => {
+                ui.horizontal(|ui| {
+                    ui.add(egui::Image::new((self.art.done.id(), egui::Vec2::splat(18.0))).tint(c.good));
+                    ui.add(egui::Label::new(RichText::new(format!("Saved {}", to.file_name().unwrap_or_default().to_string_lossy())).color(c.good)).truncate());
+                });
+                if button(ui, None, "Show it in its folder", false, Some(WIDE)).clicked() {
+                    show_file(to);
+                }
+            }
+            Some(Note::Trouble(what)) if self.name.is_some() => {
+                trouble(ui, &self.art, what);
+            }
+            _ => {}
+        }
+        if let Some((n, of, since)) = self.progress {
+            ui.horizontal(|ui| {
+                ui.add(egui::Image::new((self.art.raccoon.id(), egui::Vec2::splat(64.0))));
+                ui.vertical(|ui| {
+                    ui.add_space(12.0);
+                    ui.label(RichText::new(if self.stopping { "Stopping…".into() } else { time_left(n, of, since.elapsed().as_secs_f32()) }).font(strong(15.0)));
+                    let (bar, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 6.0), Sense::hover());
+                    ui.painter().rect_filled(bar, 3.0, c.border);
+                    let part = ui.ctx().animate_value_with_time(egui::Id::unique("saved so far"), n as f32 / of.max(1) as f32, 0.3);
+                    ui.painter().rect_filled(bar.with_max_x(egui::lerp(bar.x_range(), part)), 3.0, style::SUN);
+                });
+            });
+            if ui.add_enabled_ui(!self.stopping, |ui| button(ui, None, "Stop", false, Some(WIDE))).inner.clicked() {
+                self.stopping = true;
+                let _ = self.ask.send(Ask::Stop);
+            }
+        } else if ui.add_enabled_ui(!self.waiting && (!self.reel.on || self.reel.gif || self.encoder), |ui| button(ui, Some(&self.art.save), if self.reel.on { "Save video" } else { "Save picture" }, true, Some(WIDE))).inner.clicked() {
+            if self.reel.on { self.save_film() } else { self.save() }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn it_says_how_long_is_left() {
+        assert_eq!(time_left(0, 32, 1.0), "Starting…");
+        assert_eq!(time_left(16, 32, 18.0), "About 20 s left");
+        assert_eq!(time_left(8, 32, 30.0), "About 2 min left");
+        assert_eq!(time_left(32, 32, 60.0), "Finishing…");
+    }
+}

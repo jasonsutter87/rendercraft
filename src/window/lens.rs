@@ -1,0 +1,135 @@
+//! Where things are in the picture on the screen, and moving the camera by hand.
+
+use eframe::egui;
+use crate::trace::Camera;
+use glam::{Quat, Vec3};
+
+/// Where things are in the picture on the screen.
+pub(super) struct Lens {
+    pub(super) eye: Vec3,
+    pub(super) fwd: Vec3,
+    /// across and up, as far as half the picture's height is
+    pub(super) right: Vec3,
+    pub(super) up: Vec3,
+    pub(super) middle: egui::Pos2,
+    pub(super) half: f32,
+}
+
+impl Lens {
+    pub(super) fn of(c: &Camera, space: egui::Rect, taller: f32) -> Lens {
+        let fwd = (c.target - c.eye).normalize_or(Vec3::Y);
+        let right = fwd.cross(if fwd.cross(Vec3::Z).length() < 1e-3 { Vec3::Y } else { Vec3::Z }).normalize();
+        let tan = (c.fov.to_radians() * 0.5).tan() * taller;
+        Lens { eye: c.eye, fwd, right: right * tan, up: right.cross(fwd) * tan, middle: space.center(), half: (space.height() * 0.5).max(1.0) }
+    }
+
+    pub(super) fn ray(&self, p: egui::Pos2) -> Vec3 {
+        let d = (p - self.middle) / self.half;
+        (self.fwd + self.right * d.x - self.up * d.y).normalize()
+    }
+
+    /// None behind the camera.
+    pub(super) fn shows(&self, p: Vec3) -> Option<egui::Pos2> {
+        let v = p - self.eye;
+        let far = v.dot(self.fwd);
+        let part = |a: Vec3| v.dot(a) / a.length_squared() / far;
+        (far > 0.05).then(|| self.middle + egui::vec2(part(self.right), -part(self.up)) * self.half)
+    }
+
+    pub(super) fn covers(&self, lo: Vec3, hi: Vec3) -> Option<egui::Rect> {
+        let mut r = egui::Rect::NOTHING;
+        for i in 0..8 {
+            r.extend_with(self.shows(Vec3::new(if i & 1 == 0 { lo.x } else { hi.x }, if i & 2 == 0 { lo.y } else { hi.y }, if i & 4 == 0 { lo.z } else { hi.z }))?);
+        }
+        Some(r)
+    }
+}
+
+/// The largest picture of shape `aspect` in a space, and how many times taller than it the space is.
+pub(super) fn framed(space: egui::Vec2, aspect: f32) -> (egui::Vec2, f32) {
+    let w = space.x.min(space.y * aspect).max(1.0);
+    (egui::vec2(w, w / aspect), (space.y * aspect / w).max(1.0))
+}
+
+/// Closer than this to what it looks at, the camera is a person in a room, who turns their head; further off, it goes round.
+const IN_A_ROOM: f32 = 6.0;
+
+/// `drag`: across and down, in heights of the picture. What's under the pointer follows it.
+pub(super) fn turn(c: &mut Camera, drag: [f32; 2]) {
+    let away = c.eye.distance(c.target);
+    let fwd = (c.target - c.eye).normalize_or(Vec3::Y);
+    let right = fwd.cross(Vec3::Z).try_normalize().unwrap_or(Vec3::X);
+    let head = away < IN_A_ROOM;
+    let (across, up) = if head { (drag[0], drag[1]) } else { (-drag[0] * 4.0, -drag[1] * 4.0) };
+    let by = c.fov.to_radians();
+    // (not past straight up or down)
+    let now = fwd.z.clamp(-1.0, 1.0).asin();
+    let pitch = (now + up * by).clamp(-1.5, 1.5) - now;
+    let to = Quat::from_rotation_z(across * by) * (Quat::from_axis_angle(right, pitch) * fwd);
+    if head {
+        c.target = c.eye + to * away;
+    } else {
+        c.eye = c.target - to * away;
+    }
+}
+
+pub(super) fn step(c: &mut Camera, drag: [f32; 2]) {
+    let fwd = (c.target - c.eye).normalize_or(Vec3::Y);
+    let right = fwd.cross(Vec3::Z).try_normalize().unwrap_or(Vec3::X);
+    let tall = c.eye.distance(c.target) * 2.0 * (c.fov.to_radians() * 0.5).tan();
+    let by = (right * -drag[0] + right.cross(fwd) * drag[1]) * tall;
+    (c.eye, c.target) = (c.eye + by, c.target + by);
+}
+
+/// Toward what it looks at, by a part of the way there.
+pub(super) fn walk(c: &mut Camera, part: f32) {
+    let fwd = (c.target - c.eye).normalize_or(Vec3::Y);
+    c.eye += fwd * c.eye.distance(c.target).max(1.0) * part;
+    if (c.target - c.eye).dot(fwd) < 0.5 {
+        c.target = c.eye + fwd * 0.5;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    pub(super) fn camera(away: f32) -> Camera {
+        Camera { eye: Vec3::new(0.0, -away, 1.5), target: Vec3::new(0.0, 0.0, 1.5), fov: 45.0, lens: 0.0, focus: None }
+    }
+
+    #[test]
+    pub(super) fn dragging_turns_the_head_in_a_room_and_goes_round_a_house() {
+        // to the right: what's on the left comes into view
+        let mut c = camera(3.0);
+        turn(&mut c, [0.5, 0.0]);
+        assert!(c.eye == camera(3.0).eye && c.target.x < -0.5 && (c.eye.distance(c.target) - 3.0).abs() < 1e-4);
+        let mut c = camera(20.0);
+        turn(&mut c, [0.1, 0.0]);
+        assert!(c.target == camera(20.0).target && c.eye.x < -1.0 && (c.eye.distance(c.target) - 20.0).abs() < 1e-3);
+        for _ in 0..50 {
+            turn(&mut c, [0.0, 0.3]);
+        }
+        assert!(c.eye.is_finite() && (c.eye.distance(c.target) - 20.0).abs() < 1e-2);
+    }
+
+    #[test]
+    pub(super) fn the_frame_is_the_picture_that_is_saved() {
+        let (f, taller) = framed(egui::vec2(800.0, 900.0), 16.0 / 9.0);
+        assert_eq!((f, taller), (egui::vec2(800.0, 450.0), 2.0));
+        let (f, taller) = framed(egui::vec2(3200.0, 900.0), 16.0 / 9.0);
+        assert_eq!((f, taller), (egui::vec2(1600.0, 900.0), 1.0));
+    }
+
+    #[test]
+    pub(super) fn walking_in_never_turns_the_camera_round() {
+        let mut c = camera(3.0);
+        for _ in 0..200 {
+            walk(&mut c, 0.1);
+        }
+        assert!((c.target - c.eye).normalize().y > 0.999 && c.eye.y > 3.0);
+        let mut c = camera(3.0);
+        step(&mut c, [0.5, 0.0]);
+        assert!(c.eye.x < 0.0 && c.eye.x == c.target.x);
+    }
+}
