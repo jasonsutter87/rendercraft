@@ -158,11 +158,41 @@ fn lay_on(l: &Lay, s: &model::Surface) -> impl Fn(DVec3) -> Vec2 {
 
 /// More glowing triangles than this, and the rest are found only by chance.
 const MOST_LAMPS: usize = 20_000;
+/// Is it what a lamp's bulb is in?
+fn holds_bulb(s: &model::Surface) -> bool {
+    matches!(surfaces::lamp(&s.names), Some(surfaces::Fitting::Shade | surfaces::Fitting::Head))
+}
+
+/// The open ends of lamps that light can't get out of otherwise: the shade is a solid thing, of metal or nearly black.
+fn mouths(from: &model::Scene) -> HashSet<usize> {
+    let mut shades: HashMap<_, Vec<usize>> = HashMap::new();
+    for (i, s) in from.surfaces.iter().enumerate().filter(|(_, s)| holds_bulb(s)) {
+        shades.entry(piece(s)).or_default().push(i);
+    }
+    let ends = shades.into_values().filter_map(|list| {
+        let (lo, hi) = list.iter().flat_map(|i| &from.surfaces[*i].outer).fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
+        let area = |s: &model::Surface| {
+            let around = s.outer.iter().zip(s.outer.iter().cycle().skip(1)).map(|(a, b)| (*a - lo).cross(*b - lo)).sum::<DVec3>();
+            around.length() as f32 * 0.5
+        };
+        let end = |i: &usize| {
+            let s = &from.surfaces[*i];
+            let n = s.normal.normalize_or_zero();
+            let n = if n.dot(s.outer.first().copied().unwrap_or(lo) - (lo + hi) * 0.5) < 0.0 { -n } else { n };
+            let m = s.material.as_ref().and_then(|m| from.materials.get(m));
+            let metal = m.and_then(|m| m.metalness).unwrap_or(0.0);
+            (m.is_none_or(|m| m.texture.is_none()) && trace::opaque(linear(s.color), metal) && trace::is_mouth(area(s), n.as_vec3(), (hi - lo).as_vec3())).then_some((*i, area(s)))
+        };
+        list.iter().filter_map(end).max_by(|a, b| a.1.total_cmp(&b.1)).map(|e| e.0)
+    });
+    ends.collect()
+}
+
 /// Everything that gives light: lampshades, and what glows by itself (`glows`). And which each surface is part of, if any.
 fn fixtures(from: &model::Scene, glows: impl Fn(usize) -> bool) -> (Vec<Fixture>, Vec<u32>) {
     let mut found: HashMap<(Id, &[String]), (DVec3, DVec3)> = HashMap::new();
     for (i, s) in from.surfaces.iter().enumerate() {
-        if glows(i) || surfaces::lamp(&s.names) == Some(surfaces::Fitting::Shade) {
+        if glows(i) || holds_bulb(s) {
             let b = found.entry(piece(s)).or_insert((DVec3::INFINITY, DVec3::NEG_INFINITY));
             for p in &s.outer {
                 (b.0, b.1) = (b.0.min(*p), b.1.max(*p));
@@ -196,10 +226,11 @@ fn fixtures(from: &model::Scene, glows: impl Fn(usize) -> bool) -> (Vec<Fixture>
 }
 
 /// A bulb in every lampshade, and the light it's part of. SketchCraft's lamps have none.
-fn bulbs(from: &model::Scene, parts: &[u32]) -> Vec<(Lamp, u32)> {
+fn bulbs(from: &model::Scene, parts: &[u32], mouths: &HashSet<usize>) -> Vec<(Lamp, u32)> {
+    let shut: HashSet<_> = mouths.iter().map(|i| piece(&from.surfaces[*i])).collect();
     let mut shades: HashMap<_, (DVec3, DVec3, u32)> = HashMap::new();
     for (s, part) in from.surfaces.iter().zip(parts) {
-        if surfaces::lamp(&s.names) != Some(surfaces::Fitting::Shade) {
+        if !holds_bulb(s) || shut.contains(&piece(s)) {
             continue;
         }
         let which = (s.face.group.unwrap_or(s.face.owner), &s.names);
@@ -288,11 +319,12 @@ pub fn scene(from: &model::Scene) -> Scene {
     let mut by_look = HashMap::new();
     let (mut tris, mut corners, mut things) = (Vec::new(), Vec::new(), Vec::new());
 
-    let kinds: Vec<(surfaces::Kind, bool, bool)> = from.surfaces.iter().map(|s| {
+    let mouths = mouths(from);
+    let kinds: Vec<(surfaces::Kind, bool, bool)> = from.surfaces.iter().enumerate().map(|(i, s)| {
         let name = s.material.as_deref().unwrap_or_default();
         let kind = surfaces::kind_of(name, from.materials.get(name), s.color, &s.names);
         // a light let into the ceiling shines, whatever it's painted
-        let kind = if surfaces::lamp(&s.names) == Some(surfaces::Fitting::Ceiling) { surfaces::Kind::Glow } else { kind };
+        let kind = if mouths.contains(&i) || surfaces::lamp(&s.names) == Some(surfaces::Fitting::Ceiling) { surfaces::Kind::Glow } else { kind };
         (kind, surfaces::thin(kind, &s.names), kind == surfaces::Kind::Wood && is_floor(s))
     }).collect();
 
@@ -387,7 +419,7 @@ pub fn scene(from: &model::Scene) -> Scene {
             corners.push(Corners { normals: [Vec3::Z; 3], uv: t.map(|p| Vec2::new(((p.x - m.x) / size[0] as f64) as f32, ((p.y - m.y) / size[1] as f64) as f32)) });
         }
     }
-    let (mut lamps, mut lamp_of): (Vec<Lamp>, Vec<u32>) = bulbs(from, &parts).into_iter().unzip();
+    let (mut lamps, mut lamp_of): (Vec<Lamp>, Vec<u32>) = bulbs(from, &parts, &mouths).into_iter().unzip();
     for t in &tris {
         let m: &Mat = &mats[t.mat as usize];
         if m.kind == Kind::Light && lamps.len() < MOST_LAMPS {

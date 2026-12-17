@@ -3,7 +3,7 @@
 use crate::studio::{self, Ask, Plain, Tell, Wish};
 use crate::style::{self, button, colours, heading, hint, strong, Art, WIDE};
 use crate::sun;
-use crate::trace::{Camera, Dial, Dials, Fixture, Light, Scene, MOST_OWN};
+use crate::trace::{shade, Camera, Dial, Dials, Fixture, Lamp, Light, Own, Scene, MOST_OWN};
 use eframe::egui::{self, Align, Color32, Layout, RichText, Sense, Stroke, TextureHandle, TextureOptions};
 use glam::{Quat, Vec3};
 use std::path::{Path, PathBuf};
@@ -35,8 +35,10 @@ enum Click {
     Look,
     /// where the light that's picked should shine
     Aim,
-    /// what a new light should shine on
+    /// what a new spotlight should shine on
     Add,
+    /// where a new bulb goes
+    Bulb,
 }
 
 enum Note {
@@ -290,13 +292,19 @@ impl App {
         if style::row(ui, &self.art.lamp, "Lamps", |ui| style::switch(ui, &mut self.lamps, "Lamps")).changed() {
             self.touch(false);
         }
-        ui.horizontal(|ui| {
-            let any = !self.dials.own.is_empty() || self.seen().is_some_and(|s| !s.fixtures.is_empty());
-            hint(ui, if any { "Click one to change it, or" } else { "None in this model:" });
-            let full = self.dials.own.len() >= MOST_OWN;
-            if ui.add_enabled(!full, egui::Link::new(RichText::new("add a spotlight").small().color(colours(ui).brand))).clicked() {
-                (self.click, self.pick, self.lamps) = (Click::Add, None, true);
-            }
+        ui.add_enabled_ui(self.dials.own.len() < MOST_OWN, |ui| {
+            ui.horizontal(|ui| {
+                let half = Some((WIDE - 8.0) * 0.5);
+                for (name, click, tip) in [("Add a bulb", Click::Bulb, "Click a lampshade, and it lights up from inside"), ("Add a spotlight", Click::Add, "Click what it should shine on")] {
+                    let r = button(ui, None, name, false, half);
+                    if self.click == click {
+                        ui.painter().rect_stroke(r.rect, 4.0, Stroke::new(2.0, colours(ui).brand), egui::StrokeKind::Inside);
+                    }
+                    if r.on_hover_text(tip).clicked() {
+                        (self.click, self.pick, self.lamps) = (if self.click == click { Click::Look } else { click }, None, true);
+                    }
+                }
+            });
         });
         if self.roofless && style::row(ui, &self.art.ceiling, "Ceiling", |ui| style::switch(ui, &mut self.ceiling, "Ceiling").on_hover_text("This room was drawn without one. From above, you always see in.")).changed() {
             self.touch(false);
@@ -304,8 +312,7 @@ impl App {
 
         ui.add_space(4.0);
         style::row(ui, &self.art.size, "Picture size", |ui| egui::ComboBox::from_id_salt("size").width(124.0).selected_text(SIZES[self.size].0).show_index(ui, &mut self.size, SIZES.len(), |i| SIZES[i].0));
-        style::choose(ui, &mut self.quality, &QUALITIES.map(|q| q.0));
-        hint(ui, QUALITIES[self.quality].2);
+        ui.scope(|ui| style::choose(ui, &mut self.quality, &QUALITIES.map(|q| q.0))).response.on_hover_text(QUALITIES[self.quality].2);
         ui.add_space(12.0);
     }
 
@@ -402,11 +409,20 @@ impl App {
 
     /// The light at a point of the picture: one added by hand, or else what's there if it is part of a lamp.
     fn light_at(&self, lens: &Lens, p: egui::Pos2) -> Option<Pick> {
-        let own = self.dials.own.iter().enumerate().filter_map(|(i, (at, _))| Some((i, lens.shows(*at)?.distance(p)))).filter(|o| o.1 < 14.0);
+        let own = self.dials.own.iter().enumerate().filter(|(_, o)| o.shade.is_none()).filter_map(|(i, o)| Some((i, lens.shows(o.at)?.distance(p)))).filter(|o| o.1 < 14.0);
         if let Some((i, _)) = own.min_by(|a, b| a.1.total_cmp(&b.1)) {
             return Some(Pick::Own(i));
         }
         let s = self.seen()?;
+        // in something: that is what's clicked
+        let (eye, to) = (self.camera.eye, lens.ray(p));
+        if let Some((t, _)) = s.bvh.hit(eye, to) {
+            let (on, a_bit) = (eye + to * t, Vec3::splat(2e-3));
+            let within = |o: &Own| o.shade.as_ref().is_some_and(|w| on.cmpge(w.lo - a_bit).all() && on.cmple(w.hi + a_bit).all());
+            if let Some(i) = self.dials.own.iter().position(within) {
+                return Some(Pick::Own(i));
+            }
+        }
         // (a pole is thin: near it will do)
         [[0.0, 0.0], [5.0, 0.0], [-5.0, 0.0], [0.0, 5.0], [0.0, -5.0]].into_iter().find_map(|[x, y]| Some(Pick::Found(fixture_at(s, self.camera.eye, lens.ray(p + egui::vec2(x, y)))?.key)))
     }
@@ -415,7 +431,19 @@ impl App {
     fn about(&self, p: Pick) -> Option<(String, [Vec3; 2])> {
         match p {
             Pick::Found(key) => self.seen()?.fixtures.iter().find(|f| f.key == key).map(|f| (f.name.clone(), [f.lo, f.hi])),
-            Pick::Own(i) => self.dials.own.get(i).map(|o| (if i == 0 { "Spotlight".into() } else { format!("Spotlight {}", i + 1) }, [o.0; 2])),
+            Pick::Own(i) => self.dials.own.get(i).map(|o| {
+                let name = |o: &Own| if o.shade.is_some() { "Lamp" } else if o.dial.beam.is_some() { "Spotlight" } else { "Bulb" };
+                let before = self.dials.own[..i].iter().filter(|b| name(b) == name(o)).count();
+                (if before == 0 { name(o).into() } else { format!("{} {}", name(o), before + 1) }, o.shade.as_ref().map_or([o.at; 2], |w| [w.lo, w.hi]))
+            }),
+        }
+    }
+
+    /// Is it a bulb in a shade?
+    fn shaded(&self, p: Pick) -> bool {
+        match p {
+            Pick::Own(i) => self.dials.own.get(i).is_some_and(|o| o.shade.is_some()),
+            Pick::Found(key) => self.seen().is_some_and(|s| s.lamps.iter().zip(&s.lamp_of).any(|(l, of)| matches!(l, Lamp::Ball { .. }) && s.fixtures.get(*of as usize).is_some_and(|f| f.key == key))),
         }
     }
 
@@ -426,7 +454,7 @@ impl App {
             if self.click == Click::Look { self.pick = None } else { self.click = Click::Look }
         }
         // the ones added by hand can't be seen otherwise
-        for (i, (at, d)) in self.dials.own.iter().enumerate() {
+        for (i, Own { at, dial: d, .. }) in self.dials.own.iter().enumerate().filter(|(_, o)| o.shade.is_none()) {
             if let Some(p) = lens.shows(*at) {
                 let c = if d.on { d.colour.map_or(style::SUN, |_| gel(d)) } else { Color32::GRAY };
                 ui.painter().circle(p, if self.pick == Some(Pick::Own(i)) { 8.0 } else { 6.0 }, c, Stroke::new(2.0, Color32::WHITE));
@@ -456,6 +484,27 @@ impl App {
             return;
         }
         let (eye, to) = (self.camera.eye, lens.ray(p));
+        if self.click == Click::Bulb {
+            // a lamp that has one is only switched on
+            if let Some(there) = self.light_at(&lens, p) {
+                (self.pick, self.click) = (Some(there), Click::Look);
+                if let Some(d) = self.dial(there) {
+                    self.turn_dial(Dial { on: true, ..d });
+                }
+                self.touch(false);
+                return;
+            }
+            let found = self.seen().and_then(|s| {
+                let (t, _) = s.bvh.hit(eye, to)?;
+                shade(s, [eye + to * (t - 0.02).max(0.0), to])
+            });
+            if let Some((_, within)) = found {
+                self.dials.own.push(Own { at: (within.lo + within.hi) * 0.5, dial: Dial::default(), shade: Some(within) });
+                (self.pick, self.click) = (Some(Pick::Own(self.dials.own.len() - 1)), Click::Look);
+                self.touch(false);
+                return;
+            }
+        }
         let Some((on, from)) = self.seen().and_then(|s| {
             let on = match s.bvh.hit(eye, to) {
                 Some((t, _)) if self.click == Click::Aim => eye + to * t,
@@ -468,9 +517,11 @@ impl App {
                 self.turn_dial(Dial { aim: Some(on), ..d });
             }
         } else {
-            self.dials.own.push((from, Dial { beam: Some(35.0), aim: Some(on), stops: 1.0, ..Default::default() }));
+            let spot = self.click == Click::Add;
+            let dial = if spot { Dial { beam: Some(35.0), aim: Some(on), stops: 1.0, ..Default::default() } } else { Dial::default() };
+            self.dials.own.push(Own { at: from, dial, shade: None });
             self.pick = Some(Pick::Own(self.dials.own.len() - 1));
-            if self.haze == 0.0 {
+            if spot && self.haze == 0.0 {
                 self.haze = 35.0;
             }
         }
@@ -481,7 +532,7 @@ impl App {
     fn dial(&self, p: Pick) -> Option<Dial> {
         match p {
             Pick::Found(key) => Some(self.dials.set.get(&key).copied().unwrap_or_default()),
-            Pick::Own(i) => self.dials.own.get(i).map(|o| o.1),
+            Pick::Own(i) => self.dials.own.get(i).map(|o| o.dial),
         }
     }
 
@@ -493,7 +544,7 @@ impl App {
             Some(Pick::Found(key)) => drop(self.dials.set.insert(key, to)),
             Some(Pick::Own(i)) => {
                 if let Some(o) = self.dials.own.get_mut(i) {
-                    o.1 = to;
+                    o.dial = to;
                 }
             }
             None => {}
@@ -538,7 +589,7 @@ impl App {
                     }
                     ui.add_space(4.0);
                     let mut spot = usize::from(d.beam.is_some());
-                    if style::choose(ui, &mut spot, &["All round", "Spotlight"]) {
+                    if style::choose(ui, &mut spot, &[if self.shaded(pick) { "Fill the shade" } else { "All round" }, "Spotlight"]) {
                         d.beam = (spot == 1).then_some(40.0);
                     }
                     if let Some(b) = &mut d.beam {
@@ -636,7 +687,9 @@ impl App {
             self.lights(ui, &r, space);
             self.card(ui, space);
             let say = match self.click {
+                Click::Look if self.seen().is_some_and(|s| !s.fixtures.is_empty()) => "Drag to look around, scroll to walk, click a lamp to change it",
                 Click::Look => "Drag to look around, scroll to walk, right-drag to step sideways",
+                Click::Bulb => "Click a lampshade to put a bulb in it",
                 Click::Aim => "Click what it should shine on",
                 Click::Add => "Click what the new spotlight should shine on",
             };
@@ -1027,12 +1080,27 @@ mod tests {
         let rug = egui::pos2(screen.center().x, screen.bottom() - 150.0);
         click(&mut app, rug);
         assert!(app.pick == Some(Pick::Own(0)) && app.click == Click::Look && app.haze > 0.0);
-        let (at, d) = app.dials.own[0];
+        let Own { at, dial: d, .. } = app.dials.own[0].clone();
         let on = d.aim.unwrap();
         assert!(on.z < 0.7 && at.z > on.z + 1.5 && lens.shows(on).unwrap().distance(rug) < 1.0, "{at} {on}");
         app.click = Click::Aim;
         click(&mut app, egui::pos2(screen.left() + 420.0, screen.center().y + 60.0));
-        assert!(app.dials.own[0].1.aim.unwrap().distance(on) > 0.3 && app.dials.own[0].0 == at && app.click == Click::Look);
+        assert!(app.dials.own[0].dial.aim.unwrap().distance(on) > 0.3 && app.dials.own[0].at == at && app.click == Click::Look);
+        // a bulb goes into what is clicked, which is then the lamp; and one that has a bulb gets no second
+        let s = app.seen().unwrap();
+        let thing = (0..200).map(|i| egui::pos2(380.0 + (i % 20) as f32 * 10.0, 380.0 + (i / 20) as f32 * 12.0)).find(|p| {
+            let (o, d) = (app.camera.eye, lens.ray(*p));
+            fixture_at(s, o, d).is_none() && shade(s, [o, d]).is_some()
+        }).expect("something small on the table");
+        app.click = Click::Bulb;
+        click(&mut app, thing);
+        assert!(app.pick == Some(Pick::Own(1)) && app.shaded(Pick::Own(1)) && app.about(Pick::Own(1)).unwrap().0 == "Lamp");
+        app.pick = None;
+        click(&mut app, thing);
+        assert!(app.pick == Some(Pick::Own(1)));
+        app.click = Click::Bulb;
+        click(&mut app, lens.shows((lamp.lo + lamp.hi) * 0.5).unwrap());
+        assert!(app.pick == Some(Pick::Found(lamp.key)) && app.dials.own.len() == 2);
         // a click far out on the ground is for the model all the same
         let s = app.seen().unwrap();
         let far = beside(s, Vec3::new(400.0, -300.0, 0.0));

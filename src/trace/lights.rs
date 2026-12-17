@@ -48,14 +48,128 @@ impl Default for Dial {
 #[derive(Clone, Default, PartialEq, Debug)]
 pub struct Dials {
     pub set: HashMap<u64, Dial>,
-    /// added by hand, and where
-    pub own: Vec<(Vec3, Dial)>,
+    pub own: Vec<Own>,
+}
+
+/// A light added by hand.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Own {
+    pub at: Vec3,
+    pub dial: Dial,
+    /// what it's inside of, and lights up from there
+    pub shade: Option<Within>,
+}
+
+/// Something a bulb was put in: how to find it again (a place just off it, and the way in), and its corners.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Within {
+    pub ray: [Vec3; 2],
+    pub lo: Vec3,
+    pub hi: Vec3,
+    /// the middle of its open end and which way that faces, when no light comes through the rest
+    pub mouth: Option<[Vec3; 2]>,
+}
+
+/// Does light come through a shade of this? Not through metal, nor through anything nearly black.
+pub fn opaque(color: Vec3, metal: f32) -> bool {
+    metal > 0.5 || crate::look::luminance(color) < 0.04
+}
+
+/// Is a flat part of something, so big and facing so, the end a lamp shines from? It's under it, and most of it.
+/// `size`: of the whole thing.
+pub fn is_mouth(area: f32, faces: Vec3, size: Vec3) -> bool {
+    faces.z < -0.25 && area > 0.25 * size.x * size.y
+}
+
+/// How brightly the open end of a lamp shines: well over what it lights up.
+pub const MOUTH: f32 = 5.0;
+
+/// Bigger than this it's furniture, or a wall.
+const BIGGEST_SHADE: f32 = 1.5;
+
+/// The triangles of the thing a ray meets, if it could be a lampshade: those that hang together with the one it meets.
+pub fn shade(s: &Scene, ray: [Vec3; 2]) -> Option<(Vec<usize>, Within)> {
+    let (_, hit) = s.bvh.hit(ray[0], ray[1])?;
+    let of = |i: usize| s.things[s.bvh.tris[i].id as usize];
+    let thing = of(hit);
+    if thing == super::GROUND {
+        return None;
+    }
+    let all: Vec<usize> = (0..s.bvh.tris.len()).filter(|i| of(*i) == thing).collect();
+    let corners = |i: usize| {
+        let t = &s.bvh.tris[i];
+        [t.a, t.a + t.e1, t.a + t.e2]
+    };
+    let spot = |p: Vec3| (p * 2000.0).round().as_ivec3();
+    let mut at: HashMap<_, Vec<usize>> = HashMap::new();
+    for i in &all {
+        for p in corners(*i) {
+            at.entry(spot(p)).or_default().push(*i);
+        }
+    }
+    let (mut tris, mut todo) = (std::collections::HashSet::from([hit]), vec![hit]);
+    while let Some(i) = todo.pop() {
+        for p in corners(i) {
+            for n in at.remove(&spot(p)).unwrap_or_default() {
+                if tris.insert(n) {
+                    todo.push(n);
+                }
+            }
+        }
+    }
+    let span = |of: &[usize]| of.iter().flat_map(|i| corners(*i)).fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(lo, hi), p| (lo.min(p), hi.max(p)));
+    let mut tris: Vec<usize> = tris.into_iter().collect();
+    let (mut lo, mut hi) = span(&tris);
+    // (one side of something whose sides don't quite meet)
+    if (hi - lo).min_element() < 0.02 {
+        tris = all;
+        (lo, hi) = span(&tris);
+    }
+    let size = hi - lo;
+    if size.max_element() > BIGGEST_SHADE || size.min_element() < 0.02 {
+        return None;
+    }
+    let m = &s.mats[s.bvh.tris[hit].mat as usize];
+    // (a picture's colours aren't known here: it's taken for paper or cloth)
+    let mouth = if m.picture.is_none() && opaque(m.color, m.metal) { mouth(s, &tris, lo, hi) } else { None };
+    if let Some((only, at)) = mouth {
+        return Some((only, Within { ray, lo, hi, mouth: Some(at) }));
+    }
+    Some((tris, Within { ray, lo, hi, mouth: None }))
+}
+
+/// The flat end of something closed, as triangles, its middle and which way it faces.
+fn mouth(s: &Scene, tris: &[usize], lo: Vec3, hi: Vec3) -> Option<(Vec<usize>, [Vec3; 2])> {
+    let middle = (lo + hi) * 0.5;
+    // by the plane they lie in: triangles, area, and the middle times that
+    let mut flat: HashMap<_, (Vec<usize>, f32, Vec3, Vec3)> = HashMap::new();
+    for i in tris {
+        let t = &s.bvh.tris[*i];
+        let (n, at) = (t.e1.cross(t.e2), t.a + (t.e1 + t.e2) / 3.0);
+        let area = n.length() * 0.5;
+        let n = n.normalize_or_zero();
+        let n = if n.dot(at - middle) < 0.0 { -n } else { n };
+        let f = flat.entry(((n * 50.0).round().as_ivec3(), (n.dot(t.a) * 200.0).round() as i32)).or_insert((vec![], 0.0, Vec3::ZERO, n));
+        f.0.push(*i);
+        f.1 += area;
+        f.2 += at * area;
+    }
+    let best = flat.into_values().filter(|f| is_mouth(f.1, f.3, hi - lo)).max_by(|a, b| a.1.total_cmp(&b.1))?;
+    Some((best.0, [best.2 / best.1, best.3]))
+}
+
+/// What a shade with a bulb in it is made of: as it was, but light comes through. Or its open end, which shines.
+pub fn lit(m: &Mat, own: &Own) -> Mat {
+    if own.shade.as_ref().is_some_and(|w| w.mouth.is_some()) {
+        return Mat { kind: Kind::Light, color: own.dial.on(WARM), glow: MOUTH, ..Default::default() };
+    }
+    Mat { kind: Kind::Solid, metal: 0.0, metal_map: None, rough: m.rough.max(0.6), through: 0.5, ..m.clone() }
 }
 
 impl Dials {
     /// How many times brighter than it came the brightest is, if it is.
     pub fn loudest(&self) -> f32 {
-        self.set.values().chain(self.own.iter().map(|o| &o.1)).filter(|d| d.on).map(|d| d.stops.exp2()).fold(1.0, f32::max)
+        self.set.values().chain(self.own.iter().map(|o| &o.dial)).filter(|d| d.on).map(|d| d.stops.exp2()).fold(1.0, f32::max)
     }
 }
 
@@ -100,6 +214,9 @@ fn beam(middle: Vec3, half: Vec3, d: &Dial, degrees: f32, all_round: Vec3) -> La
     Lamp::Beam { at: middle + to * out, radius, to, cos, light: all_round * (2.0 / (1.0 - cos)).sqrt() }
 }
 
+/// How much of a lamp's light stays in its shade when the rest is made a beam.
+const STAYS: f32 = 0.4;
+
 /// The lights of a scene, as they're set.
 pub fn lamps(s: &Scene, d: &Dials) -> Vec<Lamp> {
     let mut out = Vec::with_capacity(s.lamps.len() + d.own.len());
@@ -112,6 +229,10 @@ pub fn lamps(s: &Scene, d: &Dials) -> Vec<Lamp> {
             continue;
         };
         if dial.beam.is_some() {
+            // (some stays in the shade, which would look broken without)
+            if let Lamp::Ball { at, radius, light } = l {
+                out.push(Lamp::Ball { at: *at, radius: *radius, light: dial.on(*light) * STAYS });
+            }
             let (light, gives) = match l {
                 Lamp::Ball { light, .. } | Lamp::Beam { light, .. } => (*light, 1.0),
                 Lamp::Face { e1, e2, light, .. } => (*light, e1.cross(*e2).length() * 0.25),
@@ -133,12 +254,22 @@ pub fn lamps(s: &Scene, d: &Dials) -> Vec<Lamp> {
         let dial = &d.set[&f.key];
         out.push(beam((f.lo + f.hi) * 0.5, (f.hi - f.lo) * 0.5, dial, dial.beam.unwrap_or(40.0), dial.on(light)));
     }
-    for (at, dial) in d.own.iter().take(MOST_OWN) {
+    for Own { at, dial, shade } in d.own.iter().take(MOST_OWN) {
         let light = dial.on(WARM * BULB);
-        out.push(match dial.beam {
-            Some(b) => beam(*at, Vec3::ZERO, dial, b, light),
-            None => Lamp::Ball { at: *at, radius: 0.03, light },
-        });
+        let half = shade.as_ref().map_or(Vec3::ZERO, |w| (w.hi - w.lo) * 0.5);
+        let radius = if shade.is_some() { (half.max_element() * 0.24).clamp(0.01, 0.05) } else { 0.03 };
+        if let Some([from, way]) = shade.as_ref().and_then(|w| w.mouth) {
+            // all of it comes out there
+            let d = Dial { aim: Some(dial.aim.unwrap_or(from + way)), ..*dial };
+            out.push(beam(from, Vec3::ZERO, &d, dial.beam.unwrap_or(150.0), light));
+            continue;
+        }
+        if let Some(b) = dial.beam {
+            out.push(beam(*at, half, dial, b, light));
+        }
+        if dial.beam.is_none() || shade.is_some() {
+            out.push(Lamp::Ball { at: *at, radius, light: light * if dial.beam.is_some() { STAYS } else { 1.0 } });
+        }
     }
     out
 }
@@ -174,5 +305,36 @@ mod tests {
         assert_eq!(Dial { on: false, colour: Some(Vec3::X), ..Default::default() }.on(l), Vec3::ZERO);
         assert_eq!(Dial { stops: 1.0, ..Default::default() }.on(l), l * 2.0);
         assert_eq!(Dial { colour: Some(Vec3::Z * 0.5), ..Default::default() }.on(l), Vec3::Z * 0.4);
+    }
+
+    /// A bulb in a paper box lights all of it; in a black one, only its underside can shine.
+    #[test]
+    fn a_black_shade_shines_from_under_it() {
+        use crate::trace::{Bvh, Corners, Tri};
+        let boxed = |color: Vec3| {
+            let (mut tris, mut corners) = (vec![], vec![]);
+            for axis in 0..3 {
+                for side in [0.0, 0.2] {
+                    let (u, v) = (Vec3::AXES[(axis + 1) % 3] * 0.2, Vec3::AXES[(axis + 2) % 3] * 0.2);
+                    let a = Vec3::AXES[axis] * side + Vec3::Z;
+                    for (e1, e2) in [(u, u + v), (u + v, v)] {
+                        tris.push(Tri { a, e1, e2, mat: 0, id: corners.len() as u32 });
+                        corners.push(Corners { normals: [Vec3::Z; 3], uv: Default::default() });
+                    }
+                }
+            }
+            Scene { bvh: Bvh::build(tris), lamps: vec![], things: vec![0; 12], lamp_of: vec![], fixtures: vec![], part_of: vec![u32::MAX; 12], corners, mats: vec![Mat { color, ..Default::default() }], pictures: vec![] }
+        };
+        let ray = [Vec3::new(0.11, -1.0, 1.09), Vec3::Y];
+        let (tris, paper) = shade(&boxed(Vec3::splat(0.8)), ray).unwrap();
+        assert!(tris.len() == 12 && paper.mouth.is_none());
+        let black = boxed(Vec3::splat(0.01));
+        let (tris, shut) = shade(&black, ray).unwrap();
+        let [from, way] = shut.mouth.unwrap();
+        assert!(tris.len() == 2 && from.distance(Vec3::new(0.1, 0.1, 1.0)) < 1e-3 && way.z < -0.99);
+        let own = Own { at: (shut.lo + shut.hi) * 0.5, dial: Dial::default(), shade: Some(shut) };
+        let all = lamps(&black, &Dials { own: vec![own], ..Default::default() });
+        assert!(matches!(all[..], [Lamp::Beam { at, to, .. }] if at.z < 1.0 && to.z < -0.99));
+        assert!(shade(&black, [Vec3::new(5.0, 5.0, 5.0), Vec3::Z]).is_none());
     }
 }

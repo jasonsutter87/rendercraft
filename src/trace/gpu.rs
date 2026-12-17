@@ -34,6 +34,8 @@ pub struct Uploaded {
     lamps: [Cell<u32>; 2],
     /// how the lights are set
     dials: RefCell<Dials>,
+    /// triangles that are made of something else for now: shades with a bulb put in
+    shades: RefCell<Vec<usize>>,
 }
 
 /// A picture being drawn.
@@ -71,6 +73,11 @@ fn bytes(v: &[[f32; 4]]) -> Vec<u8> {
 }
 fn v4(v: Vec3, w: f32) -> [f32; 4] {
     [v.x, v.y, v.z, w]
+}
+
+/// How many materials there's room for: one more for each shade a bulb may be put in.
+fn places(s: &Scene) -> usize {
+    s.mats.len() + MOST_OWN
 }
 
 /// A material as the shader reads it, in a table that starts with `of` of them.
@@ -157,7 +164,8 @@ impl Card {
         });
         let corners: Vec<[f32; 4]> = corners.collect();
         // the pictures' places come after the materials (4 entries each) in the same table
-        let mut mats: Vec<[f32; 4]> = s.mats.iter().flat_map(|m| mat_rows(m, s.mats.len())).collect();
+        let mut mats: Vec<[f32; 4]> = s.mats.iter().flat_map(|m| mat_rows(m, places(s))).collect();
+        mats.resize(places(s) * 4, [0.0; 4]);
         let mut at = 0u32;
         let mut texels: Vec<u8> = Vec::new();
         for p in &s.pictures {
@@ -169,12 +177,12 @@ impl Card {
         let lamps_at = mats.len() as u32;
         let (lamps, rows) = lamp_rows(&s.lamps);
         mats.extend(rows);
-        // (room for all of them, and for those added by hand)
-        mats.resize(lamps_at as usize + (s.lamps.len() + MOST_OWN) * 4, [0.0; 4]);
+        // (room for all of them, and for those added by hand; a beam may be a second one)
+        mats.resize(lamps_at as usize + (s.lamps.len() + s.fixtures.len() + 2 * MOST_OWN) * 4, [0.0; 4]);
         let st = wgpu::BufferUsages::STORAGE;
         let tables = [self.buffer(&bytes(&nodes), st)?, self.buffer(&bytes(&tris), st)?, self.buffer(&bytes(&corners), st)?, self.buffer(&bytes(&mats), st)?, self.buffer(&texels, st)?];
         self.fine()?;
-        Ok(Uploaded { tables, triangles: s.bvh.tris.len() as u32, lamps: [Cell::new(lamps), Cell::new(lamps_at)], dials: Default::default() })
+        Ok(Uploaded { tables, triangles: s.bvh.tris.len() as u32, lamps: [Cell::new(lamps), Cell::new(lamps_at)], dials: Default::default(), shades: Default::default() })
     }
 
     /// Sets the lights of a scene that's already there.
@@ -185,7 +193,22 @@ impl Card {
         let table = &up.tables[3];
         for (i, m) in s.mats.iter().enumerate().filter(|(_, m)| m.fixture.is_some()) {
             let now = lights::glowing(m, s, to);
-            self.queue.write_buffer(table, i as u64 * 64, &bytes(&mat_rows(now.as_ref().unwrap_or(m), s.mats.len())));
+            self.queue.write_buffer(table, i as u64 * 64, &bytes(&mat_rows(now.as_ref().unwrap_or(m), places(s))));
+        }
+        let made_of = |tri: usize, mat: u32| self.queue.write_buffer(&up.tables[1], tri as u64 * 48 + 12, &mat.to_le_bytes());
+        let mut shades = up.shades.borrow_mut();
+        for i in shades.drain(..) {
+            made_of(i, s.bvh.tris[i].mat);
+        }
+        for (n, o) in to.own.iter().take(MOST_OWN).enumerate().filter(|(_, o)| o.dial.on) {
+            let Some((tris, _)) = o.shade.as_ref().and_then(|w| lights::shade(s, w.ray)) else { continue };
+            let new = s.mats.len() + n;
+            let Some(m) = tris.first().map(|i| &s.mats[s.bvh.tris[*i].mat as usize]) else { continue };
+            self.queue.write_buffer(table, new as u64 * 64, &bytes(&mat_rows(&lights::lit(m, o), places(s))));
+            for i in tris {
+                made_of(i, new as u32);
+                shades.push(i);
+            }
         }
         let (n, rows) = lamp_rows(&lights::lamps(s, to));
         if n > 0 {

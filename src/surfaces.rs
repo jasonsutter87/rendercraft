@@ -170,6 +170,8 @@ pub fn thin(kind: Kind, names: &[String]) -> bool {
 pub enum Fitting {
     /// a shade with room for a bulb in it
     Shade,
+    /// the end of a desk lamp's arm, or of a spotlight
+    Head,
     /// let into the ceiling, or flat against it
     Ceiling,
 }
@@ -184,7 +186,13 @@ pub fn lamp(names: &[String]) -> Option<Fitting> {
     let last = words(names.last()?);
     let all: Vec<String> = names.iter().flat_map(|n| words(n)).collect();
     let any = |of: &[String], list| of.iter().any(|w| has(list, w));
-    if !any(&all, "lamp light lights lantern chandelier pendant sconce downlight spotlight floorlamp tablelamp") || any(&all, "switch head tail traffic") {
+    if !any(&all, "lamp light lights lantern chandelier pendant sconce downlight spotlight floorlamp tablelamp") || any(&all, "switch tail traffic car shower") {
+        return None;
+    }
+    if any(&last, "head") {
+        return Some(Fitting::Head);
+    }
+    if any(&all, "head") {
         return None;
     }
     if any(&last, "shade lampshade globe") {
@@ -241,6 +249,7 @@ mod tests {
         assert_eq!(of(&["Chandelier shade"]), Some(Fitting::Shade));
         assert_eq!(of(&["Can light"]), Some(Fitting::Ceiling));
         assert_eq!((of(&["Floor lamp", "Lamp", "Pole"]), of(&["Window", "Shade"]), of(&["Car headlight"])), (None, None, None));
+        assert_eq!((of(&["Desk lamp", "Head"]), of(&["Car", "Head light"]), of(&["Bed", "Head"])), (Some(Fitting::Head), None, None));
     }
 
     #[test]
