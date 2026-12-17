@@ -12,6 +12,7 @@ mod model;
 mod rooms;
 mod setup;
 mod sketch;
+mod steady;
 mod soften;
 mod studio;
 mod style;

@@ -141,7 +141,7 @@ impl Conv {
 }
 
 /// Do `work` for every part, on all cores: each takes the next one that is left.
-fn each<T: Send>(parts: Vec<T>, work: impl Fn(usize, T) + Sync) {
+pub fn each<T: Send>(parts: Vec<T>, work: impl Fn(usize, T) + Sync) {
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(parts.len().max(1));
     let queue = std::sync::Mutex::new(parts.into_iter().enumerate());
     let lim = sketchcraft::deadline::current();

@@ -3,6 +3,7 @@
 use crate::trace::{Camera, Card, Dials, Light, Scene, Shot, Sums, Uploaded};
 use crate::film::Film;
 use crate::setup::Setup;
+use crate::steady::{Seen, Steady};
 use crate::{build, look, model, rooms, sun, surfaces, video};
 use anyhow::{bail, Result};
 use glam::{DVec3, Vec3};
@@ -132,14 +133,14 @@ fn look_at(clean: &[Vec3], sums: &Sums, dark: f32) -> Metered {
 
 /// How bright a scene is, from a small quick picture of it.
 pub fn meter(card: &Card, up: &Uploaded, camera: &Camera, light: &Light, size: [u32; 2]) -> Result<Metered> {
-    let mut quick = card.start(up, camera, light, &Shot { width: size[0].div_ceil(5), height: size[1].div_ceil(5), bounces: BOUNCES, cap: f32::MAX })?;
+    let mut quick = card.start(up, camera, light, &Shot { width: size[0].div_ceil(5), height: size[1].div_ceil(5), bounces: BOUNCES, cap: f32::MAX, seed: 1 })?;
     quick.add(48)?;
     let sums = quick.sums()?;
     Ok(look_at(&sums.clean(), &sums, light.dark))
 }
 
 pub fn shot(size: [u32; 2], exposure: f32) -> Shot {
-    Shot { width: size[0], height: size[1], bounces: BOUNCES, cap: 12.0 / exposure }
+    Shot { width: size[0], height: size[1], bounces: BOUNCES, cap: 12.0 / exposure, seed: 1 }
 }
 
 /// What to draw.
@@ -236,24 +237,65 @@ pub fn shoot(card: &Card, stage: &Stage, take: &Take, mut say: impl FnMut(u32, u
         }
         if sum > 0.0 { Metered { exposure: (stops / sum).exp2(), white: white / sum } } else { seen[seen.len() - 1] }
     };
-    for i in 0..n {
-        let t = i as f32 / (n - 1) as f32 * take.film.length;
-        let f = take.at(t, &all);
-        let (scene, up) = stage.seen(&f.camera, take.ceiling);
-        card.relight(up, scene, &f.setup.dials)?;
-        let (by, light) = (exposed(t), f.setup.light());
-        let mut job = card.start(up, &f.camera, &light, &shot(take.size, by.exposure / f.setup.dials.loudest()))?;
-        for s in 0..take.samples {
-            job.add(1)?;
-            if !say(i * take.samples + s + 1, of, None) {
+    // they're cleaned and steadied while the next are drawn
+    let around = (video::rate(video::is_gif(&take.to)) * 0.25).round() as usize;
+    let whole = std::thread::scope(|threads| -> Result<bool> {
+        let (give, drawn) = std::sync::mpsc::sync_channel::<Option<(Seen, Vec3)>>(1);
+        let (ready, pictures) = std::sync::mpsc::channel();
+        threads.spawn(move || {
+            let (mut steady, mut gains) = (Steady::new(take.size, around), std::collections::VecDeque::new());
+            while let Ok(next) = drawn.recv() {
+                let last = next.is_none();
+                let next = next.map(|(seen, gain)| {
+                    gains.push_back(gain);
+                    seen
+                });
+                for p in steady.take(next) {
+                    let gain = gains.pop_front().unwrap_or(Vec3::ONE);
+                    if ready.send(look::picture(&p, take.size[0], take.size[1], gain)).is_err() {
+                        return;
+                    }
+                }
+                if last {
+                    return;
+                }
+            }
+        });
+        for i in 0..n {
+            let t = i as f32 / (n - 1) as f32 * take.film.length;
+            let f = take.at(t, &all);
+            let (scene, up) = stage.seen(&f.camera, take.ceiling);
+            card.relight(up, scene, &f.setup.dials)?;
+            let (by, light) = (exposed(t), f.setup.light());
+            let mut job = card.start(up, &f.camera, &light, &Shot { seed: i + 1, ..shot(take.size, by.exposure / f.setup.dials.loudest()) })?;
+            for s in 0..take.samples {
+                job.add(1)?;
+                if !say(i * take.samples + s + 1, of, None) {
+                    return Ok(false);
+                }
+            }
+            let gain = by.white * by.exposure * f.setup.brighter.exp2();
+            if give.send(Some((Seen::of(&job.sums()?, &f.camera), gain))).is_err() {
+                bail!("the pictures couldn't be cleaned");
+            }
+            for p in pictures.try_iter() {
+                file.add(&p)?;
+                if !say((i + 1) * take.samples, of, Some(p)) {
+                    return Ok(false);
+                }
+            }
+        }
+        let _ = give.send(None);
+        for p in pictures.iter() {
+            file.add(&p)?;
+            if !say(of, of, Some(p)) {
                 return Ok(false);
             }
         }
-        let picture = develop(&job.sums()?, f.setup.brighter.exp2(), light.dark, Some(by));
-        file.add(&picture)?;
-        if !say((i + 1) * take.samples, of, Some(picture)) {
-            return Ok(false);
-        }
+        Ok(true)
+    })?;
+    if !whole {
+        return Ok(false);
     }
     file.finish()?;
     Ok(true)

@@ -276,7 +276,7 @@ impl Job<'_> {
             let rows = if y == 0 && self.pace >= (w * h) as f64 { h } else { ((self.pace / w as f64) as usize).max(4).min(h - y) };
             let samples = if rows == h { whole } else { 1 };
             let mut p = self.fixed[..7].to_vec();
-            p.push([w as u32, h as u32, self.shot.bounces, 1].map(bits));
+            p.push([w as u32, h as u32, self.shot.bounces, self.shot.seed].map(bits));
             p.push([y as u32, rows as u32, self.samples, samples].map(bits));
             p.extend(&self.fixed[7..]);
             self.card.queue.write_buffer(&self.params, 0, &bytes(&p));
@@ -314,7 +314,7 @@ impl Job<'_> {
         };
         self.back.unmap();
         let part = |k: usize| px.iter().skip(k).step_by(3).map(|v| v.truncate()).collect();
-        Ok(Sums { width: self.shot.width, height: self.shot.height, samples: self.samples, light: part(0), albedo: part(1), normal: part(2), sky: px.iter().step_by(3).map(|v| v.w).collect() })
+        Ok(Sums { width: self.shot.width, height: self.shot.height, samples: self.samples, light: part(0), albedo: part(1), normal: part(2), sky: px.iter().step_by(3).map(|v| v.w).collect(), far: px.iter().skip(2).step_by(3).map(|v| v.w).collect() })
     }
 }
 
@@ -335,7 +335,7 @@ mod tests {
             }
         }
         let up = card.upload(&Scene { bvh: Bvh::build(tris), lamps, things: vec![], lamp_of: vec![], sketch: Default::default(), fixtures: vec![], part_of: vec![], corners, mats, pictures: vec![] }).unwrap();
-        let mut job = card.start(&up, &camera, &light, &Shot { width: 32, height: 32, bounces: 40, cap: f32::MAX }).unwrap();
+        let mut job = card.start(&up, &camera, &light, &Shot { width: 32, height: 32, bounces: 40, cap: f32::MAX, seed: 1 }).unwrap();
         job.add(256).unwrap();
         let s = job.sums().unwrap();
         s.light.iter().sum::<Vec3>() / (s.light.len() as f32 * s.samples as f32)

@@ -319,7 +319,7 @@ fn lamp(at: u32, p: vec3f) -> Lit {
 }
 
 // ---- a path
-struct Path { light: vec3f, albedo: vec3f, normal: vec3f, missed: f32 }
+struct Path { light: vec3f, albedo: vec3f, normal: vec3f, missed: f32, far: f32 }
 
 fn capped(l: vec3f) -> vec3f {
   let top = max(l.x, max(l.y, l.z));
@@ -390,7 +390,7 @@ const SMOKE: f32 = 30.0;
 fn trace(o0: vec3f, d0: vec3f) -> Path {
   var o = o0;
   var d = d0;
-  var out = Path(vec3f(0.0), vec3f(0.0), vec3f(0.0), 0.0);
+  var out = Path(vec3f(0.0), vec3f(0.0), vec3f(0.0), 0.0, 1e4);
   var beta = vec3f(1.0);
   var sees_lights = true; // false: the sun and the lamps were asked for directly, so finding one by luck doesn't count
   var first = true; // nothing but glass so far: the denoiser is told what is behind a window, not the pane
@@ -406,7 +406,7 @@ fn trace(o0: vec3f, d0: vec3f) -> Path {
       beta *= exp(-P.air.y * far);
     }
     if (own.t < hit.t) {
-      if (first) { out.albedo = vec3f(1.0); out.normal = own.n; }
+      if (first) { out.albedo = vec3f(1.0); out.normal = own.n; out.far = dot(o + d * t - o0, d0); }
       if (sees_lights) { out.light += capped(beta * own.light); }
       break;
     }
@@ -432,12 +432,13 @@ fn trace(o0: vec3f, d0: vec3f) -> Path {
       if (rnd() < f) {
         d = reflect(d, s.n);
         first = false;
-        if (step == 0u) { out.normal = s.n; out.albedo = vec3f(1.0); }
+        if (step == 0u) { out.normal = s.n; out.albedo = vec3f(1.0); out.far = t; }
       } else { beta *= pane(s.albedo); }
       if (step == 0u && max(s.albedo.x, max(s.albedo.y, s.albedo.z)) < 0.1) {
         // dark glass is seen for itself more than for what's behind it
         out.normal = s.n;
         out.albedo = vec3f(0.5);
+        out.far = t;
         first = false;
       }
       o = p + d * 1e-3;
@@ -446,6 +447,7 @@ fn trace(o0: vec3f, d0: vec3f) -> Path {
     if (first) {
       out.albedo = s.albedo;
       out.normal = s.ns;
+      out.far = dot(p - o0, d0);
       first = false;
     }
     if (s.kind == LIGHT) {
@@ -526,6 +528,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   var light = vec4f(0.0);
   var albedo = vec3f(0.0);
   var normal = vec3f(0.0);
+  var far = 0.0;
   for (var s = P.job.z; s < P.job.z + P.job.w; s++) {
     rng = mix32(i + mix32(s + mix32(P.size.w)));
     let px = (f32(x) + rnd()) / f32(P.size.x) * 2.0 - 1.0;
@@ -539,8 +542,9 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     if (all(path.light < vec3f(1e20)) && all(path.light >= vec3f(0.0))) { light += vec4f(path.light, path.missed); }
     albedo += path.albedo;
     normal += path.normal;
+    far += min(path.far, 1e4);
   }
   sums[3u * i] += light;
   sums[3u * i + 1u] += vec4f(albedo, 0.0);
-  sums[3u * i + 2u] += vec4f(normal, 0.0);
+  sums[3u * i + 2u] += vec4f(normal, far);
 }

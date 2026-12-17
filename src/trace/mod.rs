@@ -155,6 +155,8 @@ pub struct Shot {
     pub bounces: u32,
     /// the most light one path may bring: higher is truer, lower has fewer bright specks
     pub cap: f32,
+    /// which grain: another number, another
+    pub seed: u32,
 }
 
 /// Every sample so far, added up for each pixel.
@@ -167,6 +169,8 @@ pub struct Sums {
     pub normal: Vec<Vec3>,
     /// samples that saw the sky
     pub sky: Vec<f32>,
+    /// how far off what they saw was
+    pub far: Vec<f32>,
 }
 
 impl Sums {
