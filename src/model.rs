@@ -31,15 +31,24 @@ pub struct Scene {
     pub soft: Vec<DVec3>,
 }
 
+/// The biggest model file RenderCraft opens. A real model is far smaller; this only stops a file made to exhaust memory.
+const MAX_FILE: u64 = 512 << 20;
+
 const UNPAINTED: [f32; 3] = [0.95, 0.94, 0.91];
 
 /// A .sketchcraft file, or one of SketchUp's (.skp), an .fbx or an .obj.
 pub fn open(path: &Path) -> Result<Model> {
     let name = path.to_str().ok_or_else(|| anyhow!("the file's name isn't text"))?;
-    ensure!(path.metadata().with_context(|| format!("couldn't read {name}"))?.is_file(), "{name} isn't a file");
+    let meta = path.metadata().with_context(|| format!("couldn't read {name}"))?;
+    ensure!(meta.is_file(), "{name} isn't a file");
+    ensure!(meta.len() <= MAX_FILE, "{name} is too big: RenderCraft opens models up to {} MB", MAX_FILE >> 20);
     if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("sketchcraft")) {
         let text = std::fs::read_to_string(path).with_context(|| format!("couldn't read {name}"))?;
-        return Ok(sketchcraft::library::parse_model(&text, name).map_err(|e| anyhow!(short(&format!("{e:#}"), 400)))?.0);
+        let m = sketchcraft::library::parse_model(&text, name).map_err(|e| anyhow!(short(&format!("{e:#}"), 400)))?.0;
+        // load_file (below) checks this for .skp/.fbx/.obj; the .sketchcraft path skipped it, so a component that
+        // referenced itself or exploded into billions of faces could hang the renderer
+        m.check_nesting(sketchcraft::nesting::MAX_EXPANDED).map_err(|why| anyhow!("{name} can't be opened: {}", short(&why, 400)))?;
+        return Ok(m);
     }
     sketchcraft::library::load_file(name).with_context(|| format!("couldn't open {name}"))
 }

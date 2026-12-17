@@ -61,13 +61,8 @@ pub fn read<T: serde::de::DeserializeOwned>(at: &Path) -> Option<T> {
 }
 
 /// All of it or nothing: half a file would lose what was there.
-pub fn write(at: &Path, s: &impl Serialize) -> std::io::Result<()> {
-    if let Some(dir) = at.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let new = at.with_extension("new");
-    std::fs::write(&new, serde_json::to_vec(s)?)?;
-    std::fs::rename(&new, at)
+pub fn write(at: &Path, s: &impl Serialize) -> anyhow::Result<()> {
+    crate::safe::write(at, &serde_json::to_vec(s)?)
 }
 
 #[cfg(test)]

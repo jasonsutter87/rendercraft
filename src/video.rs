@@ -45,10 +45,10 @@ pub struct Film {
 
 impl Film {
     pub fn new(to: &Path, size: [u32; 2]) -> Result<Film> {
-        let mut name = to.file_name().context("that isn't the name of a file")?.to_owned();
-        name.push(".part");
-        let part = to.with_file_name(name);
-        let file = BufWriter::new(File::create(&part).with_context(|| format!("couldn't write {}", part.display()))?);
+        // a fresh, unguessable file beside the target (never a predictable <name>.part that a planted
+        // symlink could redirect onto a file of the user's -- BURN1T-002)
+        let (file, part) = crate::safe::scratch_beside(to)?;
+        let file = BufWriter::new(file);
         // (from here on, what goes wrong takes the file with it)
         let mut film = Film { kind: None, size, part, to: to.to_path_buf() };
         film.kind = Some(if is_gif(to) {

@@ -11,6 +11,7 @@ mod materials;
 mod mcp;
 mod model;
 mod rooms;
+mod safe;
 mod setup;
 mod sketch;
 mod steady;
@@ -24,7 +25,7 @@ mod update;
 mod video;
 mod window;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use glam::DVec3;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -37,6 +38,7 @@ rendercraft mcp                     for an assistant to work with, over MCP
 rendercraft <model> [options]       draws a picture without one (.sketchcraft, .skp, .fbx, .obj)
 
   -o picture.png        where to put it (beside the model if you don't say)
+  --replace             let -o overwrite a file that's already there
   --view NAME           a view saved in the model (the first one if you don't say)
   --eye X,Y,Z --target X,Y,Z --fov DEGREES    or your own (metres)
   --size 1280x720
@@ -70,6 +72,8 @@ struct Args {
     window: bool,
     /// take the model in again whenever its file changes
     follow: bool,
+    /// let -o overwrite a file that is already there
+    replace: bool,
 }
 
 fn numbers<T: std::str::FromStr + Copy + Default, const N: usize>(flag: &str, text: &str) -> Result<[T; N]> {
@@ -78,7 +82,7 @@ fn numbers<T: std::str::FromStr + Copy + Default, const N: usize>(flag: &str, te
 }
 
 fn args() -> Result<Args> {
-    let mut a = Args { model: PathBuf::new(), out: None, view: None, eye: None, target: None, fov: None, size: [1280, 720], samples: 32, sun: None, exposure: 1.0, how: None, day: false, seconds: 5.0, dark: false, bare: false, window: false, follow: false };
+    let mut a = Args { model: PathBuf::new(), out: None, view: None, eye: None, target: None, fov: None, size: [1280, 720], samples: 32, sun: None, exposure: 1.0, how: None, day: false, seconds: 5.0, dark: false, bare: false, window: false, follow: false, replace: false };
     let mut given = std::env::args().skip(1);
     while let Some(arg) = given.next() {
         let mut value = || given.next().with_context(|| format!("{arg} needs a value"));
@@ -102,6 +106,7 @@ fn args() -> Result<Args> {
             "--no-ceiling" => a.bare = true,
             "--window" => a.window = true,
             "--follow" => a.follow = true,
+            "--replace" => a.replace = true,
             "-h" | "--help" => bail!("{HELP}"),
             _ if arg.starts_with('-') => bail!("there is no {arg}\n\n{HELP}"),
             _ => a.model = arg.into(),
@@ -109,6 +114,18 @@ fn args() -> Result<Args> {
     }
     a.size = a.size.map(|s| s.clamp(16, 8192));
     Ok(a)
+}
+
+/// Refuse to write where the user didn't mean to (BURN1T-001): the name has to end in a kind we write, and
+/// an `-o` path that already points at something is only overwritten with `--replace` -- so a mistyped name
+/// can't quietly turn someone's notes.txt into an mp4, or clobber a file they wanted to keep.
+fn may_write(to: &std::path::Path, named: bool, replace: bool, kinds: &[&str]) -> Result<()> {
+    let ext = to.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase());
+    ensure!(ext.as_deref().is_some_and(|e| kinds.contains(&e)), "{} should end in {}", to.display(), kinds.iter().map(|k| format!(".{k}")).collect::<Vec<_>>().join(" or "));
+    if named && to.symlink_metadata().is_ok() {
+        ensure!(replace, "{} already exists -- add --replace to write over it", to.display());
+    }
+    Ok(())
 }
 
 fn draw(a: Args) -> Result<()> {
@@ -143,7 +160,9 @@ fn draw(a: Args) -> Result<()> {
         if a.day {
             film.day(&setup);
         }
-        let take = studio::Take { film, camera, setup, ceiling: !a.bare, size: a.size.map(|s| s & !1), samples: a.samples.max(1), to: a.out.unwrap_or_else(|| a.model.with_extension("mp4")) };
+        let to = a.out.clone().unwrap_or_else(|| a.model.with_extension("mp4"));
+        may_write(&to, a.out.is_some(), a.replace, &["mp4", "gif"])?;
+        let take = studio::Take { film, camera, setup, ceiling: !a.bare, size: a.size.map(|s| s & !1), samples: a.samples.max(1), to };
         let t = Instant::now();
         studio::shoot(&card, &stage, &take, |_, _, _| true)?;
         println!("{}: {} pictures in {:.0} s", take.to.display(), take.frames(), t.elapsed().as_secs_f32());
@@ -154,7 +173,8 @@ fn draw(a: Args) -> Result<()> {
     let by = studio::meter(&card, up, &camera, &light, a.size)?;
     let mut job = card.start(up, &camera, &light, &studio::shot(a.size, by.exposure))?;
     job.add(a.samples.max(1))?;
-    let out = a.out.unwrap_or_else(|| a.model.with_extension("png"));
+    let out = a.out.clone().unwrap_or_else(|| a.model.with_extension("png"));
+    may_write(&out, a.out.is_some(), a.replace, &["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff"])?;
     studio::develop(&job.sums()?, a.exposure, light.dark, None).save(&out).with_context(|| format!("couldn't write {}", out.display()))?;
     println!("{} in {:.0} s", out.display(), t.elapsed().as_secs_f32());
     Ok(())

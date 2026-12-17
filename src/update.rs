@@ -116,12 +116,26 @@ fn put(new: &Newer, exe: &Path) -> Result<PathBuf> {
     let got: String = Sha256::digest(&body).iter().map(|b| format!("{b:02x}")).collect();
     ensure!(got == new.digest, "what was downloaded isn't what was released, so it wasn't used");
 
-    let work = std::env::temp_dir().join(format!("rendercraft-update-{}", std::process::id()));
+    // Our own folder, with an unguessable name, that only we can enter (BURN1T-004/MBK-003). `create_dir`
+    // fails if someone made it first, and 0700 keeps others out, so no one can swap the archive for theirs
+    // after we've checked it.
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let work = std::env::temp_dir().join(format!("rendercraft-update-{}-{stamp:x}", std::process::id()));
     remove(&work);
-    // (ours alone: one that someone else made there won't do)
-    std::fs::create_dir(&work)?;
+    std::fs::create_dir(&work).context("couldn't make a private folder to unpack the update in")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&work, std::fs::Permissions::from_mode(0o700))?;
+    }
     let file = work.join(format!("new{MINE}"));
-    let unpacked = std::fs::write(&file, &body).map_err(Into::into).and_then(|()| unpack(&file, &work, &next));
+    let unpacked = std::fs::write(&file, &body).map_err(anyhow::Error::from).and_then(|()| {
+        // the bytes we're about to unpack are the bytes we checked, not something swapped in behind us
+        let back = std::fs::read(&file)?;
+        let same: String = Sha256::digest(&back).iter().map(|b| format!("{b:02x}")).collect();
+        ensure!(same == new.digest, "the update changed on disk before it could be used, so it wasn't");
+        unpack(&file, &work, &next)
+    });
     remove(&work);
     if let Err(e) = unpacked {
         remove(&next);

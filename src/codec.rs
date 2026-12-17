@@ -46,13 +46,7 @@ fn file(dir: &Path, (name, sum): (&str, &str), fetch: impl FnOnce(&str) -> Resul
     }
     let bytes = fetch(&format!("{FROM}{name}.bz2")).and_then(|b| unpacked(&b)).context("saving an .mp4 takes Cisco's video encoder, which is fetched once, and it couldn't be (a .gif doesn't need it)")?;
     ensure!(is(&bytes, sum), "what came isn't Cisco's video encoder as we know it, so it wasn't used (a .gif doesn't need it)");
-    std::fs::create_dir_all(dir)?;
-    let part = dir.join(format!("{name}.{}.part", std::process::id()));
-    let put = std::fs::write(&part, &bytes).and_then(|()| std::fs::rename(&part, &at));
-    if put.is_err() {
-        let _ = std::fs::remove_file(&part);
-    }
-    put.with_context(|| format!("couldn't write {}", at.display()))?;
+    crate::safe::write(&at, &bytes)?;
     Ok(at)
 }
 

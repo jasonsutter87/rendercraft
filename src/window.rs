@@ -437,8 +437,9 @@ impl App {
     }
 
     fn example(&mut self) {
-        let to = std::env::temp_dir().join(format!("{EXAMPLE_NAME}.sketchcraft"));
-        match std::fs::write(&to, EXAMPLE) {
+        // its own private folder, so a planted symlink on a shared /tmp can't redirect the write (BURN1T-008)
+        let to = std::env::temp_dir().join(format!("rendercraft-{}", std::process::id())).join(format!("{EXAMPLE_NAME}.sketchcraft"));
+        match crate::safe::write(&to, EXAMPLE) {
             Ok(()) => self.load(to),
             Err(e) => self.note = Some(Note::Trouble(format!("The example couldn't be opened: {e}"))),
         }

@@ -223,6 +223,25 @@ fn may_write(to: &Path, kinds: &[&str], replace: bool) -> Result<()> {
     Ok(())
 }
 
+/// Save a picture without following or truncating through a planted link, and without leaving a half-written
+/// file if it's interrupted: write a fresh file beside the target, then rename it into place (BURN1T-005/MBK-005).
+fn save_safely(p: &image::RgbImage, to: &Path, replace: bool) -> Result<()> {
+    let ext = to.extension().and_then(|e| e.to_str()).context("a picture name needs an ending like .png")?;
+    let fmt = image::ImageFormat::from_extension(ext).with_context(|| format!(".{ext} isn't a picture kind we write"))?;
+    let dir = to.parent().filter(|d| !d.as_os_str().is_empty()).map_or_else(|| std::path::PathBuf::from("."), |d| d.to_path_buf());
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let tmp = dir.join(format!(".rendercraft-{}-{stamp:x}.{ext}", std::process::id()));
+    let done = p.save_with_format(&tmp, fmt).map_err(anyhow::Error::from).and_then(|()| {
+        // nothing crept in beside us while we rendered that we'd be overwriting against the client's wish
+        ensure!(replace || to.symlink_metadata().is_err(), "{} appeared while the picture was being made; not writing over it", to.display());
+        std::fs::rename(&tmp, to).map_err(anyhow::Error::from)
+    });
+    if done.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    done.with_context(|| format!("couldn't write {}", to.display()))
+}
+
 fn size(of: Option<[u32; 2]>, usual: [u32; 2]) -> [u32; 2] {
     of.unwrap_or(usual).map(|s| s.clamp(64, 4096) & !1)
 }
@@ -340,7 +359,7 @@ impl Server {
                     let setup = setup(stage, &camera, ceiling, &a.light)?;
                     let p = studio::still(&s.card, stage, &camera, &setup, ceiling, size(a.size, [1280, 720]), a.samples.unwrap_or(16).clamp(1, 1024))?;
                     if let Some(to) = &a.save_to {
-                        p.save(to).with_context(|| format!("couldn't write {}", to.display()))?;
+                        save_safely(&p, to, a.replace)?;
                     }
                     Ok((p, (setup.sun, a.save_to)))
                 })?;
@@ -464,7 +483,13 @@ fn take(s: &mut Studio, a: FilmArgs, to: PathBuf) -> Result<Take> {
     }
     let gif = crate::video::is_gif(&to);
     let size = size(a.shot.size, if gif { crate::video::GIF_SIZE } else { [1280, 720] });
-    Ok(Take { film: f, camera: from, setup: lit, ceiling, size, samples: a.shot.samples.unwrap_or(32).clamp(1, 1024), to })
+    let samples = a.shot.samples.unwrap_or(32).clamp(1, 1024);
+    // Cap the total work so a client can't ask for, say, 4096x4096 at 1024 samples for 60 s and tie up the one
+    // render thread indefinitely (BURN1T-006). This leaves plenty of room for real films (1080p, 512 samples, 10 s).
+    let frames = (f.length * crate::video::rate(gif)).round().max(2.0) as u64;
+    const FILM_BUDGET: u64 = 1_000_000_000_000;
+    ensure!(size[0] as u64 * size[1] as u64 * samples as u64 * frames <= FILM_BUDGET, "that film would take far too long to make -- make it smaller (size), shorter (seconds), or with fewer samples");
+    Ok(Take { film: f, camera: from, setup: lit, ceiling, size, samples, to })
 }
 
 fn text(t: &str) -> Value {
