@@ -23,6 +23,8 @@ pub fn where_is(to: Vec3) -> [f32; 2] {
 
 /// How low the sun goes: there it's night.
 pub const NIGHT: f32 = -14.0;
+/// How high it is at dusk (degrees; below the horizon).
+pub const DUSK: f32 = -5.0;
 
 /// What there is to see by, with the sun there: whiter the higher it is, the sky's own light for a while once it has set,
 /// and then the moon, which stands where the sun went down.

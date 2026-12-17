@@ -68,6 +68,7 @@ On Windows and Linux, `command` is where you put `RenderCraft.exe` or `rendercra
 - [x] a sketch to look around in, as quick as SketchCraft itself; the real picture comes when you stop
 - [x] one click from SketchCraft: the model opens here, and when it changes there it's taken in, with your lights and film kept
 - [x] panels to put on either side, hide, or move to another screen
+- [x] work without a mouse, with a screen reader, and at any size of text
 - [x] work without a window, from a terminal or over MCP
 - [x] newer versions put in with a click. It asks GitHub once when it starts; set `RENDERCRAFT_NO_UPDATES=1` and it never does
 - [x] softer edges and plumper cushions
@@ -78,6 +79,16 @@ On Windows and Linux, `command` is where you put `RenderCraft.exe` or `rendercra
 - [x] a window that's a pleasure to use, light or dark
 - [ ] detailed furniture and trees in place of simple ones
 - [ ] light a scene with a model's own HDRI
+
+## H.264 and patents
+
+RenderCraft's code is [MIT licensed](LICENSE), and that covers the code. It doesn't cover patents held by others. The `.mp4` files are H.264, a patented format, written by Cisco's [OpenH264](https://www.openh264.org/faq.html).
+
+OpenH264 isn't part of RenderCraft. The first time you save an `.mp4`, RenderCraft fetches it from Cisco (about half a megabyte), checks that it's the right file, and keeps it on your computer. Cisco covers the patent fees for that file, [on its conditions](assets/OpenH264-BINARY_LICENSE.txt), which speak of personal use and use that isn't paid for. You can turn it off, beside **MP4 video**, which also takes it away. GIFs and pictures don't need it. *OpenH264 Video Codec provided by Cisco Systems, Inc.*
+
+If you take that part ([`src/video.rs`](src/video.rs), [`src/codec.rs`](src/codec.rs)) into your own project, finding out whether you need a patent licence is up to you, and so are the risk and any fees. We don't encourage using it in something you make money from without looking into that first. This is a warning, not another condition on the licence.
+
+Making pictures, videos and GIFs with RenderCraft doesn't put you under any of RenderCraft's own terms: what you make is yours.
 
 ## Credits
 

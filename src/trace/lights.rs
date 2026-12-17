@@ -251,7 +251,19 @@ const STAYS: f32 = 0.4;
 /// The lights of a scene, as they're set.
 pub fn lamps(s: &Scene, d: &Dials) -> Vec<Lamp> {
     let mut out = Vec::with_capacity(s.lamps.len() + d.own.len());
-    // first those that are seen themselves
+    added_seen(d, &mut out);
+    let beams = model_lamps(s, d, &mut out);
+    for (of, light) in beams {
+        let f = &s.fixtures[of];
+        let dial = &d.set[&f.key];
+        out.push(beam((f.lo + f.hi) * 0.5, (f.hi - f.lo) * 0.5, 0.02, dial, dial.beam.unwrap_or(40.0), dial.on(light)));
+    }
+    added_unseen(d, &mut out);
+    out
+}
+
+/// The lights that were added to be seen themselves: panels, and bulbs that give light all round.
+fn added_seen(d: &Dials, out: &mut Vec<Lamp>) {
     for o in d.own.iter().take(MOST_OWN).filter(|o| o.dial.on && o.shade.is_none()) {
         match o.panel {
             Some([u, v]) => out.push(Lamp::Panel { a: o.at - u - v, e1: u * 2.0, e2: v * 2.0, light: o.dial.on(WARM) * PANEL }),
@@ -259,7 +271,11 @@ pub fn lamps(s: &Scene, d: &Dials) -> Vec<Lamp> {
             None => {}
         }
     }
-    // the light of those that are turned into a beam
+}
+
+/// The model's lamps, as they're set. Those that are turned into a beam give some light to their shade, and the rest of
+/// theirs is gathered, by the light each is part of, in what's given back.
+fn model_lamps(s: &Scene, d: &Dials, out: &mut Vec<Lamp>) -> Vec<(usize, Vec3)> {
     let mut beams: Vec<(usize, Vec3)> = vec![];
     for (i, l) in s.lamps.iter().enumerate() {
         let of = s.lamp_of.get(i).copied().unwrap_or(u32::MAX) as usize;
@@ -288,11 +304,11 @@ pub fn lamps(s: &Scene, d: &Dials) -> Vec<Lamp> {
         }
         out.push(l);
     }
-    for (of, light) in beams {
-        let f = &s.fixtures[of];
-        let dial = &d.set[&f.key];
-        out.push(beam((f.lo + f.hi) * 0.5, (f.hi - f.lo) * 0.5, 0.02, dial, dial.beam.unwrap_or(40.0), dial.on(light)));
-    }
+    beams
+}
+
+/// The lights that were added in a shade, or as a spotlight: seen only by what they light.
+fn added_unseen(d: &Dials, out: &mut Vec<Lamp>) {
     for Own { at, dial, shade, radius, .. } in d.own.iter().take(MOST_OWN).filter(|o| o.shade.is_some() || (o.panel.is_none() && o.dial.beam.is_some())) {
         let light = dial.on(WARM * BULB);
         let half = shade.as_ref().map_or(Vec3::ZERO, |w| (w.hi - w.lo) * 0.5);
@@ -310,7 +326,6 @@ pub fn lamps(s: &Scene, d: &Dials) -> Vec<Lamp> {
             out.push(Lamp::Ball { at: *at, radius, light: light * if dial.beam.is_some() { STAYS } else { 1.0 } });
         }
     }
-    out
 }
 
 /// A glowing material of a light that has been changed.

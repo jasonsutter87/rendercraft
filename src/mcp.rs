@@ -5,12 +5,13 @@ use crate::film::{self, Film, MOVES};
 use crate::setup::Setup;
 use crate::studio::{self, Stage, Take};
 use crate::trace::{Camera, Card, Dial, Dials, Own, Scene, MOST_OWN};
-use crate::{sun, window};
+use crate::{safe, sun, window};
 use anyhow::{bail, ensure, Context, Result};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::io::{BufRead, Write};
+use std::collections::HashSet;
+use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
@@ -180,7 +181,7 @@ fn setup(stage: &Stage, camera: &Camera, ceiling: bool, a: &LightArgs) -> Result
     let scene = seen(stage, camera, ceiling);
     let mut at = sun::where_is(sun::place(scene, camera, studio::ASPECT).sun);
     at[1] = match a.time {
-        Some(Time::Dusk) => -5.0,
+        Some(Time::Dusk) => sun::DUSK,
         Some(Time::Night) => sun::NIGHT,
         _ => at[1],
     };
@@ -214,17 +215,36 @@ fn setup(stage: &Stage, camera: &Camera, ceiling: bool, a: &LightArgs) -> Result
     Ok(Setup { sun: [at[0].rem_euclid(360.0), at[1].clamp(sun::NIGHT, 90.0)], brighter: a.brighter.clamp(-8.0, 8.0), haze: a.haze.clamp(0.0, 100.0), lamps: a.lamps.unwrap_or(true), dials, ..Default::default() })
 }
 
-/// Only what it makes, and nothing that's there already unless that's meant.
-fn may_write(to: &Path, kinds: &[&str], replace: bool) -> Result<()> {
-    let kind = to.extension().unwrap_or_default().to_string_lossy().to_lowercase();
-    ensure!(kinds.contains(&kind.as_str()), "save_to has to end in .{}", kinds.join(" or ."));
-    ensure!(replace || !to.exists(), "{} is there already; say replace: true to write over it", to.display());
-    ensure!(to.parent().is_none_or(|p| p.as_os_str().is_empty() || p.is_dir()), "there is no folder {}", to.parent().unwrap_or(to).display());
+/// A path that's the same however it's written.
+fn plain(to: &Path) -> PathBuf {
+    let folder = to.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    folder.canonicalize().unwrap_or_else(|_| folder.into()).join(to.file_name().unwrap_or_default())
+}
+
+/// Only what it makes, and over nothing but what was made here before (`made`): the names in a model
+/// from a stranger are read to the assistant too, and could talk it into anything.
+fn may_write(to: &Path, kinds: &[&str], replace: bool, made: &HashSet<PathBuf>) -> Result<()> {
+    ensure!(studio::is_kind(to, kinds), "save_to has to end in .{}", kinds.join(" or ."));
+    let at = plain(to);
+    ensure!(at.parent().is_some_and(Path::is_dir), "there is no folder {}", to.parent().unwrap_or(to).display());
+    if to.symlink_metadata().is_ok() {
+        ensure!(made.contains(&at), "{} is there already, and wasn't made here just now, so it can't be written over: give another name", to.display());
+        ensure!(replace, "{} is there already; say replace: true to write over it", to.display());
+    }
     Ok(())
 }
 
 fn size(of: Option<[u32; 2]>, usual: [u32; 2]) -> [u32; 2] {
     of.unwrap_or(usual).map(|s| s.clamp(64, 4096) & !1)
+}
+
+/// What's inside, even if a thread that had it came to grief.
+fn held<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn wrong(id: Value, code: i32, what: &str) -> Option<Value> {
+    Some(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": what } }))
 }
 
 /// The film being made, or the last one.
@@ -270,6 +290,8 @@ pub struct Server {
     jobs: Sender<Job>,
     film: Arc<Mutex<Option<Progress>>>,
     stop: Arc<AtomicBool>,
+    /// the files made here: only those may be written over
+    made: Arc<Mutex<HashSet<PathBuf>>>,
 }
 
 impl Server {
@@ -287,7 +309,7 @@ impl Server {
                 }
             }
         });
-        Server { jobs, film: Arc::default(), stop: Arc::default() }
+        Server { jobs, film: Arc::default(), stop: Arc::default(), made: Arc::default() }
     }
 
     /// Does something with the model and waits for it.
@@ -304,112 +326,126 @@ impl Server {
 
     fn call(&self, name: &str, args: Value) -> Result<Vec<Value>> {
         match name {
-            "open_model" => {
-                #[derive(Deserialize)]
-                struct Args {
-                    model: PathBuf,
-                }
-                let a: Args = serde_json::from_value(args)?;
-                let said = self.with(move |s| {
-                    s.stage(&a.model)?;
-                    let stage = s.now()?;
-                    let c = &stage.views[0].1;
-                    let scene = seen(stage, c, true);
-                    let (lo, hi) = scene.bvh.tris.iter().filter(|t| scene.part_of.get(t.id as usize).is_none_or(|p| *p != crate::trace::GROUND)).fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(lo, hi), t| (lo.min(t.a).min(t.a + t.e1).min(t.a + t.e2), hi.max(t.a).max(t.a + t.e1).max(t.a + t.e2)));
-                    let place = sun::place(scene, c, studio::ASPECT);
-                    Ok(json!({
-                        "views": stage.views.iter().map(|(n, c)| json!({ "name": n, "eye": c.eye, "target": c.target, "fov": c.fov })).collect::<Vec<_>>(),
-                        "lights": scene.fixtures.iter().map(|f| json!({ "name": f.name, "middle": (f.lo + f.hi) * 0.5 })).collect::<Vec<_>>(),
-                        "from": lo, "to": hi,
-                        "indoors": place.indoors,
-                        "good_sun": sun::where_is(place.sun),
-                        "triangles": scene.bvh.tris.len(),
-                    }))
-                })?;
-                Ok(vec![text(&serde_json::to_string_pretty(&said)?)])
-            }
-            "render_picture" => {
-                let a: PictureArgs = serde_json::from_value(args)?;
-                if let Some(to) = &a.save_to {
-                    may_write(to, &["png", "jpg"], a.replace)?;
-                }
-                let (p, sun) = self.with(move |s| {
-                    s.stage(&a.model)?;
-                    let (stage, ceiling) = (s.now()?, a.ceiling.unwrap_or(true));
-                    let camera = camera(stage, &a.camera)?;
-                    let setup = setup(stage, &camera, ceiling, &a.light)?;
-                    let p = studio::still(&s.card, stage, &camera, &setup, ceiling, size(a.size, [1280, 720]), a.samples.unwrap_or(16).clamp(1, 1024))?;
-                    if let Some(to) = &a.save_to {
-                        p.save(to).with_context(|| format!("couldn't write {}", to.display()))?;
-                    }
-                    Ok((p, (setup.sun, a.save_to)))
-                })?;
-                let mut said = format!("The sun is at {:.0}, {:.0}.", sun.0[0], sun.0[1]);
-                if let Some(to) = sun.1 {
-                    said = format!("Saved {}. {said}", to.display());
-                }
-                Ok(vec![text(&said), picture(&p)?])
-            }
-            "make_film" => {
-                let a: FilmArgs = serde_json::from_value(args)?;
-                let to = a.shot.save_to.clone().context("a film needs save_to: where to put it, ending in .mp4 or .gif")?;
-                may_write(&to, &["mp4", "gif"], a.shot.replace)?;
-                let (film, stop) = (self.film.clone(), self.stop.clone());
-                let (tell, told) = std::sync::mpsc::channel();
-                ensure!(!self.busy(), "a film is being made already: wait for it (film_status) or stop it (stop_film)");
-                stop.store(false, Ordering::Relaxed);
-                // (it's checked before it says yes; then it works on by itself)
-                let work = move |s: &mut Studio| {
-                    let take = match take(s, a, to) {
-                        Ok(t) => t,
-                        Err(e) => {
-                            let _ = tell.send(Err(e));
-                            return;
-                        }
-                    };
-                    let set = |p: Progress| {
-                        if let Ok(mut f) = film.lock() {
-                            *f = Some(p);
-                        }
-                    };
-                    let since = Instant::now();
-                    let mut p = Progress { file: take.to.clone(), state: "working", percent: 0, seconds_so_far: 0, seconds_left: None, trouble: None, since: Some(since) };
-                    set(p.clone());
-                    let _ = tell.send(Ok(format!("Making {}: {} pictures of {} x {}. Ask film_status how far it is.", take.to.display(), take.frames(), take.size[0], take.size[1])));
-                    let done = s.now().and_then(|stage| studio::shoot(&s.card, stage, &take, |done, of, _| {
-                        let part = f64::from(done) / f64::from(of.max(1));
-                        p.percent = (part * 100.0) as u32;
-                        p.seconds_left = (done > 0).then(|| (since.elapsed().as_secs_f64() * (1.0 - part) / part) as u32);
-                        set(p.clone());
-                        !stop.load(Ordering::Relaxed)
-                    }));
-                    (p.state, p.seconds_left) = (match done { Ok(true) => "done", Ok(false) => "stopped", Err(_) => "failed" }, None);
-                    p.seconds_so_far = since.elapsed().as_secs() as u32;
-                    (p.trouble, p.since) = (done.err().map(|e| format!("{e:#}")), None);
-                    set(p);
-                };
-                self.jobs.send(Box::new(work)).ok().context("the part that draws has stopped; start this again")?;
-                Ok(vec![text(&told.recv().ok().context("there's no graphics card here that RenderCraft can use")??)])
-            }
-            "film_status" | "stop_film" => {
-                if name == "stop_film" {
-                    self.stop.store(true, Ordering::Relaxed);
-                }
-                let now = self.film.lock().ok().and_then(|f| f.clone());
-                let Some(mut p) = now else { return Ok(vec![text("No film has been made yet.")]) };
-                if let Some(s) = p.since {
-                    p.seconds_so_far = s.elapsed().as_secs() as u32;
-                }
-                let said = serde_json::to_string_pretty(&p)?;
-                Ok(vec![text(&if name == "stop_film" && p.state == "working" { format!("It stops now, and leaves no file.\n{said}") } else { said })])
-            }
+            "open_model" => self.open_model(args),
+            "render_picture" => self.render_picture(args),
+            "make_film" => self.make_film(args),
+            "film_status" | "stop_film" => self.film_status(name == "stop_film"),
             _ => bail!("there is no tool called {name}"),
         }
     }
 
+    fn open_model(&self, args: Value) -> Result<Vec<Value>> {
+        #[derive(Deserialize)]
+        struct Args {
+            model: PathBuf,
+        }
+        let a: Args = serde_json::from_value(args)?;
+        let said = self.with(move |s| {
+            s.stage(&a.model)?;
+            let stage = s.now()?;
+            let c = &stage.views[0].1;
+            let scene = seen(stage, c, true);
+            let (lo, hi) = scene.extent();
+            let place = sun::place(scene, c, studio::ASPECT);
+            Ok(json!({
+                "views": stage.views.iter().map(|(n, c)| json!({ "name": n, "eye": c.eye, "target": c.target, "fov": c.fov })).collect::<Vec<_>>(),
+                "lights": scene.fixtures.iter().map(|f| json!({ "name": f.name, "middle": (f.lo + f.hi) * 0.5 })).collect::<Vec<_>>(),
+                "from": lo, "to": hi,
+                "indoors": place.indoors,
+                "good_sun": sun::where_is(place.sun),
+                "triangles": scene.bvh.tris.len(),
+            }))
+        })?;
+        Ok(vec![text(&serde_json::to_string_pretty(&said)?)])
+    }
+
+    fn render_picture(&self, args: Value) -> Result<Vec<Value>> {
+        let a: PictureArgs = serde_json::from_value(args)?;
+        if let Some(to) = &a.save_to {
+            may_write(to, &["png", "jpg"], a.replace, &held(&self.made))?;
+        }
+        let made = self.made.clone();
+        let (p, sun) = self.with(move |s| {
+            s.stage(&a.model)?;
+            let (stage, ceiling) = (s.now()?, a.ceiling.unwrap_or(true));
+            let camera = camera(stage, &a.camera)?;
+            let setup = setup(stage, &camera, ceiling, &a.light)?;
+            let p = studio::still(&s.card, stage, &camera, &setup, ceiling, size(a.size, studio::DEFAULT_SIZE), a.samples.unwrap_or(16).clamp(1, 1024))?;
+            if let Some(to) = &a.save_to {
+                safe::picture(&p, to, a.replace)?;
+                held(&made).insert(plain(to));
+            }
+            Ok((p, (setup.sun, a.save_to)))
+        })?;
+        let mut said = format!("The sun is at {:.0}, {:.0}.", sun.0[0], sun.0[1]);
+        if let Some(to) = sun.1 {
+            said = format!("Saved {}. {said}", to.display());
+        }
+        Ok(vec![text(&said), picture(&p)?])
+    }
+
+    /// Checks the film, says yes, and works on by itself.
+    fn make_film(&self, args: Value) -> Result<Vec<Value>> {
+        let a: FilmArgs = serde_json::from_value(args)?;
+        let to = a.shot.save_to.clone().context("a film needs save_to: where to put it, ending in .mp4 or .gif")?;
+        may_write(&to, &["mp4", "gif"], a.shot.replace, &held(&self.made))?;
+        let (film, stop, made) = (self.film.clone(), self.stop.clone(), self.made.clone());
+        let (tell, told) = std::sync::mpsc::channel();
+        ensure!(!self.busy(), "a film is being made already: wait for it (film_status) or stop it (stop_film)");
+        stop.store(false, Ordering::Relaxed);
+        // (it's checked before it says yes; then it works on by itself)
+        let work = move |s: &mut Studio| {
+            let take = match take(s, a, to) {
+                Ok(t) => t,
+                Err(e) => {
+                    let _ = tell.send(Err(e));
+                    return;
+                }
+            };
+            let set = |p: Progress| {
+                if let Ok(mut f) = film.lock() {
+                    *f = Some(p);
+                }
+            };
+            let since = Instant::now();
+            let mut p = Progress { file: take.to.clone(), state: "working", percent: 0, seconds_so_far: 0, seconds_left: None, trouble: None, since: Some(since) };
+            set(p.clone());
+            let _ = tell.send(Ok(format!("Making {}: {} pictures of {} x {}. Ask film_status how far it is.", take.to.display(), take.frames(), take.size[0], take.size[1])));
+            let done = s.now().and_then(|stage| studio::shoot(&s.card, stage, &take, |done, of, _| {
+                let part = f64::from(done) / f64::from(of.max(1));
+                p.percent = (part * 100.0) as u32;
+                p.seconds_left = (done > 0).then(|| (since.elapsed().as_secs_f64() * (1.0 - part) / part) as u32);
+                set(p.clone());
+                !stop.load(Ordering::Relaxed)
+            }));
+            if matches!(done, Ok(true)) {
+                held(&made).insert(plain(&take.to));
+            }
+            (p.state, p.seconds_left) = (match done { Ok(true) => "done", Ok(false) => "stopped", Err(_) => "failed" }, None);
+            p.seconds_so_far = since.elapsed().as_secs() as u32;
+            (p.trouble, p.since) = (done.err().map(|e| format!("{e:#}")), None);
+            set(p);
+        };
+        self.jobs.send(Box::new(work)).ok().context("the part that draws has stopped; start this again")?;
+        Ok(vec![text(&told.recv().ok().context("there's no graphics card here that RenderCraft can use")??)])
+    }
+
+    /// How far the film is, or (`stop`) the same after stopping it.
+    fn film_status(&self, stop: bool) -> Result<Vec<Value>> {
+        if stop {
+            self.stop.store(true, Ordering::Relaxed);
+        }
+        let now = self.film.lock().ok().and_then(|f| f.clone());
+        let Some(mut p) = now else { return Ok(vec![text("No film has been made yet.")]) };
+        if let Some(s) = p.since {
+            p.seconds_so_far = s.elapsed().as_secs() as u32;
+        }
+        let said = serde_json::to_string_pretty(&p)?;
+        Ok(vec![text(&if stop && p.state == "working" { format!("It stops now, and leaves no file.\n{said}") } else { said })])
+    }
+
     /// The answer to one message, if it wants one.
     fn answer(&self, line: &str) -> Option<Value> {
-        let wrong = |id: Value, code: i32, what: &str| Some(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": what } }));
         let Ok(m) = serde_json::from_str::<Value>(line) else { return wrong(Value::Null, -32700, "that isn't JSON") };
         let id = m.get("id").filter(|i| !i.is_null())?.clone();
         // (an answer, to something never asked)
@@ -435,6 +471,9 @@ impl Server {
         Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
     }
 }
+
+/// The most a film may be: samples of dots, in all its pictures. (10 s at 1920 x 1080 with 512 samples is a third of it.)
+const MOST_WORK: u64 = 1_000_000_000_000;
 
 /// A film from what was asked for.
 fn take(s: &mut Studio, a: FilmArgs, to: PathBuf) -> Result<Take> {
@@ -463,8 +502,12 @@ fn take(s: &mut Studio, a: FilmArgs, to: PathBuf) -> Result<Take> {
         f.put_light(within(p.at)?, setup(stage, &from, ceiling, &p.light)?);
     }
     let gif = crate::video::is_gif(&to);
-    let size = size(a.shot.size, if gif { crate::video::GIF_SIZE } else { [1280, 720] });
-    Ok(Take { film: f, camera: from, setup: lit, ceiling, size, samples: a.shot.samples.unwrap_or(32).clamp(1, 1024), to })
+    let size = size(a.shot.size, if gif { crate::video::GIF_SIZE } else { studio::DEFAULT_SIZE });
+    let samples = a.shot.samples.unwrap_or(32).clamp(1, 1024);
+    let take = Take { film: f, camera: from, setup: lit, ceiling, size, samples, to, replace: a.shot.replace };
+    let work = [take.size[0], take.size[1], take.samples, take.frames()].map(u64::from).iter().product::<u64>();
+    ensure!(work <= MOST_WORK, "that film would take far too long: make it smaller, shorter, or with fewer samples");
+    Ok(take)
 }
 
 fn text(t: &str) -> Value {
@@ -524,7 +567,7 @@ fn tools() -> Value {
         "ceiling": { "type": "boolean", "description": "false leaves a room open that was drawn without a ceiling" },
         "size": { "type": "array", "items": { "type": "integer" }, "minItems": 2, "maxItems": 2, "description": "width and height, 1280 x 720 if not said" },
         "samples": { "type": "integer", "description": "more is slower and cleaner: 4 to try out, 16 usually (32 for a film), 128 the best" },
-        "replace": { "type": "boolean", "description": "write over a file that's there" },
+        "replace": { "type": "boolean", "description": "write over a file that was made here before" },
     });
     let film = json!({
         "seconds": number("how long it is, 1 to 60 (5 if not said)"),
@@ -545,15 +588,33 @@ fn tools() -> Value {
 }
 
 /// Until whoever started it is gone.
+/// The longest message that's read. What can be asked for takes a few thousand letters.
+const LONGEST_LINE: u64 = 4 << 20;
+
+/// The next message; Some(None) for one that's too long, which is passed over without being kept.
+fn line(from: &mut impl BufRead) -> Result<Option<Option<String>>> {
+    let mut l = Vec::new();
+    if from.by_ref().take(LONGEST_LINE).read_until(b'\n', &mut l)? == 0 {
+        return Ok(None);
+    }
+    if l.len() as u64 == LONGEST_LINE && !l.ends_with(b"\n") {
+        from.skip_until(b'\n')?;
+        return Ok(Some(None));
+    }
+    Ok(Some(Some(String::from_utf8_lossy(&l).into_owned())))
+}
+
 pub fn run() -> Result<()> {
     let server = Server::new();
     let mut out = std::io::stdout().lock();
-    for line in std::io::stdin().lock().lines() {
-        let line = line?;
-        if line.trim().is_empty() {
-            continue;
-        }
-        if let Some(a) = server.answer(&line) {
+    let mut input = std::io::stdin().lock();
+    while let Some(line) = line(&mut input)? {
+        let answer = match &line {
+            Some(l) if l.trim().is_empty() => None,
+            Some(l) => server.answer(l),
+            None => wrong(Value::Null, -32600, "that message is too long"),
+        };
+        if let Some(a) = answer {
             writeln!(out, "{a}")?;
             out.flush()?;
         }
@@ -611,6 +672,9 @@ mod tests {
         let (bad, said) = call(&s, "open_model", json!({ "model": room }));
         let about: Value = serde_json::from_str(said[0]["text"].as_str().unwrap()).unwrap();
         assert!(!bad && about["views"][0]["name"] == "Sofa" && about["lights"].as_array().unwrap().iter().any(|l| l["name"] == "Table lamp"), "{about}");
+        // (the whole room, and neither its lamps nor the ground around it)
+        let wide = about["to"][0].as_f64().unwrap() - about["from"][0].as_f64().unwrap();
+        assert!((4.0..20.0).contains(&wide), "{about}");
         let small = json!({ "model": room, "size": [160, 90], "samples": 4, "time": "night" });
         let with = |more: Value| Value::Object(small.as_object().unwrap().clone().into_iter().chain(more.as_object().unwrap().clone()).collect());
         let (bad, said) = call(&s, "render_picture", with(json!({ "save_to": at("a.png"), "lights": [{ "name": "table lamp", "on": false }], "add_lights": [{ "kind": "panel", "at": [3.2, 4.2, 1.5], "aim": [3.2, 0.0, 1.5], "colour": "#2050ff" }, { "kind": "spotlight", "at": [2.4, 2.5, 2.3] }] })));
@@ -636,5 +700,31 @@ mod tests {
         assert!(!Path::new(&at("c.mp4")).exists() && std::fs::read_dir(&dir).unwrap().count() == 2);
         assert!(call(&s, "make_film", with(json!({ "save_to": at("d.mp4"), "move": "fly" }))).1[0]["text"].as_str().unwrap().contains("go-round"));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn only_what_was_made_here_is_written_over() {
+        let dir = std::env::temp_dir().join(format!("rendercraft-mcp-{}", safe::fresh()));
+        let (theirs, ours) = (dir.join("holiday.png"), dir.join("ours.png"));
+        safe::write(&theirs, b"").unwrap();
+        safe::write(&ours, b"").unwrap();
+        // (however it's written)
+        let made = HashSet::from([plain(&dir.join(".").join("ours.png"))]);
+        let may = |to: &Path, replace| may_write(to, &["png"], replace, &made).map_err(|e| e.to_string());
+        assert!(may(&theirs, true).unwrap_err().contains("wasn't made here"));
+        assert!(may(&ours, false).unwrap_err().contains("replace: true"));
+        assert!(may(&ours, true).is_ok() && may(&dir.join("new.png"), false).is_ok());
+        assert!(may(&dir.join("no/new.png"), false).unwrap_err().contains("no folder"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_message_without_end_is_passed_over() {
+        let long = vec![b'x'; 2 * LONGEST_LINE as usize];
+        let mut all = &[b"one\n", &long[..], b"\ntwo"].concat()[..];
+        assert_eq!(line(&mut all).unwrap(), Some(Some("one\n".into())));
+        assert_eq!(line(&mut all).unwrap(), Some(None));
+        assert_eq!(line(&mut all).unwrap(), Some(Some("two".into())));
+        assert_eq!(line(&mut all).unwrap(), None);
     }
 }

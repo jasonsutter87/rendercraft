@@ -3,7 +3,12 @@
 //! The material's own name says most ("walnut", "castIron"). A material that is only a colour ("#bfd1d4", "dark blue") says
 //! nothing, so then the names of the groups it's in do, from the nearest one out ("Window sink glass", "Pantry knob").
 
+use crate::model::{Scene, Surface};
+use sketchcraft::deadline;
 use sketchcraft::model::Material;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::thread::LocalKey;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Kind {
@@ -116,6 +121,26 @@ fn part(name: &str) -> Option<Kind> {
     words.iter().rev().find_map(of)
 }
 
+/// What the surfaces of a model are made of. Those with the same material, colour and names are worked out once.
+pub struct Kinds<'a> {
+    from: &'a Scene,
+    known: HashMap<(&'a str, [u32; 3], &'a [String]), Kind>,
+}
+
+impl<'a> Kinds<'a> {
+    pub fn of(from: &'a Scene) -> Kinds<'a> {
+        Kinds { from, known: HashMap::new() }
+    }
+
+    pub fn kind(&mut self, s: &'a Surface) -> Kind {
+        let name = s.material.as_deref().unwrap_or_default();
+        *self.known.entry((name, s.color.map(f32::to_bits), &s.names)).or_insert_with(|| {
+            deadline::poll();
+            kind_of(name, self.from.materials.get(name), s.color, &s.names)
+        })
+    }
+}
+
 /// For a material (its name, and what the file says about it) on a surface in the groups `names`.
 pub fn kind_of(material: &str, props: Option<&Material>, color: [f32; 3], names: &[String]) -> Kind {
     if let Some(m) = props {
@@ -161,7 +186,7 @@ fn steely(c: [f32; 3]) -> bool {
 pub fn thin(kind: Kind, names: &[String]) -> bool {
     match kind {
         Leaf => true,
-        Cloth | Paint => names.iter().flat_map(|n| words(n)).any(|w| has("curtain curtains drape drapes sheer shade lampshade blind valance lantern", &w)),
+        Cloth | Paint => once(&SHEERS, names, |names| names.iter().flat_map(|n| words(n)).any(|w| has("curtain curtains drape drapes sheer shade lampshade blind valance lantern", &w))),
         _ => false,
     }
 }
@@ -181,8 +206,41 @@ pub fn says_light(name: &str) -> bool {
     words(name).iter().any(|w| has("lamp light lights lantern chandelier pendant sconce downlight spotlight floorlamp tablelamp candle candles flame fire led neon", w))
 }
 
+/// `of(names)`, worked out once for the same names: every triangle of a tree is called the same.
+fn once<T: Copy + 'static>(known: &'static LocalKey<RefCell<HashMap<Vec<String>, T>>>, names: &[String], of: impl FnOnce(&[String]) -> T) -> T {
+    known.with_borrow_mut(|k| {
+        if let Some(t) = k.get(names) {
+            return *t;
+        }
+        if k.len() >= MOST_KNOWN {
+            k.clear();
+        }
+        let t = of(names);
+        k.insert(names.to_vec(), t);
+        t
+    })
+}
+
+/// So many answers are kept.
+const MOST_KNOWN: usize = 10_000;
+
+thread_local! {
+    static LAMPS: RefCell<HashMap<Vec<String>, Option<Fitting>>> = RefCell::default();
+    static SHEERS: RefCell<HashMap<Vec<String>, bool>> = RefCell::default();
+    static FLOORS: RefCell<HashMap<Vec<String>, bool>> = RefCell::default();
+}
+
+/// Do any of the names say it's a floor?
+pub fn says_floor(names: &[String]) -> bool {
+    once(&FLOORS, names, |names| names.iter().flat_map(|n| words(n)).any(|w| w.starts_with("floor") && w != "floorlamp"))
+}
+
 /// Is this where the light of a lamp comes from?
 pub fn lamp(names: &[String]) -> Option<Fitting> {
+    once(&LAMPS, names, find_lamp)
+}
+
+fn find_lamp(names: &[String]) -> Option<Fitting> {
     let last = words(names.last()?);
     let all: Vec<String> = names.iter().flat_map(|n| words(n)).collect();
     let any = |of: &[String], list| of.iter().any(|w| has(list, w));

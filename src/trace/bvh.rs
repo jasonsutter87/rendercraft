@@ -48,6 +48,41 @@ pub struct Bvh {
     pub tris: Vec<Tri>,
 }
 
+/// How many triangles a box may hold without being split, and how many slices the cost of a split is tried at.
+const LEAF: usize = 4;
+const BINS: usize = 12;
+
+/// Where to cut the bins in two, by the surface area heuristic: the cheapest cut, if cutting costs less than `whole` (the
+/// cost of not cutting).
+fn cheapest_cut(bb: &[Aabb; BINS], bc: &[usize; BINS], whole: f32) -> Option<usize> {
+    let (mut best, mut best_cost) = (0, f32::MAX);
+    for split in 1..BINS {
+        let (mut l, mut r) = (Aabb::empty(), Aabb::empty());
+        let (mut lc, mut rc) = (0, 0);
+        for k in 0..split {
+            if bc[k] > 0 {
+                l.join(&bb[k]);
+                lc += bc[k];
+            }
+        }
+        for k in split..BINS {
+            if bc[k] > 0 {
+                r.join(&bb[k]);
+                rc += bc[k];
+            }
+        }
+        if lc == 0 || rc == 0 {
+            continue;
+        }
+        let cost = l.area() * lc as f32 + r.area() * rc as f32;
+        if cost < best_cost {
+            best_cost = cost;
+            best = split;
+        }
+    }
+    (best != 0 && best_cost < whole).then_some(best)
+}
+
 impl Bvh {
     pub fn build(mut tris: Vec<Tri>) -> Bvh {
         let n = tris.len();
@@ -71,7 +106,7 @@ impl Bvh {
                 cb.grow(cent[i]);
             }
             nodes[ni].b = b;
-            if c <= 4 {
+            if c <= LEAF {
                 continue;
             }
             // binned SAH on the widest centroid axis
@@ -80,7 +115,6 @@ impl Bvh {
             if ext[axis] < 1e-7 {
                 continue;
             }
-            const BINS: usize = 12;
             let mut bb = [Aabb::empty(); BINS];
             let mut bc = [0usize; BINS];
             let bin = |p: Vec3| (((p[axis] - cb.lo[axis]) / ext[axis] * BINS as f32) as usize).min(BINS - 1);
@@ -89,34 +123,8 @@ impl Bvh {
                 bb[k].join(&boxes[i]);
                 bc[k] += 1;
             }
-            let (mut best, mut best_cost) = (0, f32::MAX);
-            for split in 1..BINS {
-                let (mut l, mut r) = (Aabb::empty(), Aabb::empty());
-                let (mut lc, mut rc) = (0, 0);
-                for k in 0..split {
-                    if bc[k] > 0 {
-                        l.join(&bb[k]);
-                        lc += bc[k];
-                    }
-                }
-                for k in split..BINS {
-                    if bc[k] > 0 {
-                        r.join(&bb[k]);
-                        rc += bc[k];
-                    }
-                }
-                if lc == 0 || rc == 0 {
-                    continue;
-                }
-                let cost = l.area() * lc as f32 + r.area() * rc as f32;
-                if cost < best_cost {
-                    best_cost = cost;
-                    best = split;
-                }
-            }
-            if best == 0 || best_cost >= b.area() * c as f32 {
-                continue; // splitting doesn't pay: leaf
-            }
+            // (splitting doesn't pay: leaf)
+            let Some(best) = cheapest_cut(&bb, &bc, b.area() * c as f32) else { continue };
             // partition in place
             let (mut i, mut j) = (s, s + c);
             while i < j {

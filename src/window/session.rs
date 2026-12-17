@@ -1,0 +1,167 @@
+//! A model being opened, how it was lit, and what the picture-making thread tells the window.
+
+use crate::{style, sun};
+use crate::film::Film;
+use crate::setup::{self, Setup};
+use crate::studio::{Ask, Plain, Tell};
+use crate::trace::{Camera, Dials, Light};
+use eframe::egui::{self, TextureOptions};
+use glam::Vec3;
+use std::path::PathBuf;
+use super::{App, Note, EXAMPLE, EXAMPLE_NAME};
+use super::lights::Click;
+use super::reel::Filming;
+use super::widgets::pixels;
+
+impl App {
+    pub(super) fn load(&mut self, path: PathBuf) {
+        (self.followed, self.changed_there, self.again) = (None, false, None);
+        self.keep_setup();
+        self.keep = setup::file(&path);
+        self.names.clear();
+        self.naming = None;
+        (self.opening, self.note, self.picture, self.name, self.brighter) = (true, None, None, None, 0.0);
+        (self.dials, self.pick, self.click, self.haze) = (Dials::default(), None, Click::Look, 0.0);
+        self.find.clear();
+        self.lamps = true;
+        (self.shown, self.asked, self.model) = (None, None, None);
+        self.reel = Filming { gif: self.reel.gif, size: self.reel.size, quality: self.reel.quality, ..Default::default() };
+        let _ = self.ask.send(Ask::Open(path));
+    }
+
+    pub(super) fn setup(&self) -> Setup {
+        Setup { sun: self.sun, brighter: self.brighter, haze: self.haze, lamps: self.lamps, dials: self.dials.clone(), names: self.names.clone() }
+    }
+
+    pub(super) fn put(&mut self, s: Setup) {
+        (self.sun, self.brighter, self.haze, self.lamps, self.dials, self.names) = (s.sun, s.brighter, s.haze, s.lamps, s.dials, s.names);
+        (self.pick, self.naming, self.click) = (None, None, Click::Look);
+    }
+
+    /// Keeps how it's lit for next time, if that changed.
+    pub(super) fn keep_setup(&mut self) {
+        if let Some(at) = self.keep.as_ref().filter(|_| self.name.is_some() && !self.waiting && self.reel.film != self.reel.kept) {
+            if let Err(e) = setup::write(&at.with_extension("film.json"), &self.reel.film) {
+                eprintln!("the film couldn't be kept in {}: {e}", at.display());
+            }
+            self.reel.kept = self.reel.film.clone();
+        }
+        // (in a film with light of its own, that of the picture is put aside)
+        let now = match &self.reel.still {
+            Some((_, s)) if !self.reel.film.light.is_empty() => Setup { names: self.names.clone(), ..s.clone() },
+            _ => self.setup(),
+        };
+        let Some(at) = self.keep.as_ref().filter(|_| self.name.is_some() && !self.waiting && now != self.kept) else { return };
+        // (it can't be helped, and there's a picture to make: said once, where it can be read)
+        if let Err(e) = setup::write(at, &now) {
+            eprintln!("the lights couldn't be kept in {}: {e}", at.display());
+        }
+        self.kept = now;
+    }
+
+    pub(super) fn pick(&mut self) {
+        if let Some(p) = rfd::FileDialog::new().add_filter("Models", &["sketchcraft", "skp", "fbx", "obj"]).pick_file() {
+            self.load(p);
+        }
+    }
+
+    pub(super) fn example(&mut self) {
+        // (with what else is kept here, and not where everyone's temporary files are; always the same place, so that its
+        // lights are remembered too)
+        let Some(to) = setup::place().map(|p| p.join(format!("{EXAMPLE_NAME}.sketchcraft"))) else { return };
+        match crate::safe::write(&to, EXAMPLE) {
+            Ok(()) => self.load(to),
+            Err(e) => self.note = Some(Note::Trouble(format!("The example couldn't be opened: {e}"))),
+        }
+    }
+
+    pub(super) fn light(&self) -> Light {
+        self.setup().light()
+    }
+
+    /// Takes in what the thread that makes the pictures has to say, and what the update thread has.
+    pub(super) fn listen(&mut self, ctx: &egui::Context) {
+        while let Ok(u) = self.news.try_recv() {
+            self.update = u;
+        }
+        while let Ok(t) = self.told.try_recv() {
+            match t {
+                Tell::Opened { name, views, roofless, plain } => self.opened(ctx, name, views, roofless, plain),
+                Tell::Sun(to) => self.sun_found(ctx, to),
+                Tell::Small(i, p) => {
+                    if let Some(s) = self.small.get_mut(i) {
+                        *s = Some(ctx.load_texture(format!("view {i}"), pixels(&p), TextureOptions::LINEAR));
+                    }
+                }
+                Tell::Drawn(picture, from) => {
+                    self.shown = Some(from);
+                    let img = pixels(&picture);
+                    match &mut self.picture {
+                        Some(t) => t.set(img, TextureOptions::LINEAR),
+                        None => self.picture = Some(ctx.load_texture("picture", img, TextureOptions::LINEAR)),
+                    }
+                }
+                Tell::Saving { done, of } => {
+                    if let Some(p) = &mut self.progress {
+                        (p.0, p.1) = (done, of);
+                    }
+                }
+                Tell::Saved(to) => {
+                    (self.note, self.progress, self.stopping) = (Some(Note::Saved(to)), None, false);
+                    if self.reel.on {
+                        self.touch(false);
+                    }
+                }
+                Tell::Stopped => {
+                    (self.progress, self.stopping) = (None, false);
+                    self.touch(false);
+                }
+                Tell::Trouble(what) => (self.note, self.opening, self.progress, self.stopping) = (Some(Note::Trouble(what)), false, None, false),
+            }
+        }
+    }
+
+    /// The model is in: its first view is looked at, until the sun has been placed for it.
+    fn opened(&mut self, ctx: &egui::Context, name: String, views: Vec<(String, Camera)>, roofless: bool, plain: Plain) {
+        style::can_write(ctx, &name);
+        views.iter().for_each(|v| style::can_write(ctx, &v.0));
+        plain.seen(&views[0].1, true).fixtures.iter().for_each(|f| style::can_write(ctx, &f.name));
+        self.model = Some(plain);
+        self.roofless = roofless;
+        self.camera = views[0].1.clone();
+        self.small = vec![None; views.len()];
+        (self.name, self.views, self.view, self.opening) = (Some(name), views, Some(0), false);
+        if let Some(a) = &self.again {
+            // (another program writes the same place down a little differently)
+            let near = |a: &Camera, b: &Camera| a.eye.distance(b.eye) < 1e-3 && a.target.distance(b.target) < 1e-3 && (a.fov - b.fov).abs() < 1e-2;
+            if a.first.as_ref().is_some_and(|f| near(f, &self.views[0].1)) {
+                self.view = a.view.as_ref().and_then(|n| self.views.iter().position(|v| v.0 == *n));
+                self.camera = a.camera.clone();
+            }
+            (self.shown, self.asked) = (None, None);
+        }
+        self.waiting = true;
+    }
+
+    /// Where the sun goes is known. For a model just opened that's the moment to bring back how it was lit.
+    fn sun_found(&mut self, ctx: &egui::Context, to: Vec3) {
+        self.sun = sun::where_is(to).map(f32::round);
+        if std::mem::take(&mut self.waiting) {
+            self.came = self.setup();
+            self.kept = self.came.clone();
+            if let Some(s) = self.keep.as_deref().and_then(setup::read::<Setup>) {
+                s.names.values().for_each(|n| style::can_write(ctx, n));
+                self.kept = s.clone();
+                self.put(s);
+            }
+            if let Some(f) = self.keep.as_deref().and_then(|k| setup::read::<Film>(&k.with_extension("film.json"))) {
+                (self.reel.kept, self.reel.film) = (f.clone(), f);
+            }
+            if let Some(at) = self.again.take().and_then(|a| a.film) {
+                self.reel.at = at;
+                self.turn_film(true);
+            }
+        }
+        self.touch(false);
+    }
+}

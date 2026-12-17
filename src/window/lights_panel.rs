@@ -1,0 +1,382 @@
+//! The page of lights: the list, renaming, and how the one that's picked is set.
+
+use crate::style::{self, button, hint, strong, WIDE};
+use crate::trace::{Dial, MOST_OWN};
+use eframe::egui::{self, Align, RichText};
+use glam::Vec3;
+use super::App;
+use super::lights::{gel, is_flame, linear, Click, Pick, KINDS};
+use super::stage::stage_id;
+use super::widgets::{line_edit, signed, slider};
+
+/// A list of more lights than this gets a box to search it.
+const MOST_UNSEARCHED: usize = 8;
+/// How tall the list is when the settings of the light that's picked are under it.
+const LIST_WITH_SETTINGS: f32 = 172.0;
+
+impl App {
+    /// Every light there is: those of the model, then those added.
+    pub(super) fn all_lights(&self) -> Vec<Pick> {
+        let found = self.seen().into_iter().flat_map(|s| &s.fixtures).map(|f| Pick::Found(f.key));
+        found.chain((0..self.dials.own.len()).map(Pick::Own)).collect()
+    }
+
+    /// The list of lights, and under it how the one that's picked is set.
+    pub(super) fn lights_page(&mut self, ui: &mut egui::Ui) {
+        ui.set_width(WIDE);
+        ui.add_space(6.0);
+        let all = self.all_lights();
+        if style::row(ui, &self.art.lamp, "All lights", |ui| style::switch(ui, &mut self.lamps, "All lights")).changed() {
+            self.touch(false);
+        }
+        self.add_menu(ui);
+        if all.len() > MOST_UNSEARCHED {
+            let r = ui.add(line_edit(&mut self.find).hint_text("Search lights"));
+            ui.ctx().accesskit_node_builder(r.id, |n| n.set_label("Search lights"));
+            style::focus(ui, &r);
+        } else {
+            self.find.clear();
+        }
+        ui.add_space(2.0);
+        let find = self.find.to_lowercase();
+        let rows: Vec<(Pick, String)> = all.iter().filter_map(|p| Some((*p, self.about(*p)?.0))).filter(|(_, n)| n.to_lowercase().contains(&find)).collect();
+        if rows.is_empty() {
+            hint(ui, if all.is_empty() { "There are no lamps in this model. Add a light to start." } else { "No light is called that." });
+        }
+        self.pointed = None;
+        let before = self.pick;
+        // (with one picked, room is left for its settings)
+        let most = if self.pick.is_some() { LIST_WITH_SETTINGS } else { f32::INFINITY };
+        self.light_rows(ui, rows, &all, most);
+        if self.pick.is_none() && !all.is_empty() {
+            ui.add_space(6.0);
+            hint(ui, "Click a light to set it. Double-click, or press F2, to rename it.");
+            if !self.reel.on && self.setup() != self.came && style::says(button(ui, None, "Put everything back", false, Some(WIDE)), "The lights, the time of day and the haze, as they were when you first opened this model").clicked() {
+                self.put(self.came.clone());
+                self.touch(false);
+            }
+        }
+        if before.is_some() && self.pick.is_some() {
+            ui.add_space(6.0);
+            ui.separator();
+            self.settings(ui);
+        }
+    }
+
+    /// The button that puts a kind of light in the picture, from a list.
+    fn add_menu(&mut self, ui: &mut egui::Ui) {
+        let add = ui.add_enabled_ui(self.dials.own.len() < MOST_OWN, |ui| button(ui, None, "Add a light", false, Some(WIDE))).inner;
+        egui::Popup::menu(&add).width(WIDE).show(|ui| {
+            for (name, what, click) in KINDS {
+                let r = style::choice(ui, name, what);
+                if r.clicked() {
+                    // (chosen with the keyboard: on to where it goes)
+                    if r.has_focus() {
+                        ui.memory_mut(|m| m.request_focus(stage_id()));
+                    }
+                    (self.click, self.pick, self.lamps) = (click, None, true);
+                    ui.close();
+                }
+            }
+        });
+    }
+
+    /// A row for each light that's shown: a click picks it, a double click renames it, and its switch turns it on or off.
+    fn light_rows(&mut self, ui: &mut egui::Ui, rows: Vec<(Pick, String)>, all: &[Pick], most: f32) {
+        egui::ScrollArea::vertical().id_salt("lights").max_height(most).auto_shrink([false, true]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for (p, name) in rows {
+                if self.naming.as_ref().is_some_and(|n| n.0 == p) {
+                    self.name_box(ui);
+                    continue;
+                }
+                let Some(mut d) = self.dial(p) else { continue };
+                let shines = self.lamps && d.on;
+                let mut on = shines;
+                let (r, turned) = style::light(ui, &name, gel(&d), &mut on, self.pick == Some(p), self.under == Some(p));
+                if r.hovered() {
+                    self.pointed = Some(p);
+                }
+                if turned {
+                    if !self.lamps {
+                        // only this one, out of the dark
+                        for other in all {
+                            if let Some(o) = self.dial(*other).filter(|_| *other != p) {
+                                self.set_dial(*other, Dial { on: false, ..o });
+                            }
+                        }
+                        self.lamps = true;
+                    }
+                    d.on = on;
+                    self.set_dial(p, d);
+                    self.touch(false);
+                } else if r.double_clicked() || r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::F2)) {
+                    (self.pick, self.naming) = (Some(p), Some((p, name)));
+                } else if r.clicked() {
+                    self.pick = if self.pick == Some(p) { None } else { Some(p) };
+                    self.click = Click::Look;
+                }
+                // (picked in the picture: show where it is in the list)
+                if self.pick == Some(p) && self.reveal {
+                    r.scroll_to_me(Some(Align::Center));
+                    self.reveal = false;
+                }
+            }
+        });
+    }
+
+    /// Gives a light the name that was typed; nothing typed gives it its own back.
+    fn rename(&mut self) {
+        let Some((p, name)) = self.naming.take() else { return };
+        let name = name.trim().to_string();
+        match p {
+            Pick::Own(i) => {
+                if let Some(o) = self.dials.own.get_mut(i) {
+                    o.name = name.clone();
+                    let id = o.id;
+                    let others = self.reel.film.light.iter_mut().map(|l| &mut l.1).chain(self.reel.still.as_mut().map(|s| &mut s.1));
+                    others.flat_map(|s| &mut s.dials.own).filter(|o| id != 0 && o.id == id).for_each(|o| o.name = name.clone());
+                }
+            }
+            Pick::Found(key) => {
+                let same = self.seen().is_some_and(|s| s.fixtures.iter().any(|f| f.key == key && f.name == name));
+                if name.is_empty() || same {
+                    self.names.remove(&key);
+                } else {
+                    self.names.insert(key, name);
+                }
+            }
+        }
+        self.keep_setup();
+    }
+
+    /// Where a name is typed, in place of the name.
+    fn name_box(&mut self, ui: &mut egui::Ui) {
+        let Some((_, name)) = &mut self.naming else { return };
+        let id = egui::Id::unique("a light's name");
+        let first = ui.ctx().memory(|m| !m.has_focus(id)) && !ui.ctx().data(|d| d.get_temp::<bool>(id).unwrap_or(false));
+        let out = line_edit(name).id(id).char_limit(60).show(ui);
+        ui.ctx().accesskit_node_builder(id, |n| n.set_label("A name for this light"));
+        style::focus(ui, &out.response.response);
+        if first {
+            // all of it, to type over
+            out.response.response.request_focus();
+            let mut state = out.state;
+            state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(name.chars().count()))));
+            state.store(ui.ctx(), id);
+            ui.ctx().data_mut(|d| d.insert_temp(id, true));
+        } else if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            ui.ctx().data_mut(|d| d.remove::<bool>(id));
+            self.naming = None;
+        } else if out.response.response.lost_focus() {
+            ui.ctx().data_mut(|d| d.remove::<bool>(id));
+            self.rename();
+        }
+    }
+
+    /// How the light that's picked is set.
+    fn settings(&mut self, ui: &mut egui::Ui) {
+        let Some((pick, (name, _), mut d)) = self.pick.and_then(|p| Some((p, self.about(p)?, self.dial(p)?))) else {
+            self.pick = None;
+            return;
+        };
+        let was = d;
+        let (mut moving, mut sized) = (false, false);
+        ui.add(egui::Label::new(RichText::new(name).font(strong(15.0))).truncate());
+        ui.add_enabled_ui(d.on && self.lamps, |ui| (moving, sized) = self.light_sliders(ui, pick, &mut d));
+        if sized {
+            self.touch(true);
+        }
+        if d != was {
+            self.turn_dial(d);
+            self.touch(moving);
+        }
+        ui.add_space(2.0);
+        self.light_buttons(ui, pick, d);
+        ui.add_space(12.0);
+    }
+
+    /// Brightness, colour, size and beam of a light. Gives back whether one of them is being dragged, and whether the size changed.
+    fn light_sliders(&mut self, ui: &mut egui::Ui, pick: Pick, d: &mut Dial) -> (bool, bool) {
+        let (mut moving, mut sized) = (false, false);
+        if slider(ui, "Brightness", &mut d.stops, -4.0..=4.0, 0.1, signed) {
+            moving = true;
+        }
+        // (cooler to the right, as people say it)
+        if slider(ui, "Warm, cool", &mut d.kelvin, 1800.0..=6500.0, 100.0, |v| format!("{v:.0} K")) {
+            (moving, d.colour) = (true, None);
+        }
+        let gel = d.colour.and_then(|c| style::GELS.iter().position(|g| linear(g.1) == c)).unwrap_or(0);
+        if let Some(i) = style::gels(ui, gel) {
+            d.colour = (i > 0).then(|| linear(style::GELS[i].1));
+        }
+        if let Pick::Own(i) = pick {
+            let o = &mut self.dials.own[i];
+            if let Some([u, v]) = &mut o.panel {
+                for (name, side) in [("Width", u), ("Height", v)] {
+                    let mut long = side.length() * 2.0;
+                    if slider(ui, name, &mut long, 0.1..=5.0, 0.05, |v| format!("{v:.2} m")) {
+                        *side = side.normalize_or(Vec3::X) * long * 0.5;
+                        sized = true;
+                    }
+                }
+                // (a panel is lit all over: no beam)
+                return (moving, sized);
+            }
+            if o.shade.is_none() {
+                let mut wide = o.radius * 200.0;
+                if slider(ui, "Size", &mut wide, 2.0..=100.0, 1.0, |v| format!("{v:.0} cm")) {
+                    (o.radius, sized) = (wide / 200.0, true);
+                }
+            }
+        }
+        ui.add_space(4.0);
+        let mut spot = usize::from(d.beam.is_some());
+        if style::choose(ui, &mut spot, &[if self.shaded(pick) { "Fill the shade" } else { "All round" }, "Spotlight"]) {
+            d.beam = (spot == 1).then_some(40.0);
+        }
+        if let Some(b) = &mut d.beam {
+            if slider(ui, "Beam", b, 8.0..=120.0, 1.0, |v| format!("{v:.0}°")) {
+                moving = true;
+            }
+            let aiming = self.click == Click::Aim;
+            if button(ui, None, if aiming { "Now click what to light up" } else { "Aim it" }, false, Some(WIDE)).clicked() {
+                self.click = if aiming { Click::Look } else { Click::Aim };
+            }
+        }
+        (moving, sized)
+    }
+
+    /// Under the settings: for one of the model's, to set all the others like it; for one added, to take it away.
+    fn light_buttons(&mut self, ui: &mut egui::Ui, pick: Pick, d: Dial) {
+        match pick {
+            Pick::Found(_) if button(ui, None, "Set all lamps like this", false, Some(WIDE)).clicked() => {
+                // (but each still points its own way)
+                let keys: Vec<u64> = self.seen().map(|s| s.fixtures.iter().filter(|f| !is_flame(&f.name)).map(|f| f.key).collect()).unwrap_or_default();
+                for p in keys.into_iter().map(Pick::Found).filter(|p| *p != pick) {
+                    let aim = self.dial(p).and_then(|d| d.aim);
+                    self.set_dial(p, Dial { aim, ..d });
+                }
+                self.touch(false);
+            }
+            Pick::Own(i) if button(ui, None, "Remove", false, Some(WIDE)).clicked() => {
+                let gone = self.dials.own.remove(i).id;
+                if gone != 0 {
+                    self.reel.film.forget(gone);
+                    if let Some((_, s)) = &mut self.reel.still {
+                        s.dials.own.retain(|o| o.id != gone);
+                    }
+                }
+                (self.pick, self.click) = (None, Click::Look);
+                self.touch(false);
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+    use crate::studio::Plain;
+    use crate::trace::Dials;
+
+    /// One button, and a list to choose a kind from.
+    #[test]
+    fn a_light_is_added_from_the_list() {
+        for (i, (_, _, click)) in KINDS.iter().enumerate() {
+            let ctx = egui::Context::default();
+            style::dress(&ctx);
+            let (ask, _asked) = std::sync::mpsc::channel();
+            let (_tell, told) = std::sync::mpsc::channel();
+            let mut app = App::new(&ctx, ask, told);
+            app.lamps = false;
+            let frame = |app: &mut App, events: Vec<egui::Event>| {
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 900.0))), events, ..Default::default() };
+                let out = ctx.run_ui(input, |ui| app.lights_page(ui));
+                // where some words are
+                move |words: &str| out.shapes.iter().find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == words => Some(t.pos + t.galley.size() * 0.5),
+                    _ => None,
+                })
+            };
+            let click_on = |app: &mut App, p: egui::Pos2| {
+                for pressed in [true, false] {
+                    let _ = frame(app, vec![egui::Event::PointerMoved(p), egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }]);
+                }
+                let _ = (frame(app, vec![]), frame(app, vec![]));
+            };
+            let _ = frame(&mut app, vec![]);
+            let button = frame(&mut app, vec![])("Add a light").expect("the button");
+            assert!(frame(&mut app, vec![])(KINDS[i].1).is_none());
+            click_on(&mut app, button);
+            let item = frame(&mut app, vec![])(KINDS[i].1).expect("the list");
+            click_on(&mut app, item);
+            assert!(app.click == *click && app.lamps);
+            assert!(frame(&mut app, vec![])(KINDS[i].1).is_none(), "the list closes");
+        }
+    }
+
+    /// In the list: a click picks, the switch at the end of the row turns off only that one.
+    #[test]
+    fn the_list_picks_and_switches() {
+        let ctx = egui::Context::default();
+        style::dress(&ctx);
+        let (ask, _asked) = std::sync::mpsc::channel();
+        let (_tell, told) = std::sync::mpsc::channel();
+        let mut app = App::new(&ctx, ask, told);
+        let m = crate::model::open(Path::new("scene/room.sketchcraft")).unwrap();
+        app.model = Some(Plain::of(crate::build::scene(&crate::model::read(&m, glam::DVec3::ZERO))));
+        let frame = |app: &mut App, events: Vec<egui::Event>, words: &str| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 900.0))), events, ..Default::default() };
+            let out = ctx.run_ui(input, |ui| app.lights_page(ui));
+            out.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == words => Some(egui::pos2(t.pos.x + 5.0, t.pos.y + t.galley.size().y * 0.5)),
+                _ => None,
+            })
+        };
+        let click_on = |app: &mut App, p: egui::Pos2| {
+            for pressed in [true, false] {
+                frame(app, vec![egui::Event::PointerMoved(p), egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }], "");
+            }
+            frame(app, vec![], "");
+        };
+        frame(&mut app, vec![], "");
+        let row = frame(&mut app, vec![], "Table lamp").expect("the lamp's row");
+        let key = app.seen().unwrap().fixtures.iter().find(|f| f.name == "Table lamp").unwrap().key;
+        click_on(&mut app, row);
+        assert!(app.pick == Some(Pick::Found(key)) && app.pointed == app.pick);
+        assert!(frame(&mut app, vec![], "Fill the shade").is_some(), "its settings");
+        click_on(&mut app, egui::pos2(WIDE - 22.0, row.y));
+        assert!(app.pick == Some(Pick::Found(key)) && app.dials.set.len() == 1 && !app.dials.set[&key].on);
+        click_on(&mut app, egui::pos2(WIDE - 22.0, row.y));
+        assert!(app.dials == Dials::default());
+        // twice on the name, and type
+        app.pick = None;
+        let twice = |app: &mut App| {
+            for _ in 0..60 {
+                frame(app, vec![], "");
+            }
+            let row = frame(app, vec![], &app.about(Pick::Found(key)).unwrap().0.clone()).unwrap();
+            click_on(app, row);
+            click_on(app, row);
+            assert!(app.naming.is_some() && app.pick == Some(Pick::Found(key)));
+            frame(app, vec![], "");
+        };
+        let enter = |app: &mut App| {
+            frame(app, vec![egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }], "");
+            frame(app, vec![], "");
+            frame(app, vec![], "");
+        };
+        twice(&mut app);
+        frame(&mut app, vec![egui::Event::Text("Reading lamp".into())], "");
+        enter(&mut app);
+        assert!(app.naming.is_none());
+        assert_eq!(app.about(Pick::Found(key)).unwrap().0, "Reading lamp");
+        // and its own name back
+        app.naming = Some((Pick::Found(key), "  ".into()));
+        app.rename();
+        assert_eq!(app.about(Pick::Found(key)).unwrap().0, "Table lamp");
+    }
+}

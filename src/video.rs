@@ -1,10 +1,15 @@
 //! Files that move: .mp4 (H.264, which everything plays) and .gif.
+//!
+//! Before you take this into a project of your own: RenderCraft's code is MIT licensed, but H.264 is a patented format,
+//! and neither that licence nor OpenH264's gives you any rights to those patents. We don't encourage using the .mp4 part
+//! in something you make money from without looking into that first. If you do use it, the risk, and any fees, are yours.
+//! See "H.264 and patents" in the README. The .gif part has nothing to do with it.
 
+use crate::safe;
 use anyhow::{bail, ensure, Context, Result};
 use image::RgbImage;
 use openh264::encoder::{BitRate, Encoder, EncoderConfig, FrameRate, IntraFramePeriod, RateControlMode, SpsPpsStrategy, VuiConfig};
 use openh264::formats::YUVSlices;
-use openh264::OpenH264API;
 use std::fs::File;
 use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -37,16 +42,17 @@ pub struct Film {
     size: [u32; 2],
     part: PathBuf,
     to: PathBuf,
+    /// over what's there by then
+    replace: bool,
 }
 
 impl Film {
-    pub fn new(to: &Path, size: [u32; 2]) -> Result<Film> {
-        let mut name = to.file_name().context("that isn't the name of a file")?.to_owned();
-        name.push(".part");
-        let part = to.with_file_name(name);
-        let file = BufWriter::new(File::create(&part).with_context(|| format!("couldn't write {}", part.display()))?);
+    pub fn new(to: &Path, size: [u32; 2], replace: bool) -> Result<Film> {
+        safe::sweep(to);
+        let (file, part) = safe::scratch(to)?;
+        let file = BufWriter::new(file);
         // (from here on, what goes wrong takes the file with it)
-        let mut film = Film { kind: None, size, part, to: to.to_path_buf() };
+        let mut film = Film { kind: None, size, part, to: to.to_path_buf(), replace };
         film.kind = Some(if is_gif(to) {
             let mut g = gif::Encoder::new(file, u16::try_from(size[0])?, u16::try_from(size[1])?, &[])?;
             g.set_repeat(gif::Repeat::Infinite)?;
@@ -78,7 +84,7 @@ impl Film {
             Some(Kind::Gif(g)) => g.into_inner()?.flush()?,
             None => {}
         }
-        std::fs::rename(&self.part, &self.to).with_context(|| format!("couldn't write {}", self.to.display()))
+        safe::put(&self.part, &self.to, self.replace)
     }
 }
 
@@ -122,7 +128,7 @@ impl Mp4 {
             .intra_frame_period(IntraFramePeriod::from_num_frames(48))
             .sps_pps_strategy(SpsPpsStrategy::ConstantId)
             .vui(VuiConfig::bt709());
-        let encoder = Encoder::with_api_config(OpenH264API::from_source(), how)?;
+        let encoder = Encoder::with_api_config(crate::codec::load()?, how)?;
         let head = boxed(b"ftyp", &[b"isom", &[0, 0, 2, 0], b"isomiso2avc1mp41"]);
         file.write_all(&head)?;
         let from = head.len() as u64 + 16;
@@ -251,7 +257,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let (mp4, gif) = (dir.join("a.mp4"), dir.join("a.gif"));
         for to in [&mp4, &gif] {
-            let mut f = Film::new(to, [320, 180]).unwrap();
+            let mut f = Film::new(to, [320, 180], true).unwrap();
             for i in 0..30 {
                 f.add(&picture(i)).unwrap();
             }
@@ -284,7 +290,7 @@ mod tests {
         assert!(n == 30 && red > 190, "{n} {red}");
         // one that's given up leaves nothing
         let gone = dir.join("gone.mp4");
-        let mut f = Film::new(&gone, [320, 180]).unwrap();
+        let mut f = Film::new(&gone, [320, 180], true).unwrap();
         f.add(&picture(0)).unwrap();
         drop(f);
         assert!(!gone.exists() && !dir.join("gone.mp4.part").exists());

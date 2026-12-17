@@ -1,0 +1,29 @@
+# Every test, on all three systems, for staging and for pull requests.
+name: tests
+on:
+  pull_request:
+  push:
+    branches: [staging]
+permissions:
+  contents: read
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: dtolnay/rust-toolchain@263313d2989f864a2b8613f97277288638e7d8f8 # rust 1.99.1 (its version branch)
+      - name: A stand-in for a graphics card
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -yq mesa-vulkan-drivers
+      # (one at a time: without a graphics card they're slow enough by themselves)
+      - run: cargo test --release --locked -- --test-threads=1
+        env: { RENDERCRAFT_NO_UPDATES: "1" }
