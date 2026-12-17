@@ -1,0 +1,22 @@
+name: ✨ An idea
+description: Something RenderCraft should do.
+title: "Idea: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Has somebody asked for it already? Then give theirs a 👍, so we can see how many people want it.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: In your own words. This tells us more than the solution does.
+      placeholder: "I want to show a client the kitchen in the evening, and…"
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help?
+      description: How you imagine it. A sketch, or "this other app does it like this", is great.

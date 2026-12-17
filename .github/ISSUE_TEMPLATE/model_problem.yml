@@ -1,0 +1,51 @@
+name: 🛋️ A model or picture comes out wrong
+description: A file doesn't open, a lamp stays dark, a material is wrong, or the light looks odd.
+title: "Model: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        These are fixed fastest with **the model itself**. If you can, zip it and drag it into the box below. Issues are public, so only add what you're happy to share with everyone.
+  - type: dropdown
+    id: format
+    attributes:
+      label: Kind of file
+      options:
+        - SketchCraft (.sketchcraft)
+        - SketchUp (.skp)
+        - FBX (.fbx)
+        - OBJ (.obj)
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What's wrong?
+      description: What you see, and what it should look like. For a material, its name in the model helps, because RenderCraft goes by names.
+      placeholder: "The table is called Walnut, but it looks like grey paint"
+    validations:
+      required: true
+  - type: textarea
+    id: files
+    attributes:
+      label: The picture, and the model if you can
+      description: Drag them here, the model as a .zip.
+  - type: input
+    id: version
+    attributes:
+      label: RenderCraft version
+      description: It's in the name of the file you downloaded. On a Mac, Get Info shows it too. Updated since, or not sure? Write "latest".
+      placeholder: "0.2.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Your computer
+      options:
+        - Mac
+        - Windows
+        - Linux
+    validations:
+      required: true
