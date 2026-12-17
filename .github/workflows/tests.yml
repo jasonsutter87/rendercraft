@@ -1,9 +1,12 @@
 # Every test, on all three systems, for staging and for pull requests.
 name: tests
+# (Not when only these change: they're for reading, and nothing in the app or its tests looks at them.)
 on:
   pull_request:
+    paths-ignore: [README.md, CHANGELOG.md, "docs/**"]
   push:
     branches: [staging]
+    paths-ignore: [README.md, CHANGELOG.md, "docs/**"]
 permissions:
   contents: read
 concurrency:
