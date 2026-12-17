@@ -464,7 +464,7 @@ fn take(s: &mut Studio, a: FilmArgs, to: PathBuf) -> Result<Take> {
     }
     let gif = crate::video::is_gif(&to);
     let size = size(a.shot.size, if gif { crate::video::GIF_SIZE } else { [1280, 720] });
-    Ok(Take { film: f, camera: from, setup: lit, ceiling, size, samples: a.shot.samples.unwrap_or(16).clamp(1, 1024), to })
+    Ok(Take { film: f, camera: from, setup: lit, ceiling, size, samples: a.shot.samples.unwrap_or(32).clamp(1, 1024), to })
 }
 
 fn text(t: &str) -> Value {
@@ -523,7 +523,7 @@ fn tools() -> Value {
     let out = json!({
         "ceiling": { "type": "boolean", "description": "false leaves a room open that was drawn without a ceiling" },
         "size": { "type": "array", "items": { "type": "integer" }, "minItems": 2, "maxItems": 2, "description": "width and height, 1280 x 720 if not said" },
-        "samples": { "type": "integer", "description": "more is slower and cleaner: 4 to try out, 16 usually, 128 the best" },
+        "samples": { "type": "integer", "description": "more is slower and cleaner: 4 to try out, 16 usually (32 for a film), 128 the best" },
         "replace": { "type": "boolean", "description": "write over a file that's there" },
     });
     let film = json!({

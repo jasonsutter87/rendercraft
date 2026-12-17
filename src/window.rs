@@ -29,7 +29,7 @@ const TIMES: [(&str, f32); 3] = [("Day", 0.0), ("Dusk", -5.0), ("Night", sun::NI
 const QUALITIES: [(&str, u32, &str); 3] = [("Draft", 8, "Quick, with a little grain"), ("Good", 32, "Right for most pictures"), ("Best", 128, "The cleanest, and the slowest")];
 
 /// Of a film every picture is cleaned up too, and there are many.
-const FILM_QUALITIES: [(&str, u32, &str); 3] = [("Draft", 4, "To see how it moves"), ("Good", 16, "Right for most films"), ("Best", 64, "The cleanest. It can take hours")];
+const FILM_QUALITIES: [(&str, u32, &str); 3] = [("Draft", 8, "To see how it moves"), ("Good", 32, "Right for most films"), ("Best", 128, "The cleanest. It can take hours")];
 
 /// Where a panel is.
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
