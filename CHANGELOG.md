@@ -1,0 +1,41 @@
+# Changelog
+
+## 0.2.0
+
+### New
+- A new look, light and dark, with a raccoon.
+- A sketch to look around in, as quick as SketchCraft; the real picture comes when you stop.
+- Day, dusk and night, and the sun dragged across the sky.
+- Lights: a list of every one, with names of your own. Each can be on or off, warm or cool, brighter, or a colour. Add bulbs, spotlights and glowing panels, and haze to see the beams in.
+- Video: camera moves, sunrise to night, and lights that change, as MP4 or GIF.
+- Panels that go on either side, hide, or move to another screen.
+- It can be used without a mouse: Tab goes from one thing to the next, and the arrows look around the picture, move the sun and go along a film. Enter puts a new light in the middle of the picture, and F2 renames one.
+- Screen readers (VoiceOver, Narrator, NVDA, Orca) are told what everything is and how it's set, and when a picture is saved or something goes wrong.
+- Everything can be made bigger or smaller with Ctrl or Cmd and + or -, and stays that way.
+- A model is lit as you left it.
+- Opened from SketchCraft, a model that changes there is taken in here, and your lights and video stay. (The button comes with a SketchCraft release.)
+- It works from a terminal, and over MCP for AI assistants.
+- Newer versions are put in with a click.
+- Names in Chinese, Japanese, Korean, Thai and Lao.
+
+### Changed
+- MP4s are written by Cisco's OpenH264, which is fetched from Cisco the first time you save one. It can be turned off, beside MP4 video.
+
+### Security
+- **Updates**: a new version is only put in if it's signed with a key that isn't on GitHub, and is the version it says it is. Getting into the project's account isn't enough to send you one.
+- **Updates**: one is only taken from RenderCraft's own releases, over HTTPS, and only if its SHA-256 matches. An older version is never put in.
+- **Updates**: it's unpacked in a new folder that only you can open.
+- **Updates**: the new version takes the old one's place in one step (Mac and Linux), and the old one is kept until the new one has started.
+- **Updates**: a release whose tag isn't the app's own version can't be built.
+- **Video**: Cisco's encoder is only used if its SHA-256 is the one this version knows, and it's checked again every time.
+- **Opening files**: a small file that turns into an enormous model is refused: parts that hold themselves, copies of copies, and packed data that swells. So is one that takes more than two minutes, or has more than a million triangles.
+- **Opening files**: big models open several times faster, as what things are called is worked out once and not for every triangle.
+- **Opening files**: names in a model are cut at 200 characters, so a small file with enormous names can't hang RenderCraft.
+- **Opening files**: only an ordinary file is opened, so a pipe or a folder with a model's name can't make it wait forever.
+- **Opening files**: what's wrong with a broken file is said in 400 characters at most, instead of repeating what's in it.
+- **Opening files**: a model that's followed is taken in once it's done changing, and not over and over while it's written.
+- **Saving**: a picture or film only gets its name once it's whole. A save that's broken off leaves what was there, and a link can't send it to another file.
+- **Saving**: in a terminal, nothing is written over without `--replace`, and a name has to end in a kind that's made (`-o notes.txt` was turned into a video).
+- **Kept lights and films**: a damaged file is left alone instead of being believed.
+- **AI assistants**: they can only write over pictures and films they made in the same session, never over yours.
+- **AI assistants**: a film that would take days, and a message without end, are refused.

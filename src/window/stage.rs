@@ -1,0 +1,239 @@
+//! The picture in the middle: the real one, the sketch, and asking for new ones.
+
+use crate::sketch::{self, Look};
+use crate::studio::{Ask, Wish};
+use crate::style::{self, strong};
+use crate::trace::{lamp_toward, Camera, Dial};
+use eframe::egui::{self, Color32, Sense, Stroke, TextureHandle};
+use glam::Vec3;
+use std::sync::Arc;
+use std::time::Duration;
+use super::App;
+use super::lens::{by_keys, framed, step, turn, walk, Lens};
+use super::lights::{gel, is_flame, trace_colour, Click};
+
+/// The most pixels across a picture on the screen is drawn with, however sharp the screen is.
+const MOST_ACROSS: f32 = 1280.0;
+/// The least pixels along a side of it.
+const LEAST_SIDE: u32 = 64;
+/// How long the camera has to be still before the picture is drawn to be kept looking at.
+const STILL_FOR: Duration = Duration::from_millis(180);
+/// While the view changes, pictures are this many times smaller each way and of this many samples; at rest, of these.
+const QUICK_SHRINK: u32 = 3;
+const SAMPLES_ON_THE_MOVE: u32 = 2;
+const SAMPLES_AT_REST: u32 = 192;
+/// How long to wait before looking whether the view has settled.
+const LOOK_AGAIN: Duration = Duration::from_millis(200);
+
+/// The picture, for the keyboard to go to.
+pub(super) fn stage_id() -> egui::Id {
+    egui::Id::unique("the picture")
+}
+
+impl App {
+    /// The camera as the picture on the screen is drawn: it shows a little more than will be saved.
+    fn screen_camera(&self, space: egui::Rect) -> Camera {
+        let mut camera = self.camera.clone();
+        camera.fov = (((camera.fov.to_radians() * 0.5).tan() * self.taller(space)).atan() * 2.0).to_degrees();
+        camera
+    }
+
+    /// Is the sketch what's shown now? When it's wanted, and while there's no real picture of what one looks at.
+    fn sketched(&self, space: egui::Rect) -> bool {
+        if !self.pen.works() || self.seen().is_none() {
+            return false;
+        }
+        if self.saving() {
+            return self.picture.is_none();
+        }
+        self.sketch || self.reel.playing.is_some() || self.picture.is_none() || self.shown.as_ref() != Some(&self.screen_camera(space))
+    }
+
+    fn draw_sketch(&self, ui: &egui::Ui, space: egui::Rect) {
+        let Some(s) = self.seen() else { return };
+        let lens = Lens::of(&self.camera, space, self.taller(space));
+        // how light it is outside, near enough
+        let up = ((self.sun[1] + 12.0) / 22.0).clamp(0.0, 1.0);
+        let day = Vec3::new(0.2, 0.25, 0.4).lerp(Vec3::ONE, up * up * (3.0 - 2.0 * up)) * (self.brighter * 0.5).exp2();
+        let dial = |key: u64| self.dials.set.get(&key).copied().unwrap_or_default();
+        let shines = |d: &Dial| self.lamps && d.on;
+        let lit = s.fixtures.iter().map(|f| {
+            let d = dial(f.key);
+            let c = trace_colour(&d);
+            [c.x, c.y, c.z, f32::from(shines(&d))]
+        });
+        let found = s.fixtures.iter().filter(|f| !is_flame(&f.name)).map(|f| ((f.lo + f.hi) * 0.5, dial(f.key)));
+        let own = self.dials.own.iter().map(|o| (o.at, o.dial));
+        let lamps = own.chain(found).filter(|l| shines(&l.1)).map(|(at, d)| lamp_toward(at, &d)).take(sketch::LAMPS).collect();
+        let look = Look { eye: lens.eye, fwd: lens.fwd, right: lens.right, up: lens.up, day, lamps, lit: lit.take(sketch::LIT).collect() };
+        let (pen, mesh, thick) = (self.pen.clone(), s.sketch.clone(), ui.ctx().pixels_per_point() * 1.3);
+        let draw = eframe::egui_glow::CallbackFn::new(move |info, painter| {
+            use eframe::glow::HasContext;
+            let v = info.viewport_in_pixels();
+            let gl = painter.gl();
+            // SAFETY: only asks what's being drawn into, on the window's own thread.
+            let into = unsafe { gl.get_parameter_framebuffer(eframe::glow::DRAW_FRAMEBUFFER_BINDING) };
+            pen.draw(gl, into, [v.left_px, v.from_bottom_px, v.width_px, v.height_px], &mesh, &look, thick);
+        });
+        ui.painter().add(egui::PaintCallback { rect: space, callback: Arc::new(draw) });
+        // the panels that shine aren't in the model
+        for o in self.dials.own.iter().filter(|o| shines(&o.dial)) {
+            let corners = o.corners().and_then(|c| c.iter().map(|c| lens.shows(*c)).collect::<Option<Vec<_>>>());
+            if let Some(p) = corners {
+                ui.painter().add(egui::Shape::convex_polygon(p, gel(&o.dial).gamma_multiply(0.85), Stroke::new(1.5, style::NIGHT)));
+            }
+        }
+    }
+
+    /// Over the picture: what one looks at.
+    pub(super) fn look_switch(&mut self, ui: &mut egui::Ui, space: egui::Rect) {
+        if !self.pen.works() || self.saving() {
+            return;
+        }
+        let at = egui::Rect::from_min_size(space.min + egui::vec2(14.0, 14.0), egui::vec2(170.0, 34.0));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(at), |ui| {
+            let mut which = usize::from(self.sketch);
+            if style::choose_in(ui, &mut which, &["Realistic", "Sketch"], 170.0) {
+                self.sketch = which == 1;
+                if self.sketch {
+                    let _ = self.ask.send(Ask::Stop);
+                    self.asked = None;
+                }
+                self.touch(false);
+            }
+        });
+    }
+
+    /// How many times taller than what will be saved the picture on the screen is.
+    pub(super) fn taller(&self, space: egui::Rect) -> f32 {
+        let [w, h] = self.out();
+        framed(space.size(), w as f32 / h as f32).1
+    }
+
+    fn look_around(&mut self, ui: &egui::Ui, r: &egui::Response, frame: egui::Rect) {
+        let drag = r.drag_delta() / frame.height().max(1.0);
+        let drag = [drag.x, drag.y];
+        let scroll = if r.hovered() { ui.input(|i| i.smooth_scroll_delta().y) } else { 0.0 };
+        if drag != [0.0; 2] && r.dragged_by(egui::PointerButton::Primary) {
+            turn(&mut self.camera, drag);
+        } else if r.has_focus() && ui.input(|i| by_keys(&mut self.camera, i)) {
+            // (done)
+        } else if drag != [0.0; 2] && r.dragged_by(egui::PointerButton::Secondary) {
+            step(&mut self.camera, drag);
+        } else if scroll != 0.0 {
+            walk(&mut self.camera, scroll * 0.002);
+        } else {
+            return;
+        }
+        (self.view, self.knows) = (None, true);
+        self.touch(true);
+    }
+
+    pub(super) fn stage(&mut self, ui: &mut egui::Ui) {
+        let space = ui.available_rect_before_wrap();
+        ui.advance_cursor_after_rect(space);
+        let r = ui.interact(space, stage_id(), Sense::click_and_drag());
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, ui.is_enabled(), "The picture. The arrows look around, with shift they step aside, plus and minus walk, and enter clicks the middle."));
+        let sketched = self.pen.works() && self.seen().is_some();
+        // the picture, if it's of what one looks at now; until then, the sketch
+        let real = !self.sketched(space);
+        let shown = ui.ctx().animate_bool_with_time(egui::Id::unique("the real picture"), real, if real { 0.3 } else { 0.0 });
+        if sketched && shown < 1.0 {
+            self.draw_sketch(ui, space);
+        }
+        let t = self.picture.clone();
+        if t.is_none() && !sketched {
+            ui.painter().text(space.center(), egui::Align2::CENTER_CENTER, "Letting the light in…", strong(20.0), Color32::from_rgb(185, 196, 208));
+            return;
+        }
+        let size = t.as_ref().map_or(space.size(), TextureHandle::resolution_vec2);
+        let fit = size * (space.width() / size.x).min(space.height() / size.y);
+        if let Some(t) = t.filter(|_| real) {
+            ui.painter().image(t.id(), egui::Rect::from_center_size(space.center(), fit), egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE.gamma_multiply(if sketched { shown } else { 1.0 }));
+        }
+        // what will be saved, when there's more than that to see
+        let [w, h] = self.out();
+        let frame = framed(space.size(), w as f32 / h as f32).0;
+        let frame = egui::Rect::from_center_size(space.center(), frame);
+        if !self.saving() && (fit - frame.size()).abs().max_elem() > 2.0 {
+            let dim = Color32::from_black_alpha(110);
+            let (a, b) = (frame.min, frame.max);
+            for r in [egui::Rect::from_min_max(space.min, egui::pos2(space.max.x, a.y)), egui::Rect::from_min_max(egui::pos2(space.min.x, b.y), space.max), egui::Rect::from_min_max(egui::pos2(space.min.x, a.y), egui::pos2(a.x, b.y)), egui::Rect::from_min_max(egui::pos2(b.x, a.y), egui::pos2(space.max.x, b.y))] {
+                ui.painter().rect_filled(r, 0.0, dim);
+            }
+        }
+        if !self.saving() && self.reel.playing.is_none() {
+            if !self.pull(ui, &r, space) {
+                self.look_around(ui, &r, frame);
+            }
+            self.lights(ui, &r, space);
+            let keys = r.has_focus();
+            if keys {
+                // (the arrows are for looking round here, not for going on to the next thing)
+                ui.memory_mut(|m| m.set_focus_lock_filter(r.id, egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() }));
+                ui.painter().rect_stroke(space.shrink(2.0), 0.0, Stroke::new(3.0, style::SUN), egui::StrokeKind::Inside);
+                ui.painter().circle(space.center(), 4.0, Color32::WHITE, Stroke::new(1.5, style::NIGHT));
+            }
+            let say = match self.click {
+                Click::Look if keys => "Arrows look around (shift: step aside), + and - walk, Enter picks the light in the middle",
+                _ if keys => "Bring the place to the dot in the middle with the arrows, and press Enter",
+                Click::Look if self.seen().is_some_and(|s| !s.fixtures.is_empty()) => "Drag to look around, scroll to walk, click a lamp to change it",
+                Click::Look => "Drag to look around, scroll to walk, right-drag to step sideways",
+                Click::Lamp => "Click the lampshade to light up",
+                Click::Bulb => "Click what the bulb should hang over",
+                Click::Aim => "Click what it should shine on",
+                Click::Panel => "Drag out a rectangle on a wall, a ceiling or the floor",
+                Click::Add => "Click what the new spotlight should shine on",
+            };
+            let shown = ui.ctx().animate_bool_with_time(egui::Id::unique("how to look round"), !self.knows || keys || self.click != Click::Look, 0.4);
+            if shown > 0.0 {
+                let words = ui.painter().layout_no_wrap(say.into(), egui::FontId::proportional(14.0), Color32::WHITE.gamma_multiply(shown));
+                let at = egui::Rect::from_center_size(egui::pos2(space.center().x, space.bottom() - 34.0), words.size() + egui::vec2(28.0, 16.0));
+                ui.painter().rect_filled(at, 4.0, style::NIGHT.gamma_multiply(0.92 * shown));
+                ui.painter().galley(at.min + egui::vec2(14.0, 8.0), words, Color32::WHITE);
+            }
+        }
+    }
+
+    /// Asks for a new picture when something changed: quick ones while it changes, then one that is left to get better.
+    pub(super) fn keep_drawing(&mut self, ctx: &egui::Context, space: egui::Rect) {
+        if self.name.is_none() || self.waiting || self.saving() {
+            return;
+        }
+        // (as sharp as the screen, up to what keeps up)
+        let [w, h] = self.out();
+        let scale = ctx.pixels_per_point().min(MOST_ACROSS / framed(space.size(), w as f32 / h as f32).0.x.max(1.0));
+        let full = [space.width(), space.height()].map(|s| ((s * scale) as u32).max(LEAST_SIDE));
+        let camera = self.screen_camera(space);
+        if (full != self.asked_for || !self.sketch && self.asked.as_ref() != Some(&camera)) && self.changed.is_none() {
+            self.touch(false);
+        }
+        let Some(since) = self.changed else { return };
+        let playing = self.reel.playing.is_some();
+        // while the camera goes about there's the sketch, and nothing to wait for
+        let about = self.pen.works() && (self.sketch || playing || self.moving && self.asked.as_ref() != Some(&camera));
+        let settled = !playing && (!self.moving || since.elapsed() > STILL_FOR);
+        if about && self.asked.take().is_some() {
+            let _ = self.ask.send(Ask::Stop);
+        }
+        if !(about && (!settled || self.sketch)) {
+            let size = if settled { full } else { full.map(|s| s.div_ceil(QUICK_SHRINK)) };
+            let plain = if self.reel.on { self.reel.film.plain_at(self.reel.at, &self.fixtures()).map(|s| s.dials) } else { None }.unwrap_or_default();
+            let w = Wish { camera: camera.clone(), light: self.light(), lamps: self.dials.clone(), plain, ceiling: self.ceiling, gain: self.brighter.exp2(), size, samples: if settled { SAMPLES_AT_REST } else { SAMPLES_ON_THE_MOVE }, moving: !settled, save: None };
+            let _ = self.ask.send(Ask::Draw(Box::new(w)));
+            self.asked = Some(camera);
+        }
+        self.asked_for = full;
+        if playing {
+            return;
+        }
+        if settled {
+            (self.changed, self.moving) = (None, false);
+            self.settle();
+            self.keep_setup();
+            self.keep_desk();
+        } else {
+            ctx.request_repaint_after(LOOK_AGAIN);
+        }
+    }
+}

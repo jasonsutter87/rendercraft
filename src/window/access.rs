@@ -1,0 +1,140 @@
+//! That the window can be used without a mouse, and without seeing it.
+
+use super::*;
+use crate::studio::Plain;
+use egui::{accesskit, Event, Key, Modifiers, Role};
+use std::path::Path;
+
+const SCREEN: egui::Rect = egui::Rect { min: egui::pos2(0.0, 0.0), max: egui::pos2(900.0, 900.0) };
+
+fn app(ctx: &egui::Context) -> App {
+    style::dress(ctx);
+    ctx.enable_accesskit();
+    // (nobody is at the other end: what's asked goes nowhere)
+    let mut app = App::new(ctx, std::sync::mpsc::channel().0, std::sync::mpsc::channel().1);
+    let m = crate::model::open(Path::new("scene/room.sketchcraft")).unwrap();
+    app.camera = sketchcraft::render::camera_for(&m, &sketchcraft::render::RenderOpts { view: m.views[0].name.clone(), ..Default::default() }).into();
+    (app.views, app.small, app.name) = (vec![("Sofa".into(), app.camera.clone())], vec![None], Some("Room".into()));
+    app.model = Some(Plain::of(crate::build::scene(&crate::model::read(&m, app.camera.eye.as_dvec3()))));
+    app
+}
+
+fn press(key: Key, modifiers: Modifiers) -> Vec<Event> {
+    vec![Event::ModifiersChanged(modifiers), Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }]
+}
+
+/// Shows it, and gives what a screen reader is told.
+fn show(ctx: &egui::Context, events: Vec<Event>, what: impl FnMut(&mut egui::Ui)) -> Vec<(accesskit::NodeId, accesskit::Node)> {
+    let out = ctx.run_ui(egui::RawInput { screen_rect: Some(SCREEN), events, ..Default::default() }, what);
+    out.platform_output.accesskit_update.map(|u| u.nodes).unwrap_or_default()
+}
+
+#[test]
+fn everything_that_can_be_used_has_a_name() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    app.roofless = true;
+    app.add_own(crate::trace::Own::new(Vec3::ONE, Default::default()));
+    let mut seen = 0;
+    let mut check = |page: &str, nodes: Vec<(accesskit::NodeId, accesskit::Node)>| {
+        for (_, n) in nodes {
+            if matches!(n.role(), Role::Button | Role::Switch | Role::RadioButton | Role::CheckBox | Role::Tab | Role::Slider | Role::ComboBox | Role::SpinButton | Role::TextInput | Role::Image | Role::ProgressIndicator) {
+                assert!(n.label().is_some_and(|l| !l.trim().is_empty()) || !n.labelled_by().is_empty(), "on the {page} page: {n:?}");
+                seen += 1;
+            }
+        }
+    };
+    for page in ["welcome", "top", "scene", "lights", "film", "timeline", "picture", "saving"] {
+        app.tab = usize::from(page == "lights");
+        app.reel.on = page == "film" || page == "timeline";
+        app.note = match page {
+            "scene" => Some(Note::Saved("a.png".into())),
+            "welcome" | "lights" => Some(Note::Trouble("no room on the disk".into())),
+            _ => None,
+        };
+        app.progress = (page == "saving").then(|| (3, 10, Instant::now()));
+        for _ in 0..2 {
+            let nodes = show(&ctx, vec![], |ui| match page {
+                "welcome" => app.welcome(ui),
+                "top" => app.top(ui),
+                "timeline" => app.timeline(ui),
+                "picture" => app.stage(ui),
+                _ => app.side(ui),
+            });
+            check(page, nodes);
+        }
+    }
+    assert!(seen > 80, "{seen}");
+}
+
+#[test]
+fn the_picture_is_looked_round_and_lit_from_the_keyboard() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    let keys = |app: &mut App, e| _ = show(&ctx, e, |ui| app.stage(ui));
+    keys(&mut app, vec![]);
+    let start = app.camera.clone();
+    // the arrows are nothing to it until it's their turn
+    keys(&mut app, press(Key::ArrowLeft, Modifiers::NONE));
+    assert!(app.camera == start);
+    ctx.memory_mut(|m| m.request_focus(stage::stage_id()));
+    keys(&mut app, vec![]);
+    keys(&mut app, press(Key::ArrowLeft, Modifiers::NONE));
+    assert!(app.camera.eye == start.eye && app.camera.target != start.target);
+    keys(&mut app, press(Key::ArrowRight, Modifiers::NONE));
+    assert!(app.camera.target.distance(start.target) < 1e-3, "and it's still at the picture");
+    keys(&mut app, press(Key::ArrowLeft, Modifiers::SHIFT));
+    assert!(app.camera.eye.distance(start.eye) > 0.01);
+    keys(&mut app, press(Key::ArrowRight, Modifiers::SHIFT));
+    keys(&mut app, press(Key::Plus, Modifiers::NONE));
+    assert!(app.camera.eye.distance(app.camera.target) < start.eye.distance(start.target));
+    // the mouse doesn't bring the keys along with it
+    ctx.memory_mut(|m| m.surrender_focus(stage::stage_id()));
+    let at = egui::pos2(300.0, 300.0);
+    for pressed in [true, false] {
+        keys(&mut app, vec![Event::PointerMoved(at), Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
+    }
+    assert!(!ctx.memory(|m| m.has_focus(stage::stage_id())));
+    ctx.memory_mut(|m| m.request_focus(stage::stage_id()));
+    keys(&mut app, vec![]);
+    // a new light goes where the middle of the picture is
+    app.click = lights::Click::Add;
+    keys(&mut app, press(Key::Enter, Modifiers::NONE));
+    assert!(app.dials.own.len() == 1 && app.click == lights::Click::Look);
+}
+
+#[test]
+fn the_film_is_gone_along_from_the_keyboard() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    app.turn_film(true);
+    let frame = |app: &mut App, e: Vec<Event>| show(&ctx, e, |ui| app.timeline(ui));
+    let all = frame(&mut app, vec![]);
+    let lane = all.iter().find(|n| n.1.label().is_some_and(|l| l.starts_with("Where in the film"))).unwrap().0;
+    // (there with tab, as anyone would)
+    let at_it = (0..20).any(|_| {
+        frame(&mut app, press(Key::Tab, Modifiers::NONE));
+        frame(&mut app, vec![]);
+        ctx.memory(|m| m.focused()).is_some_and(|id| id.accesskit_id() == lane)
+    });
+    assert!(at_it);
+    for _ in 0..3 {
+        frame(&mut app, press(Key::ArrowRight, Modifiers::NONE));
+    }
+    assert!((app.reel.at - 0.3).abs() < 1e-3, "{}", app.reel.at);
+    app.add_point(reel::Track::Camera);
+    frame(&mut app, press(Key::End, Modifiers::NONE));
+    assert_eq!(app.reel.at, app.reel.film.length);
+    frame(&mut app, press(Key::ArrowDown, Modifiers::NONE));
+    assert!((app.reel.at - 0.3).abs() < 1e-3, "{}", app.reel.at);
+}
+
+/// A layout that was kept before there was a size in it is still good.
+#[test]
+fn how_big_things_are_is_kept() {
+    let old = r#"{"panels":[{"place":"First","at":null},{"place":"Hidden","at":null}]}"#;
+    let mut d: Desk = serde_json::from_str(old).unwrap();
+    assert!(d.zoom == 1.0 && crate::setup::Sane::sane(&d));
+    d.zoom = 0.0;
+    assert!(!crate::setup::Sane::sane(&d));
+}

@@ -1,6 +1,6 @@
 //! A film: where the camera is and how it's lit at some moments, and from those at any other.
 
-use crate::setup::Setup;
+use crate::setup::{usual, Sane, Setup, MOST_LISTED};
 use crate::sun;
 use crate::trace::{white, Camera, Dial, Own};
 use glam::{Quat, Vec3};
@@ -182,6 +182,17 @@ fn put<T>(keys: &mut Vec<(f32, T)>, at: f32, what: T) {
             let i = keys.partition_point(|k| k.0 < at);
             keys.insert(i, (at, what));
         }
+    }
+}
+
+impl Sane for Film {
+    fn sane(&self) -> bool {
+        let at = |t: f32| (0.0..=LONGEST).contains(&t);
+        let camera = |c: &Camera| c.eye.to_array().into_iter().chain(c.target.to_array()).chain([c.fov, c.lens]).chain(c.focus).all(usual);
+        (SHORTEST..=LONGEST).contains(&self.length)
+            && self.camera.len().max(self.light.len()) <= MOST_LISTED
+            && self.camera.iter().all(|(t, c)| at(*t) && camera(c))
+            && self.light.iter().all(|(t, s)| at(*t) && s.sane())
     }
 }
 

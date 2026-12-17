@@ -113,6 +113,14 @@ pub struct Scene {
     pub sketch: std::sync::Arc<crate::sketch::Mesh>,
 }
 
+impl Scene {
+    /// The corners of the box round the model, leaving out the ground. (Infinite and empty if there is nothing else.)
+    pub fn extent(&self) -> (Vec3, Vec3) {
+        let of = self.bvh.tris.iter().filter(|t| self.things[t.id as usize] != GROUND).flat_map(|t| [t.a, t.a + t.e1, t.a + t.e2]);
+        of.fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(lo, hi), p| (lo.min(p), hi.max(p)))
+    }
+}
+
 #[derive(Clone, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Camera {
     pub eye: Vec3,
