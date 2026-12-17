@@ -1,9 +1,8 @@
 //! Looking for a newer version of RenderCraft, and getting it.
 
-use eframe::egui;
-use crate::update;
 use crate::style::{button, hint};
-use crate::update::Newer;
+use crate::update::{self, Newer};
+use eframe::egui;
 use std::path::PathBuf;
 use std::time::Duration;
 use super::App;
@@ -34,7 +33,7 @@ impl App {
         });
     }
 
-    pub(super) fn update(&mut self, ctx: &egui::Context, new: Newer) {
+    fn update(&mut self, ctx: &egui::Context, new: Newer) {
         self.update = Update::Coming;
         let (tell, ctx) = (self.tell_news.clone(), ctx.clone());
         std::thread::spawn(move || {
@@ -57,7 +56,7 @@ impl App {
             }
             Update::Coming => hint(ui, "Getting the new version…"),
             Update::Done(app) => {
-                if ui.add_enabled_ui(!self.saving(), |ui| button(ui, None, "Restart to finish", false, None)).inner.clicked() {
+                if self.when_idle(ui, |ui| button(ui, None, "Restart to finish", false, None)).inner.clicked() {
                     self.keep_setup();
                     match update::open(&app) {
                         Ok(()) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),

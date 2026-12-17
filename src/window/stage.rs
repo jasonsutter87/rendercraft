@@ -1,19 +1,29 @@
 //! The picture in the middle: the real one, the sketch, and asking for new ones.
 
-use eframe::egui;
-use crate::style;
-use crate::sketch;
+use crate::sketch::{self, Look};
 use crate::studio::{Ask, Wish};
-use crate::style::strong;
-use crate::sketch::Look;
+use crate::style::{self, strong};
 use crate::trace::{lamp_toward, Camera, Dial};
-use eframe::egui::{Color32, Sense, Stroke, TextureHandle};
+use eframe::egui::{self, Color32, Sense, Stroke, TextureHandle};
 use glam::Vec3;
 use std::sync::Arc;
 use std::time::Duration;
-use super::lens::{Lens, framed, step, turn, walk};
-use super::lights::{Click, gel, is_flame, trace_colour};
 use super::App;
+use super::lens::{framed, step, turn, walk, Lens};
+use super::lights::{gel, is_flame, trace_colour, Click};
+
+/// The most pixels across a picture on the screen is drawn with, however sharp the screen is.
+const MOST_ACROSS: f32 = 1280.0;
+/// The least pixels along a side of it.
+const LEAST_SIDE: u32 = 64;
+/// How long the camera has to be still before the picture is drawn to be kept looking at.
+const STILL_FOR: Duration = Duration::from_millis(180);
+/// While the view changes, pictures are this many times smaller each way and of this many samples; at rest, of these.
+const QUICK_SHRINK: u32 = 3;
+const SAMPLES_ON_THE_MOVE: u32 = 2;
+const SAMPLES_AT_REST: u32 = 192;
+/// How long to wait before looking whether the view has settled.
+const LOOK_AGAIN: Duration = Duration::from_millis(200);
 
 impl App {
     /// The camera as the picture on the screen is drawn: it shows a little more than will be saved.
@@ -174,8 +184,8 @@ impl App {
         }
         // (as sharp as the screen, up to what keeps up)
         let [w, h] = self.out();
-        let scale = ctx.pixels_per_point().min(1280.0 / framed(space.size(), w as f32 / h as f32).0.x.max(1.0));
-        let full = [space.width(), space.height()].map(|s| ((s * scale) as u32).max(64));
+        let scale = ctx.pixels_per_point().min(MOST_ACROSS / framed(space.size(), w as f32 / h as f32).0.x.max(1.0));
+        let full = [space.width(), space.height()].map(|s| ((s * scale) as u32).max(LEAST_SIDE));
         let camera = self.screen_camera(space);
         if (full != self.asked_for || !self.sketch && self.asked.as_ref() != Some(&camera)) && self.changed.is_none() {
             self.touch(false);
@@ -184,14 +194,14 @@ impl App {
         let playing = self.reel.playing.is_some();
         // while the camera goes about there's the sketch, and nothing to wait for
         let about = self.pen.works() && (self.sketch || playing || self.moving && self.asked.as_ref() != Some(&camera));
-        let settled = !playing && (!self.moving || since.elapsed() > Duration::from_millis(180));
+        let settled = !playing && (!self.moving || since.elapsed() > STILL_FOR);
         if about && self.asked.take().is_some() {
             let _ = self.ask.send(Ask::Stop);
         }
         if !(about && (!settled || self.sketch)) {
-            let size = if settled { full } else { full.map(|s| s.div_ceil(3)) };
+            let size = if settled { full } else { full.map(|s| s.div_ceil(QUICK_SHRINK)) };
             let plain = if self.reel.on { self.reel.film.plain_at(self.reel.at, &self.fixtures()).map(|s| s.dials) } else { None }.unwrap_or_default();
-            let w = Wish { camera: camera.clone(), light: self.light(), lamps: self.dials.clone(), plain, ceiling: self.ceiling, gain: self.brighter.exp2(), size, samples: if settled { 192 } else { 2 }, moving: !settled, save: None };
+            let w = Wish { camera: camera.clone(), light: self.light(), lamps: self.dials.clone(), plain, ceiling: self.ceiling, gain: self.brighter.exp2(), size, samples: if settled { SAMPLES_AT_REST } else { SAMPLES_ON_THE_MOVE }, moving: !settled, save: None };
             let _ = self.ask.send(Ask::Draw(Box::new(w)));
             self.asked = Some(camera);
         }
@@ -205,7 +215,7 @@ impl App {
             self.keep_setup();
             self.keep_desk();
         } else {
-            ctx.request_repaint_after(Duration::from_millis(200));
+            ctx.request_repaint_after(LOOK_AGAIN);
         }
     }
 }

@@ -1,18 +1,15 @@
 //! A model being opened, how it was lit, and what the picture-making thread tells the window.
 
-use eframe::egui;
-use crate::style;
-use crate::setup;
-use crate::sun;
+use crate::{style, sun};
 use crate::film::Film;
+use crate::setup::{self, Setup};
 use crate::studio::{Ask, Plain, Tell};
-use crate::setup::Setup;
 use crate::trace::{Camera, Dials, Light};
-use eframe::egui::TextureOptions;
+use eframe::egui::{self, TextureOptions};
 use glam::Vec3;
 use std::path::PathBuf;
+use super::{App, Note, EXAMPLE, EXAMPLE_NAME};
 use super::lights::Click;
-use super::{App, EXAMPLE, EXAMPLE_NAME, Note};
 use super::reel::Filming;
 use super::widgets::pixels;
 

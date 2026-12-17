@@ -1,11 +1,16 @@
 //! The window: the picture, drawn as you look around in it, and the few things worth changing beside it.
+//!
+//! `App` is here, with what every part needs. The rest of it is in files by what they are for: `session` (a model coming in,
+//! how it was lit, what the drawing thread says), `follow` and `updates` (the file changing, a newer version), `desk` (where
+//! the panels are), `controls`, `lights_panel` and `save` (what's in them), `stage` (the picture), `lights` and `placing`
+//! (lights in the picture, and where they can go), `lens` (where things are on the screen), `reel` and `timeline` (films).
 
+use crate::{codec, video};
 use crate::setup::{self, Setup};
 use crate::sketch::Pen;
 use crate::studio::{self, Ask, Plain, Tell};
 use crate::style::{self, colours, Art};
 use crate::trace::{Camera, Dials, Scene};
-use crate::{codec, video};
 use desk::{Desk, CONTROLS, TIMELINE};
 use eframe::egui::{self, TextureHandle};
 use follow::Again;
@@ -14,10 +19,11 @@ use lights::{Click, Grab, Pick};
 use reel::Filming;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender};
 use std::time::Instant;
 use updates::Update;
+use widgets::pad;
 
 mod controls;
 mod desk;
@@ -228,7 +234,6 @@ impl eframe::App for App {
             self.load(p);
         }
         let c = colours(ui);
-        let pad = |x: f32, y: f32| egui::Margin::symmetric(x as i8, y as i8);
         egui::Panel::top("top").exact_size(52.0).frame(egui::Frame::NONE.fill(c.surface).inner_margin(pad(EDGE, 0.0))).show(ui, |ui| self.top(ui));
         if self.name.is_none() {
             egui::CentralPanel::default().frame(egui::Frame::NONE.fill(c.bg)).show(ui, |ui| self.welcome(ui));

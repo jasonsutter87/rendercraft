@@ -1,13 +1,12 @@
 //! Making a film: the moments in it, and where we are.
 
-use crate::film;
-use crate::film::Film;
+use crate::film::{self, Film};
 use crate::setup::Setup;
 use crate::trace::Camera;
 use std::collections::HashMap;
 use std::time::Instant;
-use super::lights::{Click, Pick};
 use super::App;
+use super::lights::{Click, Pick};
 
 /// What there are moments of in a film.
 #[derive(Clone, Copy, PartialEq, Debug)]

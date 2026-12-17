@@ -1,9 +1,7 @@
 //! What is shown before there is a model.
 
-use eframe::egui;
-use crate::style;
-use crate::style::{button, colours, hint, strong};
-use eframe::egui::{Color32, RichText, Stroke};
+use crate::style::{self, button, colours, hint, strong};
+use eframe::egui::{self, Color32, RichText, Stroke};
 use super::{App, Note};
 use super::widgets::trouble;
 

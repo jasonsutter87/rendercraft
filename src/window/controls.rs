@@ -1,15 +1,12 @@
 //! The page of controls: view, time of day, size and quality.
 
-use eframe::egui;
-use crate::codec;
-use crate::style;
-use crate::sun;
+use crate::{codec, sun};
 use crate::studio::Ask;
-use crate::style::{button, colours, heading, hint, strong, WIDE};
-use eframe::egui::{Align, Layout, RichText};
+use crate::style::{self, button, colours, heading, hint, strong, WIDE};
+use eframe::egui::{self, Align, Layout, RichText};
+use super::{App, Note, EDGE, FILM_QUALITIES, QUALITIES, SIZES};
 use super::desk::CONTROLS;
-use super::{App, EDGE, FILM_QUALITIES, Note, QUALITIES, SIZES};
-use super::widgets::{signed, slider};
+use super::widgets::{pad, signed, slider};
 
 /// Times to see it at, and how high the sun is then; by day, wherever is good.
 const TIMES: [(&str, f32); 3] = [("Day", 0.0), ("Dusk", sun::DUSK), ("Night", sun::NIGHT)];
@@ -18,12 +15,11 @@ impl App {
     /// Everything beside the picture.
     pub(super) fn side(&mut self, ui: &mut egui::Ui) {
         let c = colours(ui);
-        let pad = |x: f32, y: f32| egui::Margin::symmetric(x as i8, y as i8);
         egui::Panel::bottom("finish").resizable(false).frame(egui::Frame::NONE.fill(c.panel).inner_margin(pad(EDGE, 16.0))).show(ui, |ui| self.finish(ui));
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(c.panel)).show(ui, |ui| {
             egui::Frame::NONE.inner_margin(egui::Margin { left: EDGE as i8, right: EDGE as i8, top: 14, bottom: 0 }).show(ui, |ui| {
                 let mut film = usize::from(self.reel.on);
-                if ui.add_enabled_ui(!self.saving(), |ui| style::choose(ui, &mut film, &["Picture", "Video"])).inner {
+                if self.when_idle(ui, |ui| style::choose(ui, &mut film, &["Picture", "Video"])).inner {
                     self.turn_film(film == 1);
                 }
                 ui.horizontal(|ui| {

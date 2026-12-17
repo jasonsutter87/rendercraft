@@ -1,7 +1,7 @@
 //! Where things are in the picture on the screen, and moving the camera by hand.
 
-use eframe::egui;
 use crate::trace::Camera;
+use eframe::egui;
 use glam::{Quat, Vec3};
 
 /// Where things are in the picture on the screen.
@@ -11,8 +11,8 @@ pub(super) struct Lens {
     /// across and up, as far as half the picture's height is
     pub(super) right: Vec3,
     pub(super) up: Vec3,
-    pub(super) middle: egui::Pos2,
-    pub(super) half: f32,
+    middle: egui::Pos2,
+    half: f32,
 }
 
 impl Lens {
@@ -94,12 +94,12 @@ pub(super) fn walk(c: &mut Camera, part: f32) {
 mod tests {
     use super::*;
 
-    pub(super) fn camera(away: f32) -> Camera {
+    fn camera(away: f32) -> Camera {
         Camera { eye: Vec3::new(0.0, -away, 1.5), target: Vec3::new(0.0, 0.0, 1.5), fov: 45.0, lens: 0.0, focus: None }
     }
 
     #[test]
-    pub(super) fn dragging_turns_the_head_in_a_room_and_goes_round_a_house() {
+    fn dragging_turns_the_head_in_a_room_and_goes_round_a_house() {
         // to the right: what's on the left comes into view
         let mut c = camera(3.0);
         turn(&mut c, [0.5, 0.0]);
@@ -114,7 +114,7 @@ mod tests {
     }
 
     #[test]
-    pub(super) fn the_frame_is_the_picture_that_is_saved() {
+    fn the_frame_is_the_picture_that_is_saved() {
         let (f, taller) = framed(egui::vec2(800.0, 900.0), 16.0 / 9.0);
         assert_eq!((f, taller), (egui::vec2(800.0, 450.0), 2.0));
         let (f, taller) = framed(egui::vec2(3200.0, 900.0), 16.0 / 9.0);
@@ -122,7 +122,7 @@ mod tests {
     }
 
     #[test]
-    pub(super) fn walking_in_never_turns_the_camera_round() {
+    fn walking_in_never_turns_the_camera_round() {
         let mut c = camera(3.0);
         for _ in 0..200 {
             walk(&mut c, 0.1);

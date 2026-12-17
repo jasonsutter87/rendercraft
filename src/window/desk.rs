@@ -1,17 +1,15 @@
 //! Where the panels are, the bar along the top, and keeping the layout.
 
-use eframe::egui;
-use crate::style;
-use crate::setup;
-use crate::style::{button, colours, strong, WIDE};
-use crate::setup::{usual, Sane};
-use eframe::egui::{Align, Layout, RichText};
+use crate::setup::{self, usual, Sane};
+use crate::style::{self, button, colours, strong, WIDE};
+use eframe::egui::{self, Align, Layout, RichText};
 use serde::{Deserialize, Serialize};
-use super::{App, EDGE, EXAMPLE_NAME, icon};
+use super::{icon, App, EDGE, EXAMPLE_NAME};
+use super::widgets::image_of;
 
 /// Where a panel is.
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
-pub(super) enum Place {
+enum Place {
     /// on the left, or at the top
     First,
     /// on the right, or at the bottom
@@ -22,7 +20,7 @@ pub(super) enum Place {
 
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 pub(super) struct Panel {
-    pub(super) place: Place,
+    place: Place,
     /// where its window is on the desk, and how big
     pub(super) at: Option<[f32; 4]>,
 }
@@ -128,13 +126,13 @@ impl App {
 
     pub(super) fn top(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_centered(|ui| {
-            ui.add(egui::Image::new((self.art.logo.id(), egui::Vec2::splat(30.0))));
+            ui.add(image_of(&self.art.logo, 30.0));
             ui.label(RichText::new(self.name.as_deref().unwrap_or("RenderCraft")).font(strong(if self.name.is_some() { 15.0 } else { 18.0 })));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if self.name.is_some() && ui.add_enabled_ui(!self.saving(), |ui| button(ui, Some(&self.art.open), "Open a model", false, None)).inner.clicked() {
+                if self.name.is_some() && self.when_idle(ui, |ui| button(ui, Some(&self.art.open), "Open a model", false, None)).inner.clicked() {
                     self.pick();
                 }
-                if self.name.as_deref().is_some_and(|n| n != EXAMPLE_NAME) && ui.add_enabled_ui(!self.saving(), |ui| button(ui, None, "Example room", false, None)).inner.clicked() {
+                if self.name.as_deref().is_some_and(|n| n != EXAMPLE_NAME) && self.when_idle(ui, |ui| button(ui, None, "Example room", false, None)).inner.clicked() {
                     self.example();
                 }
                 if self.name.is_some() {

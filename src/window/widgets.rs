@@ -1,8 +1,30 @@
 //! Small pieces of window used in more than one place.
 
-use eframe::egui;
 use crate::style::{colours, hint, Art, WIDE};
-use eframe::egui::{Align, Layout, RichText};
+use eframe::egui::{self, Align, Layout, RichText};
+use super::App;
+
+/// A margin of whole points, from sizes that are given as numbers.
+pub(super) fn pad(x: f32, y: f32) -> egui::Margin {
+    egui::Margin::symmetric(x as i8, y as i8)
+}
+
+/// A one-line box for text, as wide as the controls are.
+pub(super) fn line_edit(text: &mut String) -> egui::TextEdit<'_> {
+    egui::TextEdit::singleline(text).desired_width(WIDE - 12.0).margin(egui::Margin::symmetric(8, 7))
+}
+
+/// A little picture, `size` points square.
+pub(super) fn image_of(of: &egui::TextureHandle, size: f32) -> egui::Image<'_> {
+    egui::Image::new((of.id(), egui::Vec2::splat(size)))
+}
+
+impl App {
+    /// Whatever is added there, but out of use while a picture or a film is being saved.
+    pub(super) fn when_idle<R>(&self, ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
+        ui.add_enabled_ui(!self.saving(), add)
+    }
+}
 
 pub(super) fn pixels(p: &image::RgbImage) -> egui::ColorImage {
     egui::ColorImage::from_rgb([p.width() as usize, p.height() as usize], p.as_raw())
@@ -32,7 +54,7 @@ pub(super) fn signed(v: f32) -> String {
 pub(super) fn trouble(ui: &mut egui::Ui, art: &Art, what: &str) {
     let c = colours(ui);
     ui.horizontal_top(|ui| {
-        ui.add(egui::Image::new((art.warning.id(), egui::Vec2::splat(18.0))).tint(c.bad));
+        ui.add(image_of(&art.warning, 18.0).tint(c.bad));
         ui.add(egui::Label::new(RichText::new(what).color(c.bad)).wrap());
     });
 }

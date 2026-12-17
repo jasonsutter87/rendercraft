@@ -1,13 +1,10 @@
 //! The timeline under the picture.
 
-use eframe::egui;
-use crate::film;
-use crate::style;
-use crate::film::MOVES;
-use crate::style::{button, colours, strong, WIDE};
-use eframe::egui::{Align, Layout, RichText, Sense, Stroke};
-use super::desk::TIMELINE;
+use crate::film::{self, MOVES};
+use crate::style::{self, button, colours, strong, WIDE};
+use eframe::egui::{self, Align, Layout, RichText, Sense, Stroke};
 use super::App;
+use super::desk::TIMELINE;
 use super::reel::Track;
 
 /// Where the names of the tracks end, and how tall the ruler and each track are.

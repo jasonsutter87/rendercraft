@@ -1,12 +1,12 @@
 //! Taking a model in again when the file it came from changes.
 
-use eframe::egui;
 use crate::studio::Ask;
 use crate::trace::Camera;
+use eframe::egui;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-use super::lights::Click;
 use super::App;
+use super::lights::Click;
 
 /// What stays when a model that changed is taken in again.
 pub(super) struct Again {
@@ -37,12 +37,12 @@ struct Settled<T> {
 }
 
 impl<T: PartialEq + Clone> Settled<Option<T>> {
-    pub(super) fn new(now: Option<T>) -> Self {
+    fn new(now: Option<T>) -> Self {
         Settled { taken: now.clone(), last: now, since: None }
     }
 
     /// Is there something new to take in? (None: it isn't there, for now.)
-    pub(super) fn changed(&mut self, now: Option<T>, at: Instant) -> bool {
+    fn changed(&mut self, now: Option<T>, at: Instant) -> bool {
         let still = now == self.last;
         self.last = now.clone();
         if now.is_none() || now == self.taken {

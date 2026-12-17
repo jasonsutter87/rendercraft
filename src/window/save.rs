@@ -1,15 +1,13 @@
 //! Saving a picture or a film, and saying how it went.
 
-use eframe::egui;
-use crate::style;
 use crate::studio::{Ask, Take, Wish};
-use crate::style::{button, colours, strong, WIDE};
+use crate::style::{self, button, colours, strong, WIDE};
 use crate::trace::Dials;
-use eframe::egui::{RichText, Sense};
+use eframe::egui::{self, RichText, Sense};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
-use super::{App, FILM_QUALITIES, Note, QUALITIES, SIZES};
-use super::widgets::trouble;
+use super::{App, Note, FILM_QUALITIES, QUALITIES, SIZES};
+use super::widgets::{image_of, trouble};
 
 fn time_left(done: u32, of: u32, secs: f32) -> String {
     if done == 0 {
@@ -71,7 +69,7 @@ impl App {
         match &self.note {
             Some(Note::Saved(to)) => {
                 ui.horizontal(|ui| {
-                    ui.add(egui::Image::new((self.art.done.id(), egui::Vec2::splat(18.0))).tint(c.good));
+                    ui.add(image_of(&self.art.done, 18.0).tint(c.good));
                     ui.add(egui::Label::new(RichText::new(format!("Saved {}", to.file_name().unwrap_or_default().to_string_lossy())).color(c.good)).truncate());
                 });
                 if button(ui, None, "Show it in its folder", false, Some(WIDE)).clicked() {
@@ -85,7 +83,7 @@ impl App {
         }
         if let Some((n, of, since)) = self.progress {
             ui.horizontal(|ui| {
-                ui.add(egui::Image::new((self.art.raccoon.id(), egui::Vec2::splat(64.0))));
+                ui.add(image_of(&self.art.raccoon, 64.0));
                 ui.vertical(|ui| {
                     ui.add_space(12.0);
                     ui.label(RichText::new(if self.stopping { "Stopping…".into() } else { time_left(n, of, since.elapsed().as_secs_f32()) }).font(strong(15.0)));

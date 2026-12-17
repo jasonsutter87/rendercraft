@@ -1,14 +1,21 @@
 //! The lights in the picture: finding them, clicking them, dragging them.
 
-use eframe::egui;
-use crate::style;
-use crate::style::strong;
+use crate::style::{self, strong};
 use crate::trace::{shade, Dial, Lamp, Own};
-use eframe::egui::{Color32, Stroke};
+use eframe::egui::{self, Color32, Stroke};
 use glam::Vec3;
-use super::lens::Lens;
 use super::App;
-use super::placing::{OFF_WALL, along, beside, between, bulb_box, fixture_at, handles, hang, on_panel, on_plane, outline, surface};
+use super::lens::Lens;
+use super::placing::{along, beside, between, bulb_box, fixture_at, handles, hang, on_panel, on_plane, outline, surface, OFF_WALL};
+
+/// How near, in points, a click has to be to the dot of a light added by hand, or to a corner of its box.
+const DOT_REACH: f32 = 14.0;
+const HANDLE_REACH: f32 = 11.0;
+/// How far from the camera, in metres, a light can be dragged.
+const FARTHEST_DRAG: f32 = 200.0;
+/// How wide a new spotlight's beam is (degrees), and how much haze (percent) is let into the air to show it, if there is none.
+const SPOT_BEAM: f32 = 35.0;
+const SPOT_HAZE: f32 = 35.0;
 
 /// One of the lights.
 #[derive(Clone, Copy, PartialEq)]
@@ -78,14 +85,14 @@ pub(super) fn is_flame(name: &str) -> bool {
 
 impl App {
     /// The light at a point of the picture: one added by hand, or else what's there if it is part of a lamp.
-    pub(super) fn light_at(&self, lens: &Lens, p: egui::Pos2) -> Option<Pick> {
+    fn light_at(&self, lens: &Lens, p: egui::Pos2) -> Option<Pick> {
         let d = lens.ray(p);
         let wall = self.seen().and_then(|s| s.bvh.hit(lens.eye, d)).map_or(f32::MAX, |h| h.0);
         let sheet = self.dials.own.iter().enumerate().filter_map(|(i, o)| Some((i, on_panel(o, lens.eye, d)?))).filter(|s| s.1 < wall + 0.05);
         if let Some((i, _)) = sheet.min_by(|a, b| a.1.total_cmp(&b.1)) {
             return Some(Pick::Own(i));
         }
-        let own = self.dials.own.iter().enumerate().filter(|(_, o)| o.shade.is_none() && o.panel.is_none()).filter_map(|(i, o)| Some((i, lens.shows(o.at)?.distance(p)))).filter(|o| o.1 < 14.0);
+        let own = self.dials.own.iter().enumerate().filter(|(_, o)| o.shade.is_none() && o.panel.is_none()).filter_map(|(i, o)| Some((i, lens.shows(o.at)?.distance(p)))).filter(|o| o.1 < DOT_REACH);
         if let Some((i, _)) = own.min_by(|a, b| a.1.total_cmp(&b.1)) {
             return Some(Pick::Own(i));
         }
@@ -228,12 +235,12 @@ impl App {
             }
         } else {
             let spot = self.click == Click::Add;
-            let dial = if spot { Dial { beam: Some(35.0), aim: Some(on), stops: 1.0, ..Default::default() } } else { Dial::default() };
+            let dial = if spot { Dial { beam: Some(SPOT_BEAM), aim: Some(on), stops: 1.0, ..Default::default() } } else { Dial::default() };
             self.dials.own.push(Own::new(from, dial));
             self.pick = Some(Pick::Own(self.dials.own.len() - 1));
             self.show_picked();
             if spot && self.haze == 0.0 {
-                self.haze = 35.0;
+                self.haze = SPOT_HAZE;
             }
         }
         self.click = Click::Look;
@@ -314,7 +321,7 @@ impl App {
                 if let Some(o) = self.dials.own.get_mut(i) {
                     // a panel stays on its wall, anything else as far away as it is
                     let faces = o.panel.map_or(lens.fwd, |[u, v]| u.cross(v).normalize_or(lens.fwd));
-                    if let Some(to) = on_plane(lens.eye, d, o.at, faces).filter(|to| to.distance(lens.eye) < 200.0) {
+                    if let Some(to) = on_plane(lens.eye, d, o.at, faces).filter(|to| to.distance(lens.eye) < FARTHEST_DRAG) {
                         o.at = to + held;
                     }
                 }
@@ -325,7 +332,7 @@ impl App {
     }
 
     /// What there is to drag at a point of the picture.
-    pub(super) fn take(&mut self, lens: &Lens, p: egui::Pos2) -> Option<Grab> {
+    fn take(&mut self, lens: &Lens, p: egui::Pos2) -> Option<Grab> {
         let d = lens.ray(p);
         if self.click == Click::Panel {
             let (on, faces) = surface(self.seen()?, lens.eye, d)?;
@@ -334,7 +341,7 @@ impl App {
         }
         let Some(Pick::Own(i)) = self.pick.filter(|_| self.click == Click::Look) else { return None };
         let o = self.dials.own.get(i).filter(|o| o.shade.is_none())?;
-        if let Some(h) = handles(lens, o).into_iter().position(|h| h.distance(p) < 11.0) {
+        if let Some(h) = handles(lens, o).into_iter().position(|h| h.distance(p) < HANDLE_REACH) {
             return Some(match o.corners() {
                 Some(c) => Grab::Corner(i, c[(h + 2) % 4]),
                 None => Grab::Size(i, o.radius, lens.shows(o.at)?.distance(p)),

@@ -1,8 +1,7 @@
 //! Where things go in the model: what a ray from the camera meets, and where a light can hang or be dragged to.
 
-use eframe::egui;
 use crate::trace::{Fixture, Own, Scene};
-use eframe::egui::Stroke;
+use eframe::egui::{self, Stroke};
 use glam::Vec3;
 use super::lens::Lens;
 

@@ -1,14 +1,12 @@
 //! The page of lights: the list, renaming, and how the one that's picked is set.
 
-use eframe::egui;
-use crate::style;
-use crate::style::{button, hint, strong, WIDE};
+use crate::style::{self, button, hint, strong, WIDE};
 use crate::trace::{Dial, MOST_OWN};
-use eframe::egui::{Align, RichText};
+use eframe::egui::{self, Align, RichText};
 use glam::Vec3;
-use super::lights::{Click, KINDS, Pick, gel, is_flame, linear};
 use super::App;
-use super::widgets::{signed, slider};
+use super::lights::{gel, is_flame, linear, Click, Pick, KINDS};
+use super::widgets::{line_edit, signed, slider};
 
 /// A list of more lights than this gets a box to search it.
 const MOST_UNSEARCHED: usize = 8;
@@ -32,7 +30,7 @@ impl App {
         }
         self.add_menu(ui);
         if all.len() > MOST_UNSEARCHED {
-            ui.add(egui::TextEdit::singleline(&mut self.find).hint_text("Search lights").desired_width(WIDE - 12.0).margin(egui::Margin::symmetric(8, 7)));
+            ui.add(line_edit(&mut self.find).hint_text("Search lights"));
         } else {
             self.find.clear();
         }
@@ -149,7 +147,7 @@ impl App {
         let Some((_, name)) = &mut self.naming else { return };
         let id = egui::Id::unique("a light's name");
         let first = ui.ctx().memory(|m| !m.has_focus(id)) && !ui.ctx().data(|d| d.get_temp::<bool>(id).unwrap_or(false));
-        let out = egui::TextEdit::singleline(name).id(id).char_limit(60).desired_width(WIDE - 12.0).margin(egui::Margin::symmetric(8, 7)).show(ui);
+        let out = line_edit(name).id(id).char_limit(60).show(ui);
         if first {
             // all of it, to type over
             out.response.response.request_focus();
