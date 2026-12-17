@@ -63,7 +63,31 @@ pub struct Own {
     /// given by hand; empty: by what it is
     #[serde(default)]
     pub name: String,
+    /// how big the bulb is, from its middle (metres); a bigger one has softer shadows
+    #[serde(default = "small")]
+    pub radius: f32,
+    /// a glowing sheet instead, round `at`: half its edges. It shines to the side their cross product points to
+    #[serde(default)]
+    pub panel: Option<[Vec3; 2]>,
 }
+
+fn small() -> f32 {
+    0.03
+}
+
+impl Own {
+    pub fn new(at: Vec3, dial: Dial) -> Own {
+        Own { at, dial, shade: None, name: String::new(), radius: small(), panel: None }
+    }
+
+    /// The corners of a panel, in order round it.
+    pub fn corners(&self) -> Option<[Vec3; 4]> {
+        self.panel.map(|[u, v]| [self.at - u - v, self.at + u - v, self.at + u + v, self.at - u + v])
+    }
+}
+
+/// How bright a panel is all over: one of a square metre gives about as much as a bulb.
+const PANEL: f32 = 0.16;
 
 /// Something a bulb was put in: how to find it again (a place just off it, and the way in), and its corners.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -210,10 +234,9 @@ impl Dial {
 }
 
 /// A beam from a thing this big: from just outside it, so that it isn't in its own way.
-fn beam(middle: Vec3, half: Vec3, d: &Dial, degrees: f32, all_round: Vec3) -> Lamp {
+fn beam(middle: Vec3, half: Vec3, radius: f32, d: &Dial, degrees: f32, all_round: Vec3) -> Lamp {
     let to = d.aim.map_or(-Vec3::Z, |a| (a - middle).normalize_or(-Vec3::Z));
     let cos = (degrees.clamp(4.0, 170.0).to_radians() * 0.5).cos();
-    let radius = 0.02;
     let out = half.dot(to.abs()) + radius + 0.02;
     // (all of it in a narrow beam would be blinding; a part is gained, as by the mirror in a spotlight)
     Lamp::Beam { at: middle + to * out, radius, to, cos, light: all_round * (2.0 / (1.0 - cos)).sqrt() }
@@ -225,6 +248,14 @@ const STAYS: f32 = 0.4;
 /// The lights of a scene, as they're set.
 pub fn lamps(s: &Scene, d: &Dials) -> Vec<Lamp> {
     let mut out = Vec::with_capacity(s.lamps.len() + d.own.len());
+    // first those that are seen themselves
+    for o in d.own.iter().take(MOST_OWN).filter(|o| o.dial.on && o.shade.is_none()) {
+        match o.panel {
+            Some([u, v]) => out.push(Lamp::Panel { a: o.at - u - v, e1: u * 2.0, e2: v * 2.0, light: o.dial.on(WARM) * PANEL }),
+            None if o.dial.beam.is_none() => out.push(Lamp::Globe { at: o.at, radius: o.radius, light: o.dial.on(WARM * BULB) }),
+            None => {}
+        }
+    }
     // the light of those that are turned into a beam
     let mut beams: Vec<(usize, Vec3)> = vec![];
     for (i, l) in s.lamps.iter().enumerate() {
@@ -239,8 +270,8 @@ pub fn lamps(s: &Scene, d: &Dials) -> Vec<Lamp> {
                 out.push(Lamp::Ball { at: *at, radius: *radius, light: dial.on(*light) * STAYS });
             }
             let (light, gives) = match l {
-                Lamp::Ball { light, .. } | Lamp::Beam { light, .. } => (*light, 1.0),
-                Lamp::Face { e1, e2, light, .. } => (*light, e1.cross(*e2).length() * 0.25),
+                Lamp::Ball { light, .. } | Lamp::Globe { light, .. } | Lamp::Beam { light, .. } => (*light, 1.0),
+                Lamp::Panel { e1, e2, light, .. } | Lamp::Face { e1, e2, light, .. } => (*light, e1.cross(*e2).length() * 0.25),
             };
             match beams.iter_mut().find(|b| b.0 == of) {
                 Some(b) => b.1 += light * gives,
@@ -250,27 +281,27 @@ pub fn lamps(s: &Scene, d: &Dials) -> Vec<Lamp> {
         }
         let mut l = l.clone();
         match &mut l {
-            Lamp::Ball { light, .. } | Lamp::Beam { light, .. } | Lamp::Face { light, .. } => *light = dial.on(*light),
+            Lamp::Ball { light, .. } | Lamp::Globe { light, .. } | Lamp::Beam { light, .. } | Lamp::Panel { light, .. } | Lamp::Face { light, .. } => *light = dial.on(*light),
         }
         out.push(l);
     }
     for (of, light) in beams {
         let f = &s.fixtures[of];
         let dial = &d.set[&f.key];
-        out.push(beam((f.lo + f.hi) * 0.5, (f.hi - f.lo) * 0.5, dial, dial.beam.unwrap_or(40.0), dial.on(light)));
+        out.push(beam((f.lo + f.hi) * 0.5, (f.hi - f.lo) * 0.5, 0.02, dial, dial.beam.unwrap_or(40.0), dial.on(light)));
     }
-    for Own { at, dial, shade, .. } in d.own.iter().take(MOST_OWN) {
+    for Own { at, dial, shade, radius, .. } in d.own.iter().take(MOST_OWN).filter(|o| o.shade.is_some() || (o.panel.is_none() && o.dial.beam.is_some())) {
         let light = dial.on(WARM * BULB);
         let half = shade.as_ref().map_or(Vec3::ZERO, |w| (w.hi - w.lo) * 0.5);
-        let radius = if shade.is_some() { (half.max_element() * 0.24).clamp(0.01, 0.05) } else { 0.03 };
+        let radius = if shade.is_some() { (half.max_element() * 0.24).clamp(0.01, 0.05) } else { *radius };
         if let Some([from, way]) = shade.as_ref().and_then(|w| w.mouth) {
             // all of it comes out there
             let d = Dial { aim: Some(dial.aim.unwrap_or(from + way)), ..*dial };
-            out.push(beam(from, Vec3::ZERO, &d, dial.beam.unwrap_or(150.0), light));
+            out.push(beam(from, Vec3::ZERO, 0.02, &d, dial.beam.unwrap_or(150.0), light));
             continue;
         }
         if let Some(b) = dial.beam {
-            out.push(beam(*at, half, dial, b, light));
+            out.push(beam(*at, half, radius, dial, b, light));
         }
         if dial.beam.is_none() || shade.is_some() {
             out.push(Lamp::Ball { at: *at, radius, light: light * if dial.beam.is_some() { STAYS } else { 1.0 } });
@@ -337,7 +368,7 @@ mod tests {
         let (tris, shut) = shade(&black, ray).unwrap();
         let [from, way] = shut.mouth.unwrap();
         assert!(tris.len() == 2 && from.distance(Vec3::new(0.1, 0.1, 1.0)) < 1e-3 && way.z < -0.99);
-        let own = Own { at: (shut.lo + shut.hi) * 0.5, dial: Dial::default(), shade: Some(shut), name: String::new() };
+        let own = Own { shade: Some(shut.clone()), ..Own::new((shut.lo + shut.hi) * 0.5, Dial::default()) };
         let all = lamps(&black, &Dials { own: vec![own], ..Default::default() });
         assert!(matches!(all[..], [Lamp::Beam { at, to, .. }] if at.z < 1.0 && to.z < -0.99));
         assert!(shade(&black, [Vec3::new(5.0, 5.0, 5.0), Vec3::Z]).is_none());

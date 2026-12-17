@@ -11,7 +11,7 @@ struct Params {
   size: vec4u,     // width, height, bounces, seed
   job: vec4u,      // first row, rows, first sample, samples
   lens: vec4f,     // radius, distance in focus, _, triangles (bits)
-  lamps: vec4u,    // how many, and where in `mats`
+  lamps: vec4u,    // how many, and where in `mats`; _; how many of them, the first, are seen themselves
 }
 
 @group(0) @binding(0) var<uniform> P: Params;
@@ -267,7 +267,8 @@ fn sky(d: vec3f) -> vec3f {
 }
 
 // ---- lamps: 4 entries each in `mats`
-//   a point, or a triangle's corner; its kind (0: a small ball, 1: a triangle, 2: a ball that shines one way)
+//   a point, or a triangle's corner; its kind (0: a small ball, 1: a triangle, 2: a ball that shines one way,
+//     3: a sheet, from a corner, that shines to one side; 4: a ball that is seen)
 //   a triangle's edge, or which way;  the chance of this one or an earlier one
 //   its other edge, or the cosine of half the beam (x);  the chance of this one
 //   how bright;         a ball's radius, or a triangle's area
@@ -291,7 +292,7 @@ fn lamp(at: u32, p: vec3f) -> Lit {
   let e1 = mats[at + 1u].xyz;
   let e2 = mats[at + 2u];
   let l = mats[at + 3u];
-  if (a.w != 1.0) {
+  if (a.w != 1.0 && a.w != 3.0) {
     // anywhere in the ball, so its shadows are soft
     let z = rnd() * 2.0 - 1.0;
     let turn = TAU * rnd();
@@ -299,18 +300,21 @@ fn lamp(at: u32, p: vec3f) -> Lit {
     let v = a.xyz + vec3f(flat_r * cos(turn), flat_r * sin(turn), z) * l.w - p;
     let d = max(length(v), 1e-4);
     var part = 1.0;
-    if (a.w > 1.5) {
+    if (a.w == 2.0) {
       // softer toward the edge of the beam
       let off = dot(e1, -v / d);
       part = smoothstep(e2.x, mix(e2.x, 1.0, 0.35), off);
     }
     return Lit(v / d, d - 1e-3, l.xyz * (part / (max(d * d, l.w * l.w) * e2.w)));
   }
-  let r = sqrt(rnd());
+  let sheet = a.w == 3.0;
+  let r0 = rnd();
+  let r = select(sqrt(r0), r0, sheet);
   let u = rnd();
-  let v = a.xyz + e1 * (r * (1.0 - u)) + e2.xyz * (r * u) - p;
+  let v = select(a.xyz + e1 * (r * (1.0 - u)) + e2.xyz * (r * u), a.xyz + e1 * r + e2.xyz * u, sheet) - p;
   let d = max(length(v), 1e-4);
-  let facing = abs(dot(normalize(cross(e1, e2.xyz)), v / d));
+  let toward = dot(normalize(cross(e1, e2.xyz)), v / d);
+  let facing = select(abs(toward), max(-toward, 0.0), sheet);
   return Lit(v / d, d - 2e-3, l.xyz * (l.w * facing / (max(d * d, 1e-5) * e2.w)));
 }
 
@@ -335,6 +339,7 @@ fn smoke(o: vec3f, d: vec3f, far: f32) -> vec3f {
     let at = which_lamp();
     var m = mats[at].xyz;
     if (mats[at].w == 1.0) { m += (mats[at + 1u].xyz + mats[at + 2u].xyz) / 3.0; }
+    if (mats[at].w == 3.0) { m += (mats[at + 1u].xyz + mats[at + 2u].xyz) / 2.0; }
     let near = dot(m - o, d);
     let h = max(length(m - o - d * near), 0.02);
     let a = atan(-near / h);
@@ -346,6 +351,37 @@ fn smoke(o: vec3f, d: vec3f, far: f32) -> vec3f {
     if (l.far > 0.0 && max(one.x, max(one.y, one.z)) > 1e-8) { got += one * visible(o + d * t, l.to, l.far); }
   }
   return got;
+}
+
+/// The first of the lamps that are seen themselves, nearer than `far`: how far, and how bright.
+struct Bare { t: f32, light: vec3f, n: vec3f }
+fn bare(o: vec3f, d: vec3f, far: f32) -> Bare {
+  var best = Bare(far, vec3f(0.0), vec3f(0.0));
+  for (var i = 0u; i < P.lamps.w; i++) {
+    let at = P.lamps.y + 4u * i;
+    let a = mats[at];
+    let l = mats[at + 3u];
+    if (a.w == 3.0) {
+      let e1 = mats[at + 1u].xyz;
+      let e2 = mats[at + 2u].xyz;
+      let c = cross(e1, e2);
+      let k = dot(d, c);
+      if (k >= 0.0) { continue; } // from behind
+      let t = dot(a.xyz - o, c) / k;
+      let p = o + d * t - a.xyz;
+      let u = dot(cross(p, e2), c) / dot(c, c);
+      let v = dot(cross(e1, p), c) / dot(c, c);
+      if (t > 1e-3 && t < best.t && u >= 0.0 && u <= 1.0 && v >= 0.0 && v <= 1.0) { best = Bare(t, l.xyz, normalize(c)); }
+    } else {
+      let m = a.xyz - o;
+      let near = dot(m, d);
+      let h = l.w * l.w - (dot(m, m) - near * near);
+      if (h <= 0.0) { continue; }
+      let t = near - sqrt(h);
+      if (t > 1e-3 && t < best.t) { best = Bare(t, l.xyz / (PI * l.w * l.w), normalize(o + d * t - a.xyz)); }
+    }
+  }
+  return best;
 }
 
 /// Smoke doesn't reach further than this.
@@ -362,11 +398,17 @@ fn trace(o0: vec3f, d0: vec3f) -> Path {
   for (var step = 0u; step < P.size.z + 8u && bounce < P.size.z; step++) {
     let hit = closest(o, d, FAR, false);
     var s: Surf;
-    let t = hit.t;
+    let own = bare(o, d, hit.t);
+    let t = own.t;
     if (first && P.air.y > 0.0) {
       let far = min(t, SMOKE);
       out.light += capped(beta * smoke(o, d, far));
       beta *= exp(-P.air.y * far);
+    }
+    if (own.t < hit.t) {
+      if (first) { out.albedo = vec3f(1.0); out.normal = own.n; }
+      if (sees_lights) { out.light += capped(beta * own.light); }
+      break;
     }
     if (hit.tri != NONE) {
       s = surface(hit, d);

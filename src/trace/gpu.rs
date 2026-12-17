@@ -32,6 +32,8 @@ pub struct Uploaded {
     triangles: u32,
     /// how many, and where in the table of materials
     lamps: [Cell<u32>; 2],
+    /// how many of them, the first ones, are seen themselves
+    bare: Cell<u32>,
     /// how the lights are set
     dials: RefCell<Dials>,
     /// triangles that are made of something else for now: shades with a bulb put in
@@ -102,6 +104,8 @@ fn lamp_rows(of: &[Lamp]) -> (u32, Vec<[f32; 4]>) {
         match l {
             Lamp::Ball { at, radius, light } => [v4(*at, 0.0), v4(Vec3::X, so_far), v4(Vec3::Y, chance), v4(*light, *radius)],
             Lamp::Beam { at, radius, to, cos, light } => [v4(*at, 2.0), v4(*to, so_far), [*cos, 0.0, 0.0, chance], v4(*light, *radius)],
+            Lamp::Globe { at, radius, light } => [v4(*at, 4.0), v4(Vec3::X, so_far), v4(Vec3::Y, chance), v4(*light, *radius)],
+            Lamp::Panel { a, e1, e2, light } => [v4(*a, 3.0), v4(*e1, so_far), v4(*e2, chance), v4(*light, e1.cross(*e2).length())],
             Lamp::Face { a, e1, e2, light } => [v4(*a, 1.0), v4(*e1, so_far), v4(*e2, chance), v4(*light, e1.cross(*e2).length() * 0.5)],
         }
     });
@@ -182,7 +186,7 @@ impl Card {
         let st = wgpu::BufferUsages::STORAGE;
         let tables = [self.buffer(&bytes(&nodes), st)?, self.buffer(&bytes(&tris), st)?, self.buffer(&bytes(&corners), st)?, self.buffer(&bytes(&mats), st)?, self.buffer(&texels, st)?];
         self.fine()?;
-        Ok(Uploaded { tables, triangles: s.bvh.tris.len() as u32, lamps: [Cell::new(lamps), Cell::new(lamps_at)], dials: Default::default(), shades: Default::default() })
+        Ok(Uploaded { tables, triangles: s.bvh.tris.len() as u32, lamps: [Cell::new(lamps), Cell::new(lamps_at)], bare: Cell::new(0), dials: Default::default(), shades: Default::default() })
     }
 
     /// Sets the lights of a scene that's already there.
@@ -210,7 +214,9 @@ impl Card {
                 shades.push(i);
             }
         }
-        let (n, rows) = lamp_rows(&lights::lamps(s, to));
+        let lamps = lights::lamps(s, to);
+        let (n, rows) = lamp_rows(&lamps);
+        up.bare.set(lamps.iter().filter(|l| matches!(l, Lamp::Globe { .. } | Lamp::Panel { .. }) && l.power() > 0.0).count() as u32);
         if n > 0 {
             self.queue.write_buffer(table, up.lamps[1].get() as u64 * 16, &bytes(&rows));
         }
@@ -244,7 +250,7 @@ impl Card {
             [light.air, light.haze, 0.0, 0.0],
         ];
         let lens = [camera.lens, camera.focus.unwrap_or(camera.eye.distance(camera.target)).max(0.01), 0.0, bits(up.triangles)];
-        let fixed = [fixed, vec![lens, [bits(if light.lamps { up.lamps[0].get() } else { 0 }), bits(up.lamps[1].get()), light.dark, 0.0]]].concat();
+        let fixed = [fixed, vec![lens, [bits(if light.lamps { up.lamps[0].get() } else { 0 }), bits(up.lamps[1].get()), light.dark, bits(if light.lamps { up.bare.get() } else { 0 })]]].concat();
         self.fine()?;
         Ok(Job { card: self, group, params, sums, back, fixed, shot: shot.clone(), samples: 0, pace: 20_000.0 })
     }

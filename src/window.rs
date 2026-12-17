@@ -43,10 +43,25 @@ enum Click {
     Lamp,
     /// what a new bare bulb hangs over
     Bulb,
+    /// a panel is dragged out
+    Panel,
 }
 
 /// The kinds of light to add, and what the next click is for then.
-const KINDS: [(&str, &str, Click); 3] = [("Lamp", "Lights up the shade you click", Click::Lamp), ("Bulb", "Hangs bare and shines all round", Click::Bulb), ("Spotlight", "A beam on what you click", Click::Add)];
+const KINDS: [(&str, &str, Click); 4] = [("Lamp", "Lights up the shade you click", Click::Lamp), ("Bulb", "Hangs bare and shines all round", Click::Bulb), ("Spotlight", "A beam on what you click", Click::Add), ("Panel", "A glowing rectangle you drag out", Click::Panel)];
+
+/// What's being dragged in the picture, when it isn't the view.
+#[derive(Clone, Copy)]
+enum Grab {
+    /// a light, held so far from its middle
+    Move(usize, Vec3),
+    /// a bulb by a corner of its box: how big it was, and how far from its middle it was taken
+    Size(usize, f32, f32),
+    /// a panel by a corner; the one across from it stays
+    Corner(usize, Vec3),
+    /// a new panel, from here on something that faces so
+    New(Vec3, Vec3),
+}
 
 enum Note {
     Saved(PathBuf),
@@ -90,6 +105,7 @@ struct App {
     click: Click,
     /// the list is to show the one that's picked
     reveal: bool,
+    grab: Option<Grab>,
     /// the panel's page: the scene, or the lights
     tab: usize,
     /// smoke in the air, 0..100
@@ -138,7 +154,7 @@ impl App {
         App {
             art: Art::load(ctx), ask, told, name: None, opening: false, waiting: false, views: vec![], small: vec![], view: None,
             camera: Camera { eye: Vec3::ZERO, target: Vec3::Y, fov: 45.0, lens: 0.0, focus: None },
-            sun: [135.0, 35.0], brighter: 0.0, lamps: true, dials: Dials::default(), pick: None, under: None, pointed: None, names: HashMap::new(), naming: None, keep: None, kept: Setup::default(), came: Setup::default(), find: String::new(), click: Click::Look, reveal: false, tab: 0, haze: 0.0, model: None, roofless: false, ceiling: true, size: 1, quality: 1,
+            sun: [135.0, 35.0], brighter: 0.0, lamps: true, dials: Dials::default(), pick: None, under: None, pointed: None, names: HashMap::new(), naming: None, keep: None, kept: Setup::default(), came: Setup::default(), find: String::new(), click: Click::Look, reveal: false, grab: None, tab: 0, haze: 0.0, model: None, roofless: false, ceiling: true, size: 1, quality: 1,
             picture: None, progress: None, stopping: false, note: None, knows: false, changed: None, moving: false, asked_for: [0, 0],
         }
     }
@@ -541,7 +557,13 @@ impl App {
 
     /// The light at a point of the picture: one added by hand, or else what's there if it is part of a lamp.
     fn light_at(&self, lens: &Lens, p: egui::Pos2) -> Option<Pick> {
-        let own = self.dials.own.iter().enumerate().filter(|(_, o)| o.shade.is_none()).filter_map(|(i, o)| Some((i, lens.shows(o.at)?.distance(p)))).filter(|o| o.1 < 14.0);
+        let d = lens.ray(p);
+        let wall = self.seen().and_then(|s| s.bvh.hit(lens.eye, d)).map_or(f32::MAX, |h| h.0);
+        let sheet = self.dials.own.iter().enumerate().filter_map(|(i, o)| Some((i, on_panel(o, lens.eye, d)?))).filter(|s| s.1 < wall + 0.05);
+        if let Some((i, _)) = sheet.min_by(|a, b| a.1.total_cmp(&b.1)) {
+            return Some(Pick::Own(i));
+        }
+        let own = self.dials.own.iter().enumerate().filter(|(_, o)| o.shade.is_none() && o.panel.is_none()).filter_map(|(i, o)| Some((i, lens.shows(o.at)?.distance(p)))).filter(|o| o.1 < 14.0);
         if let Some((i, _)) = own.min_by(|a, b| a.1.total_cmp(&b.1)) {
             return Some(Pick::Own(i));
         }
@@ -564,11 +586,14 @@ impl App {
         match p {
             Pick::Found(key) => self.seen()?.fixtures.iter().find(|f| f.key == key).map(|f| (self.names.get(&key).unwrap_or(&f.name).clone(), [f.lo, f.hi])),
             Pick::Own(i) => self.dials.own.get(i).map(|o| {
-                let place = o.shade.as_ref().map_or([o.at; 2], |w| [w.lo, w.hi]);
+                let mut place = o.shade.as_ref().map_or([o.at; 2], |w| [w.lo, w.hi]);
+                if let Some(c) = o.corners() {
+                    place = [c.into_iter().fold(Vec3::INFINITY, Vec3::min), c.into_iter().fold(Vec3::NEG_INFINITY, Vec3::max)];
+                }
                 if !o.name.is_empty() {
                     return (o.name.clone(), place);
                 }
-                let name = |o: &Own| if o.shade.is_some() { "Lamp" } else if o.dial.beam.is_some() { "Spotlight" } else { "Bulb" };
+                let name = |o: &Own| if o.panel.is_some() { "Panel" } else if o.shade.is_some() { "Lamp" } else if o.dial.beam.is_some() { "Spotlight" } else { "Bulb" };
                 let before = self.dials.own[..i].iter().filter(|b| name(b) == name(o)).count();
                 (if before == 0 { name(o).into() } else { format!("{} {}", name(o), before + 1) }, place)
             }),
@@ -590,19 +615,37 @@ impl App {
             if self.click == Click::Look { self.pick = None } else { self.click = Click::Look }
         }
         // the ones added by hand can't be seen otherwise
-        for (i, Own { at, dial: d, .. }) in self.dials.own.iter().enumerate().filter(|(_, o)| o.shade.is_none()) {
+        for (i, Own { at, dial: d, .. }) in self.dials.own.iter().enumerate().filter(|(_, o)| o.shade.is_none() && o.panel.is_none()) {
             if let Some(p) = lens.shows(*at) {
                 let c = if d.on && self.lamps { gel(d) } else { Color32::GRAY };
                 ui.painter().circle(p, if self.pick == Some(Pick::Own(i)) { 8.0 } else { 6.0 }, c, Stroke::new(2.0, Color32::WHITE));
             }
         }
+        // a panel that's off isn't in the picture
+        for c in self.dials.own.iter().filter(|o| !(o.dial.on && self.lamps)).filter_map(Own::corners) {
+            outline(ui, &lens, &c, Stroke::new(1.0, Color32::GRAY));
+        }
         let under = over.filter(|_| self.click == Click::Look).and_then(|p| self.light_at(&lens, p));
         self.under = under;
         for (p, strong_) in [(self.pick, true), (under.or(self.pointed).filter(|u| Some(*u) != self.pick), false)] {
             let Some((name, [lo, hi])) = p.and_then(|p| self.about(p)) else { continue };
-            let Some(b) = lens.covers(lo, hi) else { continue };
-            let b = b.expand(8.0);
-            ui.painter().rect_stroke(b, 6.0, Stroke::new(if strong_ { 2.5 } else { 1.5 }, style::SUN), egui::StrokeKind::Outside);
+            let line = Stroke::new(if strong_ { 2.5 } else { 1.5 }, style::SUN);
+            let own = p.and_then(|p| if let Pick::Own(i) = p { self.dials.own.get(i) } else { None }).filter(|o| o.shade.is_none());
+            let Some(mut b) = lens.covers(lo, hi) else { continue };
+            b = b.expand(8.0);
+            if let Some(c) = own.and_then(Own::corners) {
+                outline(ui, &lens, &c, line);
+            } else {
+                if let Some(o) = own {
+                    b = bulb_box(&lens, o).unwrap_or(b);
+                }
+                ui.painter().rect_stroke(b, if own.is_some() { 0.0 } else { 6.0 }, line, egui::StrokeKind::Middle);
+            }
+            if let Some(o) = own.filter(|_| strong_) {
+                for h in handles(&lens, o) {
+                    ui.painter().rect(egui::Rect::from_center_size(h, egui::Vec2::splat(9.0)), 1.0, Color32::WHITE, Stroke::new(1.5, style::NIGHT), egui::StrokeKind::Middle);
+                }
+            }
             if !strong_ {
                 let words = ui.painter().layout_no_wrap(name, strong(13.0), Color32::WHITE);
                 let at = egui::Rect::from_center_size(egui::pos2(b.center().x, b.top() - 18.0), words.size() + egui::vec2(16.0, 8.0));
@@ -610,7 +653,9 @@ impl App {
                 ui.painter().galley(at.min + egui::vec2(8.0, 4.0), words, Color32::WHITE);
             }
         }
-        if self.click != Click::Look {
+        if self.grab.is_some() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        } else if self.click != Click::Look {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
         } else if under.is_some() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -638,12 +683,20 @@ impl App {
                 shade(s, [eye + to * (t - 0.02).max(0.0), to])
             });
             if let Some((_, within)) = found {
-                self.dials.own.push(Own { at: (within.lo + within.hi) * 0.5, dial: Dial::default(), shade: Some(within), name: String::new() });
+                self.dials.own.push(Own { shade: Some(within.clone()), ..Own::new((within.lo + within.hi) * 0.5, Dial::default()) });
                 (self.pick, self.click) = (Some(Pick::Own(self.dials.own.len() - 1)), Click::Look);
                 self.show_picked();
                 self.touch(false);
                 return;
             }
+        }
+        if self.click == Click::Panel {
+            // not dragged: one of an ordinary size
+            if let Some((on, faces)) = self.seen().and_then(|s| surface(s, eye, to)) {
+                let [u, v] = along(faces);
+                self.add_own(Own { panel: Some([u * 0.4, v * 0.3]), ..Own::new(on + faces * OFF_WALL, Dial::default()) });
+            }
+            return;
         }
         let Some((on, from)) = self.seen().and_then(|s| {
             let on = match s.bvh.hit(eye, to) {
@@ -659,7 +712,7 @@ impl App {
         } else {
             let spot = self.click == Click::Add;
             let dial = if spot { Dial { beam: Some(35.0), aim: Some(on), stops: 1.0, ..Default::default() } } else { Dial::default() };
-            self.dials.own.push(Own { at: from, dial, shade: None, name: String::new() });
+            self.dials.own.push(Own::new(from, dial));
             self.pick = Some(Pick::Own(self.dials.own.len() - 1));
             self.show_picked();
             if spot && self.haze == 0.0 {
@@ -668,6 +721,91 @@ impl App {
         }
         self.click = Click::Look;
         self.touch(false);
+    }
+
+    fn add_own(&mut self, o: Own) {
+        self.dials.own.push(o);
+        (self.pick, self.click) = (Some(Pick::Own(self.dials.own.len() - 1)), Click::Look);
+        self.show_picked();
+        self.touch(false);
+    }
+
+    /// Dragging a light, or the corners of its box; true while that goes on, when the view stays still.
+    fn pull(&mut self, ui: &egui::Ui, r: &egui::Response, space: egui::Rect) -> bool {
+        let lens = Lens::of(&self.camera, space, self.taller(space));
+        if r.drag_started_by(egui::PointerButton::Primary) {
+            self.grab = ui.input(|i| i.pointer.press_origin()).and_then(|p| self.take(&lens, p));
+        }
+        let Some(grab) = self.grab else { return false };
+        let Some(p) = r.interact_pointer_pos().filter(|_| r.dragged_by(egui::PointerButton::Primary)) else {
+            self.grab = None;
+            self.touch(false);
+            return false;
+        };
+        let d = lens.ray(p);
+        match grab {
+            Grab::New(from, faces) => {
+                let Some(to) = on_plane(lens.eye, d, from, faces) else { return true };
+                let made = between(from, to, along(faces));
+                if self.pick.is_none() {
+                    self.dials.own.push(Own { panel: Some(made.1), ..Own::new(made.0, Dial::default()) });
+                    (self.pick, self.click) = (Some(Pick::Own(self.dials.own.len() - 1)), Click::Look);
+                    self.show_picked();
+                } else if let (Some(Pick::Own(i)), o) = (self.pick, made) {
+                    if let Some(own) = self.dials.own.get_mut(i) {
+                        (own.at, own.panel) = (o.0, Some(o.1));
+                    }
+                }
+            }
+            Grab::Corner(i, stays) => {
+                let Some(o) = self.dials.own.get_mut(i) else { return true };
+                if let Some([u, v]) = o.panel {
+                    if let Some(to) = on_plane(lens.eye, d, stays, u.cross(v).normalize_or(Vec3::Z)) {
+                        let (at, sides) = between(stays, to, [u.normalize_or(Vec3::X), v.normalize_or(Vec3::Z)]);
+                        (o.at, o.panel) = (at, Some(sides));
+                    }
+                }
+            }
+            Grab::Size(i, was, far) => {
+                if let Some(o) = self.dials.own.get_mut(i) {
+                    if let Some(m) = lens.shows(o.at) {
+                        o.radius = (was * m.distance(p) / far.max(1.0)).clamp(0.01, 0.5);
+                    }
+                }
+            }
+            Grab::Move(i, held) => {
+                if let Some(o) = self.dials.own.get_mut(i) {
+                    // a panel stays on its wall, anything else as far away as it is
+                    let faces = o.panel.map_or(lens.fwd, |[u, v]| u.cross(v).normalize_or(lens.fwd));
+                    if let Some(to) = on_plane(lens.eye, d, o.at, faces).filter(|to| to.distance(lens.eye) < 200.0) {
+                        o.at = to + held;
+                    }
+                }
+            }
+        }
+        self.touch(true);
+        true
+    }
+
+    /// What there is to drag at a point of the picture.
+    fn take(&mut self, lens: &Lens, p: egui::Pos2) -> Option<Grab> {
+        let d = lens.ray(p);
+        if self.click == Click::Panel {
+            let (on, faces) = surface(self.seen()?, lens.eye, d)?;
+            self.pick = None;
+            return Some(Grab::New(on + faces * OFF_WALL, faces));
+        }
+        let Some(Pick::Own(i)) = self.pick.filter(|_| self.click == Click::Look) else { return None };
+        let o = self.dials.own.get(i).filter(|o| o.shade.is_none())?;
+        if let Some(h) = handles(lens, o).into_iter().position(|h| h.distance(p) < 11.0) {
+            return Some(match o.corners() {
+                Some(c) => Grab::Corner(i, c[(h + 2) % 4]),
+                None => Grab::Size(i, o.radius, lens.shows(o.at)?.distance(p)),
+            });
+        }
+        let faces = o.panel.map_or(lens.fwd, |[u, v]| u.cross(v).normalize_or(lens.fwd));
+        let over = if o.panel.is_some() { on_panel(o, lens.eye, d).is_some() } else { bulb_box(lens, o)?.expand(4.0).contains(p) };
+        over.then(|| on_plane(lens.eye, d, o.at, faces).map(|on| Grab::Move(i, o.at - on))).flatten()
     }
 
     fn dial(&self, p: Pick) -> Option<Dial> {
@@ -757,7 +895,7 @@ impl App {
             return;
         };
         let was = d;
-        let mut moving = false;
+        let (mut moving, mut sized) = (false, false);
         ui.add(egui::Label::new(RichText::new(name).font(strong(15.0))).truncate());
         ui.add_enabled_ui(d.on && self.lamps, |ui| {
             if slider(ui, "Brightness", &mut d.stops, -4.0..=4.0, 0.1, signed) {
@@ -770,6 +908,25 @@ impl App {
             let gel = d.colour.and_then(|c| style::GELS.iter().position(|g| linear(g.1) == c)).unwrap_or(0);
             if let Some(i) = style::gels(ui, gel) {
                 d.colour = (i > 0).then(|| linear(style::GELS[i].1));
+            }
+            if let Pick::Own(i) = pick {
+                let o = &mut self.dials.own[i];
+                if let Some([u, v]) = &mut o.panel {
+                    for (name, side) in [("Width", u), ("Height", v)] {
+                        let mut long = side.length() * 2.0;
+                        if slider(ui, name, &mut long, 0.1..=5.0, 0.05, |v| format!("{v:.2} m")) {
+                            *side = side.normalize_or(Vec3::X) * long * 0.5;
+                            sized = true;
+                        }
+                    }
+                    return;
+                }
+                if o.shade.is_none() {
+                    let mut wide = o.radius * 200.0;
+                    if slider(ui, "Size", &mut wide, 2.0..=100.0, 1.0, |v| format!("{v:.0} cm")) {
+                        (o.radius, sized) = (wide / 200.0, true);
+                    }
+                }
             }
             ui.add_space(4.0);
             let mut spot = usize::from(d.beam.is_some());
@@ -786,6 +943,9 @@ impl App {
                 }
             }
         });
+        if sized {
+            self.touch(true);
+        }
         if d != was {
             self.turn_dial(d);
             self.touch(moving);
@@ -856,7 +1016,9 @@ impl App {
             }
         }
         if !self.saving() {
-            self.look_around(ui, &r, frame);
+            if !self.pull(ui, &r, space) {
+                self.look_around(ui, &r, frame);
+            }
             self.lights(ui, &r, space);
             let say = match self.click {
                 Click::Look if self.seen().is_some_and(|s| !s.fixtures.is_empty()) => "Drag to look around, scroll to walk, click a lamp to change it",
@@ -864,6 +1026,7 @@ impl App {
                 Click::Lamp => "Click the lampshade to light up",
                 Click::Bulb => "Click what the bulb should hang over",
                 Click::Aim => "Click what it should shine on",
+                Click::Panel => "Drag out a rectangle on a wall, a ceiling or the floor",
                 Click::Add => "Click what the new spotlight should shine on",
             };
             let shown = ui.ctx().animate_bool_with_time(egui::Id::unique("how to look round"), !self.knows || self.click != Click::Look, 0.4);
@@ -991,6 +1154,67 @@ fn beside(s: &Scene, p: Vec3) -> Vec3 {
     }
     let near = Vec3::splat(((hi - lo).max_element() * 0.25).clamp(0.5, 5.0));
     p.clamp(lo - near, hi + near).with_z(p.z)
+}
+
+/// How far a panel is from what it's on.
+const OFF_WALL: f32 = 0.03;
+
+/// What a ray meets, and which way that faces (this way).
+fn surface(s: &Scene, o: Vec3, d: Vec3) -> Option<(Vec3, Vec3)> {
+    let (t, i) = s.bvh.hit(o, d)?;
+    let n = s.bvh.tris[i].e1.cross(s.bvh.tris[i].e2).normalize_or(-d);
+    Some((o + d * t, if n.dot(d) > 0.0 { -n } else { n }))
+}
+
+/// Across and up on something that faces so: their cross product is the way it faces.
+fn along(faces: Vec3) -> [Vec3; 2] {
+    let u = Vec3::Z.cross(faces).try_normalize().unwrap_or(Vec3::X);
+    [u, faces.cross(u)]
+}
+
+fn on_plane(o: Vec3, d: Vec3, at: Vec3, faces: Vec3) -> Option<Vec3> {
+    let t = (at - o).dot(faces) / d.dot(faces);
+    (t.is_finite() && t > 0.01).then(|| o + d * t)
+}
+
+/// The panel with two corners across from each other: its middle, and half its edges.
+fn between(a: Vec3, b: Vec3, [u, v]: [Vec3; 2]) -> (Vec3, [Vec3; 2]) {
+    let side = |w: Vec3| {
+        let long = (b - a).dot(w);
+        // (never so thin that it can't be taken hold of)
+        long.abs().clamp(0.05, 20.0) * if long < 0.0 { -1.0 } else { 1.0 }
+    };
+    let (x, y) = (side(u), side(v));
+    (a + u * (x * 0.5) + v * (y * 0.5), [u * (x.abs() * 0.5), v * (y.abs() * 0.5)])
+}
+
+/// How far along a ray a panel is, if it's on it.
+fn on_panel(o: &Own, from: Vec3, d: Vec3) -> Option<f32> {
+    let [u, v] = o.panel?;
+    let p = on_plane(from, d, o.at, u.cross(v).normalize_or(Vec3::Z))?;
+    let part = |w: Vec3| (p - o.at).dot(w).abs() / w.length_squared().max(1e-9);
+    (part(u) <= 1.0 && part(v) <= 1.0).then(|| p.distance(from))
+}
+
+/// The box of a bulb, or of a spotlight's: round it, and never too small to hold.
+fn bulb_box(lens: &Lens, o: &Own) -> Option<egui::Rect> {
+    let m = lens.shows(o.at)?;
+    let beside = lens.shows(o.at + lens.right.normalize() * o.radius)?;
+    Some(egui::Rect::from_center_size(m, egui::Vec2::splat(2.0 * m.distance(beside).max(15.0))))
+}
+
+/// What to pull to change its size, in the order of `Own::corners`.
+fn handles(lens: &Lens, o: &Own) -> Vec<egui::Pos2> {
+    match o.corners() {
+        Some(c) => c.into_iter().map(|c| lens.shows(c)).collect::<Option<_>>().unwrap_or_default(),
+        None => bulb_box(lens, o).map_or(vec![], |b| vec![b.left_bottom(), b.right_bottom(), b.right_top(), b.left_top()]),
+    }
+}
+
+fn outline(ui: &egui::Ui, lens: &Lens, corners: &[Vec3; 4], line: Stroke) {
+    if let Some(p) = corners.iter().map(|c| lens.shows(*c)).collect::<Option<Vec<_>>>() {
+        ui.painter().add(egui::Shape::closed_line(p, line));
+    }
 }
 
 /// Where to hang a light that shines on `on`, seen along `to`: over it, or leaning as little as it must for nothing to be in
@@ -1341,6 +1565,69 @@ mod tests {
             assert!(app.click == *click && app.lamps);
             assert!(frame(&mut app, vec![])(KINDS[i].1).is_none(), "the list closes");
         }
+    }
+
+    /// Lights are moved and sized by their boxes, panels are dragged out, and the view stays where it was.
+    #[test]
+    fn boxes_are_dragged() {
+        let ctx = egui::Context::default();
+        style::dress(&ctx);
+        let (ask, _asked) = std::sync::mpsc::channel();
+        let (_tell, told) = std::sync::mpsc::channel();
+        let mut app = App::new(&ctx, ask, told);
+        let m = crate::model::open(Path::new("scene/room.sketchcraft")).unwrap();
+        app.camera = sketchcraft::render::camera_for(&m, &sketchcraft::render::RenderOpts { view: m.views[0].name.clone(), ..Default::default() }).into();
+        app.model = Some(Plain::of(crate::build::scene(&crate::model::read(&m, app.camera.eye.as_dvec3()))));
+        app.picture = Some(ctx.load_texture("t", egui::ColorImage::filled([160, 90], Color32::GRAY), TextureOptions::LINEAR));
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(960.0, 700.0));
+        let frame = |app: &mut App, events: Vec<egui::Event>| {
+            let _ = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| app.stage(ui));
+        };
+        let drag = |app: &mut App, from: egui::Pos2, to: egui::Pos2| {
+            let press = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            frame(app, vec![egui::Event::PointerMoved(from)]);
+            frame(app, vec![press(from, true)]);
+            for i in 1..=8 {
+                frame(app, vec![egui::Event::PointerMoved(from + (to - from) * (i as f32 / 8.0))]);
+            }
+            frame(app, vec![press(to, false)]);
+            frame(app, vec![]);
+        };
+        frame(&mut app, vec![]);
+        let (lens, eye, target) = (Lens::of(&app.camera, screen, app.taller(screen)), app.camera.eye, app.camera.target);
+        // out on the wall over the sofa
+        app.click = Click::Panel;
+        let (a, b) = (egui::pos2(520.0, 180.0), egui::pos2(640.0, 250.0));
+        drag(&mut app, a, b);
+        assert_eq!(app.dials.own.len(), 1);
+        let c = app.dials.own[0].corners().unwrap().map(|c| lens.shows(c).unwrap());
+        assert!(c.iter().any(|c| c.distance(a) < 3.0) && c.iter().any(|c| c.distance(b) < 3.0), "{c:?}");
+        let [u, v] = app.dials.own[0].panel.unwrap();
+        assert!(u.cross(v).dot(eye - app.dials.own[0].at) > 0.0, "it shines this way");
+        // bigger, by the corner; then along the wall
+        let (h, far) = c.iter().enumerate().max_by(|a, b| (a.1.x + a.1.y).total_cmp(&(b.1.x + b.1.y))).unwrap();
+        let stays = app.dials.own[0].corners().unwrap()[(h + 2) % 4];
+        drag(&mut app, *far, *far + egui::vec2(60.0, 30.0));
+        let bigger = app.dials.own[0].clone();
+        assert!(bigger.panel.unwrap()[0].length() > u.length() * 1.2 && bigger.corners().unwrap().iter().any(|c| c.distance(stays) < 1e-3));
+        let middle = lens.shows(bigger.at).unwrap();
+        drag(&mut app, middle, middle + egui::vec2(-40.0, 20.0));
+        let moved = &app.dials.own[0];
+        assert!(lens.shows(moved.at).unwrap().distance(middle + egui::vec2(-40.0, 20.0)) < 2.0 && moved.panel == bigger.panel);
+        assert!((moved.at - bigger.at).dot(u.cross(v).normalize()).abs() < 1e-3, "still on the wall");
+        // a bulb: by its middle, and by its corner
+        app.add_own(Own::new(Vec3::new(2.6, 2.4, 1.6), Dial::default()));
+        let at = lens.shows(app.dials.own[1].at).unwrap();
+        drag(&mut app, at, at + egui::vec2(50.0, 0.0));
+        let at = lens.shows(app.dials.own[1].at).unwrap() - egui::vec2(50.0, 0.0) - at.to_vec2();
+        assert!(at.to_vec2().length() < 2.0);
+        let corner = bulb_box(&lens, &app.dials.own[1]).unwrap().right_bottom();
+        drag(&mut app, corner, corner + egui::vec2(40.0, 40.0));
+        assert!(app.dials.own[1].radius > 0.06, "{}", app.dials.own[1].radius);
+        assert!(app.camera.eye == eye && app.camera.target == target);
+        // anywhere else it's the view that turns
+        drag(&mut app, egui::pos2(300.0, 600.0), egui::pos2(360.0, 600.0));
+        assert!(app.camera.target != target && app.dials.own.len() == 2);
     }
 
     /// In the list: a click picks, the switch at the end of the row turns off only that one.

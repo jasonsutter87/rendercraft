@@ -76,6 +76,10 @@ pub enum Lamp {
     Ball { at: Vec3, radius: f32, light: Vec3 },
     /// the same, but only toward `to`, as far from it as an angle with this cosine
     Beam { at: Vec3, radius: f32, to: Vec3, cos: f32, light: Vec3 },
+    /// a bare bulb, which is seen itself though it isn't in the scene
+    Globe { at: Vec3, radius: f32, light: Vec3 },
+    /// a glowing sheet, seen too, from a corner along two edges: it shines to the side their cross product points to
+    Panel { a: Vec3, e1: Vec3, e2: Vec3, light: Vec3 },
     /// a glowing triangle (which is also in the scene): how bright its face is
     Face { a: Vec3, e1: Vec3, e2: Vec3, light: Vec3 },
 }
@@ -84,9 +88,9 @@ impl Lamp {
     /// All the light it gives, to choose between them by.
     pub fn power(&self) -> f32 {
         match self {
-            Lamp::Ball { light, .. } => crate::look::luminance(*light) * 4.0 * std::f32::consts::PI,
+            Lamp::Ball { light, .. } | Lamp::Globe { light, .. } => crate::look::luminance(*light) * 4.0 * std::f32::consts::PI,
             Lamp::Beam { light, cos, .. } => crate::look::luminance(*light) * 2.0 * std::f32::consts::PI * (1.0 - cos),
-            Lamp::Face { e1, e2, light, .. } => crate::look::luminance(*light) * e1.cross(*e2).length() * std::f32::consts::PI,
+            Lamp::Panel { e1, e2, light, .. } | Lamp::Face { e1, e2, light, .. } => crate::look::luminance(*light) * e1.cross(*e2).length() * std::f32::consts::PI,
         }
     }
 }

@@ -451,7 +451,7 @@ mod tests {
         let bright = shown("bright", set(&[(table.key, Dial { stops: 3.0, ..d })]), 0.0, sun::NIGHT);
         let smoky = shown("smoky", set(&[]), 0.1, sun::NIGHT);
         let top = Vec3::new(2.4, 2.6, 2.3);
-        let spot = |at: Vec3, colour| Own { at, dial: Dial { beam: Some(34.0), aim: Some(Vec3::new(2.6, 2.4, 0.4)), colour: Some(colour), stops: 2.0, ..d }, shade: None, name: String::new() };
+        let spot = |at: Vec3, colour| Own::new(at, Dial { beam: Some(34.0), aim: Some(Vec3::new(2.6, 2.4, 0.4)), colour: Some(colour), stops: 2.0, ..d });
         let off2 = Dial { on: false, ..d };
         let staged = Dials { set: [(floor.key, off2), (table.key, off2)].into(), own: vec![spot(top, Vec3::new(1.0, 0.05, 0.3)), spot(top - Vec3::X * 1.6, Vec3::new(0.05, 0.25, 1.0)), spot(top + Vec3::X * 1.6, Vec3::new(1.0, 0.5, 0.05))] };
         let stagey = shown("stage", staged, 0.12, sun::NIGHT);
@@ -466,10 +466,17 @@ mod tests {
         let found = [Some(aim(Vec3::new(2.4, 2.5, 0.47))), vase].into_iter().flatten().find_map(|ray| shade(s, ray)).expect("something small");
         let (tris, within) = found;
         assert!(tris.len() > 4 && (within.hi - within.lo).max_element() < 1.5);
-        let own = Own { at: (within.lo + within.hi) * 0.5, dial: Dial { stops: 2.0, ..d }, shade: Some(within), name: String::new() };
+        let own = Own { shade: Some(within.clone()), ..Own::new((within.lo + within.hi) * 0.5, Dial { stops: 2.0, ..d }) };
         let glows = shown("bulb", Dials { own: vec![own], ..Default::default() }, 0.0, sun::NIGHT);
         assert!((glows - usual).length() > 0.3, "{glows} {usual}");
         shown("lamp-beam", set(&[(table.key, Dial { beam: Some(60.0), ..d })]), 0.0, sun::NIGHT);
+        // a panel on the back wall shines into the room, and is seen; turned round it does neither
+        let sheet = |u: Vec3| Dials { own: vec![Own { panel: Some([u, Vec3::Z * 0.3]), ..Own::new(Vec3::new(3.2, 4.3, 1.5), d) }], ..Default::default() };
+        let on = shown("panel", sheet(Vec3::X * 0.5), 0.0, sun::NIGHT);
+        let away = shown("panel-away", sheet(Vec3::X * -0.5), 0.0, sun::NIGHT);
+        assert!((on - away).length() > 2.0, "{on} {away}");
+        let globe = shown("globe", Dials { own: vec![Own { radius: 0.12, ..Own::new(Vec3::new(2.6, 2.4, 1.5), d) }], ..Default::default() }, 0.0, sun::NIGHT);
+        assert!(globe.length() > usual.length() * 1.05);
         // and back again
         assert!((shown("again", set(&[]), 0.0, sun::NIGHT) - usual).length() < 0.5);
     }
