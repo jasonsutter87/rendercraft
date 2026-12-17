@@ -1,9 +1,11 @@
 //! The tracer's side of the graphics card: sends the scene, and asks for samples a piece at a time (the card also draws the
 //! screen, and Windows stops one that is busy for 2 seconds). Grown from SketchCraft's pt/gpu.rs.
 
-use super::{Camera, Kind, Lamp, Light, Scene, Shot, Sums};
+use super::lights::{self, Dials, MOST_OWN};
+use super::{Camera, Kind, Lamp, Light, Mat, Scene, Shot, Sums};
 use anyhow::{bail, ensure, Context, Result};
 use glam::{Vec3, Vec4};
+use std::cell::{Cell, RefCell};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -29,7 +31,9 @@ pub struct Uploaded {
     tables: [wgpu::Buffer; 5],
     triangles: u32,
     /// how many, and where in the table of materials
-    lamps: [u32; 2],
+    lamps: [Cell<u32>; 2],
+    /// how the lights are set
+    dials: RefCell<Dials>,
 }
 
 /// A picture being drawn.
@@ -67,6 +71,35 @@ fn bytes(v: &[[f32; 4]]) -> Vec<u8> {
 }
 fn v4(v: Vec3, w: f32) -> [f32; 4] {
     [v.x, v.y, v.z, w]
+}
+
+/// A material as the shader reads it, in a table that starts with `of` of them.
+fn mat_rows(m: &Mat, of: usize) -> [[f32; 4]; 4] {
+    let pic = |i: Option<u32>| bits(i.map_or(NONE, |i| of as u32 * 4 + i));
+    let kind = match m.kind {
+        Kind::Solid => 0,
+        Kind::Glass => 1,
+        Kind::Light => 2,
+    };
+    [v4(m.color, m.rough), [m.metal, bits(kind), pic(m.picture), m.bumps], [pic(m.rough_map), pic(m.metal_map), pic(m.normal_map), m.through], [m.sheen, m.glow, 0.0, 0.0]]
+}
+
+/// The lamps that shine, as the shader reads them, and how many.
+fn lamp_rows(of: &[Lamp]) -> (u32, Vec<[f32; 4]>) {
+    let lamps: Vec<(&Lamp, f32)> = of.iter().map(|l| (l, l.power())).filter(|l| l.1 > 0.0 && l.1.is_finite()).collect();
+    let all: f32 = lamps.iter().map(|l| l.1).sum();
+    let mut so_far = 0.0;
+    let rows = lamps.iter().enumerate().flat_map(|(i, (l, power))| {
+        let chance = power / all;
+        so_far = if i + 1 == lamps.len() { 2.0 } else { so_far + chance };
+        match l {
+            Lamp::Ball { at, radius, light } => [v4(*at, 0.0), v4(Vec3::X, so_far), v4(Vec3::Y, chance), v4(*light, *radius)],
+            Lamp::Beam { at, radius, to, cos, light } => [v4(*at, 2.0), v4(*to, so_far), [*cos, 0.0, 0.0, chance], v4(*light, *radius)],
+            Lamp::Face { a, e1, e2, light } => [v4(*a, 1.0), v4(*e1, so_far), v4(*e2, chance), v4(*light, e1.cross(*e2).length() * 0.5)],
+        }
+    });
+    let rows = rows.collect();
+    (lamps.len() as u32, rows)
 }
 
 impl Card {
@@ -124,17 +157,7 @@ impl Card {
         });
         let corners: Vec<[f32; 4]> = corners.collect();
         // the pictures' places come after the materials (4 entries each) in the same table
-        let first = s.mats.len() as u32 * 4;
-        let pic = |i: Option<u32>| bits(i.map_or(NONE, |i| first + i));
-        let mut mats: Vec<[f32; 4]> = Vec::new();
-        for m in &s.mats {
-            let kind = match m.kind {
-                Kind::Solid => 0,
-                Kind::Glass => 1,
-                Kind::Light => 2,
-            };
-            mats.extend([v4(m.color, m.rough), [m.metal, bits(kind), pic(m.picture), m.bumps], [pic(m.rough_map), pic(m.metal_map), pic(m.normal_map), m.through], [m.sheen, m.glow, 0.0, 0.0]]);
-        }
+        let mut mats: Vec<[f32; 4]> = s.mats.iter().flat_map(|m| mat_rows(m, s.mats.len())).collect();
         let mut at = 0u32;
         let mut texels: Vec<u8> = Vec::new();
         for p in &s.pictures {
@@ -144,21 +167,33 @@ impl Card {
             texels.extend(p.px.iter().flat_map(|c| [part(c.x), part(c.y), part(c.z), 0]).flat_map(u16::to_le_bytes));
         }
         let lamps_at = mats.len() as u32;
-        let lamps: Vec<(&Lamp, f32)> = s.lamps.iter().map(|l| (l, l.power())).filter(|l| l.1 > 0.0 && l.1.is_finite()).collect();
-        let all: f32 = lamps.iter().map(|l| l.1).sum();
-        let mut so_far = 0.0;
-        for (i, (l, power)) in lamps.iter().enumerate() {
-            let chance = power / all;
-            so_far = if i + 1 == lamps.len() { 2.0 } else { so_far + chance };
-            mats.extend(match l {
-                Lamp::Ball { at, radius, light } => [v4(*at, 0.0), v4(Vec3::X, so_far), v4(Vec3::Y, chance), v4(*light, *radius)],
-                Lamp::Face { a, e1, e2, light } => [v4(*a, 1.0), v4(*e1, so_far), v4(*e2, chance), v4(*light, e1.cross(*e2).length() * 0.5)],
-            });
-        }
+        let (lamps, rows) = lamp_rows(&s.lamps);
+        mats.extend(rows);
+        // (room for all of them, and for those added by hand)
+        mats.resize(lamps_at as usize + (s.lamps.len() + MOST_OWN) * 4, [0.0; 4]);
         let st = wgpu::BufferUsages::STORAGE;
         let tables = [self.buffer(&bytes(&nodes), st)?, self.buffer(&bytes(&tris), st)?, self.buffer(&bytes(&corners), st)?, self.buffer(&bytes(&mats), st)?, self.buffer(&texels, st)?];
         self.fine()?;
-        Ok(Uploaded { tables, triangles: s.bvh.tris.len() as u32, lamps: [lamps.len() as u32, lamps_at] })
+        Ok(Uploaded { tables, triangles: s.bvh.tris.len() as u32, lamps: [Cell::new(lamps), Cell::new(lamps_at)], dials: Default::default() })
+    }
+
+    /// Sets the lights of a scene that's already there.
+    pub fn relight(&self, up: &Uploaded, s: &Scene, to: &Dials) -> Result<()> {
+        if *up.dials.borrow() == *to {
+            return Ok(());
+        }
+        let table = &up.tables[3];
+        for (i, m) in s.mats.iter().enumerate().filter(|(_, m)| m.fixture.is_some()) {
+            let now = lights::glowing(m, s, to);
+            self.queue.write_buffer(table, i as u64 * 64, &bytes(&mat_rows(now.as_ref().unwrap_or(m), s.mats.len())));
+        }
+        let (n, rows) = lamp_rows(&lights::lamps(s, to));
+        if n > 0 {
+            self.queue.write_buffer(table, up.lamps[1].get() as u64 * 16, &bytes(&rows));
+        }
+        up.lamps[0].set(n);
+        *up.dials.borrow_mut() = to.clone();
+        self.fine()
     }
 
     pub fn start(&self, up: &Uploaded, camera: &Camera, light: &Light, shot: &Shot) -> Result<Job<'_>> {
@@ -183,10 +218,10 @@ impl Card {
             v4(up_, light.sky),
             v4(light.sun.normalize(), (light.sun_size.to_radians() * 0.5).cos()),
             v4(light.sun_strength, shot.cap),
-            [light.air, 0.0, 0.0, 0.0],
+            [light.air, light.haze, 0.0, 0.0],
         ];
         let lens = [camera.lens, camera.focus.unwrap_or(camera.eye.distance(camera.target)).max(0.01), 0.0, bits(up.triangles)];
-        let fixed = [fixed, vec![lens, [bits(if light.lamps { up.lamps[0] } else { 0 }), bits(up.lamps[1]), light.dark, 0.0]]].concat();
+        let fixed = [fixed, vec![lens, [bits(if light.lamps { up.lamps[0].get() } else { 0 }), bits(up.lamps[1].get()), light.dark, 0.0]]].concat();
         self.fine()?;
         Ok(Job { card: self, group, params, sums, back, fixed, shot: shot.clone(), samples: 0, pace: 20_000.0 })
     }
@@ -270,7 +305,7 @@ mod tests {
                 corners.push(Corners { normals: [e1.cross(e2).normalize(); 3], uv: Default::default() });
             }
         }
-        let up = card.upload(&Scene { bvh: Bvh::build(tris), lamps, things: vec![], corners, mats, pictures: vec![] }).unwrap();
+        let up = card.upload(&Scene { bvh: Bvh::build(tris), lamps, things: vec![], lamp_of: vec![], fixtures: vec![], part_of: vec![], corners, mats, pictures: vec![] }).unwrap();
         let mut job = card.start(&up, &camera, &light, &Shot { width: 32, height: 32, bounces: 40, cap: f32::MAX }).unwrap();
         job.add(256).unwrap();
         let s = job.sums().unwrap();

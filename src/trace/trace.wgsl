@@ -7,7 +7,7 @@ struct Params {
   up: vec4f,       // w: the sky's strength
   sun: vec4f,      // w: cosine of half the angle it covers
   sun_e: vec4f,    // w: the most light one path may bring (keeps bright specks out)
-  air: vec4f,      // x: how far one sees through the haze (metres)
+  air: vec4f,      // x: how far one sees through the haze (metres); y: how much light a metre of smoke near by catches
   size: vec4u,     // width, height, bounces, seed
   job: vec4u,      // first row, rows, first sample, samples
   lens: vec4f,     // radius, distance in focus, _, triangles (bits)
@@ -267,14 +267,14 @@ fn sky(d: vec3f) -> vec3f {
 }
 
 // ---- lamps: 4 entries each in `mats`
-//   a point, or a triangle's corner; its kind (0: a small ball, 1: a triangle)
-//   a triangle's edge;  the chance of this one or an earlier one
-//   its other edge;     the chance of this one
+//   a point, or a triangle's corner; its kind (0: a small ball, 1: a triangle, 2: a ball that shines one way)
+//   a triangle's edge, or which way;  the chance of this one or an earlier one
+//   its other edge, or the cosine of half the beam (x);  the chance of this one
 //   how bright;         a ball's radius, or a triangle's area
 struct Lit { to: vec3f, far: f32, light: vec3f }
 
-/// light from one lamp, chosen by how strong they are, falling on `p`
-fn lamp(p: vec3f) -> Lit {
+/// one of the lamps, chosen by how strong they are
+fn which_lamp() -> u32 {
   let goal = rnd();
   var lo = 0u;
   var hi = P.lamps.x - 1u;
@@ -282,19 +282,29 @@ fn lamp(p: vec3f) -> Lit {
     let mid = (lo + hi) / 2u;
     if (mats[P.lamps.y + 4u * mid + 1u].w <= goal) { lo = mid + 1u; } else { hi = mid; }
   }
-  let at = P.lamps.y + 4u * lo;
+  return P.lamps.y + 4u * lo;
+}
+
+/// its light, falling on `p`
+fn lamp(at: u32, p: vec3f) -> Lit {
   let a = mats[at];
   let e1 = mats[at + 1u].xyz;
   let e2 = mats[at + 2u];
   let l = mats[at + 3u];
-  if (a.w < 0.5) {
+  if (a.w != 1.0) {
     // anywhere in the ball, so its shadows are soft
     let z = rnd() * 2.0 - 1.0;
     let turn = TAU * rnd();
     let flat_r = sqrt(max(1.0 - z * z, 0.0));
     let v = a.xyz + vec3f(flat_r * cos(turn), flat_r * sin(turn), z) * l.w - p;
     let d = max(length(v), 1e-4);
-    return Lit(v / d, d - 1e-3, l.xyz / (max(d * d, l.w * l.w) * e2.w));
+    var part = 1.0;
+    if (a.w > 1.5) {
+      // softer toward the edge of the beam
+      let off = dot(e1, -v / d);
+      part = smoothstep(e2.x, mix(e2.x, 1.0, 0.35), off);
+    }
+    return Lit(v / d, d - 1e-3, l.xyz * (part / (max(d * d, l.w * l.w) * e2.w)));
   }
   let r = sqrt(rnd());
   let u = rnd();
@@ -312,6 +322,35 @@ fn capped(l: vec3f) -> vec3f {
   return l * select(1.0, P.sun_e.w / top, top > P.sun_e.w);
 }
 
+/// What the smoke between here and `far` sends this way: light from the sun and from a lamp, once scattered.
+fn smoke(o: vec3f, d: vec3f, far: f32) -> vec3f {
+  var got = vec3f(0.0);
+  let some = P.air.y / (4.0 * PI);
+  if (max(P.sun_e.x, max(P.sun_e.y, P.sun_e.z)) > 0.0) {
+    let t = rnd() * far;
+    got += P.sun_e.xyz * (some * far * exp(-P.air.y * t) * visible(o + d * t, P.sun.xyz, FAR));
+  }
+  if (P.lamps.x > 0u) {
+    // more often near the lamp, where it's brightest
+    let at = which_lamp();
+    var m = mats[at].xyz;
+    if (mats[at].w == 1.0) { m += (mats[at + 1u].xyz + mats[at + 2u].xyz) / 3.0; }
+    let near = dot(m - o, d);
+    let h = max(length(m - o - d * near), 0.02);
+    let a = atan(-near / h);
+    let b = atan((far - near) / h);
+    let x = h * tan(mix(a, b, rnd()));
+    let t = clamp(near + x, 0.0, far);
+    let l = lamp(at, o + d * t);
+    let one = l.light * (some * exp(-P.air.y * t) * (b - a) * (h * h + x * x) / h);
+    if (l.far > 0.0 && max(one.x, max(one.y, one.z)) > 1e-8) { got += one * visible(o + d * t, l.to, l.far); }
+  }
+  return got;
+}
+
+/// Smoke doesn't reach further than this.
+const SMOKE: f32 = 30.0;
+
 fn trace(o0: vec3f, d0: vec3f) -> Path {
   var o = o0;
   var d = d0;
@@ -324,6 +363,11 @@ fn trace(o0: vec3f, d0: vec3f) -> Path {
     let hit = closest(o, d, FAR, false);
     var s: Surf;
     let t = hit.t;
+    if (first && P.air.y > 0.0) {
+      let far = min(t, SMOKE);
+      out.light += capped(beta * smoke(o, d, far));
+      beta *= exp(-P.air.y * far);
+    }
     if (hit.tri != NONE) {
       s = surface(hit, d);
       if (P.air.x > 0.0 && t > 30.0) {
@@ -386,7 +430,7 @@ fn trace(o0: vec3f, d0: vec3f) -> Path {
       }
     }
     if (P.lamps.x > 0u) {
-      let l = lamp(p);
+      let l = lamp(which_lamp(), p);
       let side = select(-1.0, 1.0, dot(s.n, l.to) > 0.0);
       let ci = dot(s.ns, l.to) * side;
       if (ci > 0.0 && l.far > 0.0 && (side > 0.0 || s.through > 0.0)) {

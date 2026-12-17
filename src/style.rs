@@ -279,6 +279,30 @@ pub fn view(ui: &mut Ui, name: &str, picture: Option<&TextureHandle>, on: bool) 
     if cut { r.on_hover_text(name) } else { r }
 }
 
+/// Colours for a light, as small dots to choose from. The first is white, as warm as it's set.
+pub const GELS: [(&str, [u8; 3]); 7] = [("White", [255, 244, 224]), ("Red", [255, 40, 30]), ("Amber", [255, 150, 20]), ("Green", [40, 220, 70]), ("Blue", [40, 90, 255]), ("Purple", [150, 50, 255]), ("Pink", [255, 60, 150])];
+
+pub fn gels(ui: &mut Ui, at: usize) -> Option<usize> {
+    let c = colours(ui);
+    let mut to = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = (WIDE - 24.0 * GELS.len() as f32) / (GELS.len() - 1) as f32;
+        for (i, (name, [r, g, b])) in GELS.iter().enumerate() {
+            let (rect, r_) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::click());
+            r_.widget_info(|| WidgetInfo::selected(Role::RadioButton, ui.is_enabled(), i == at, *name));
+            ui.painter().circle(rect.center(), 9.0, Color32::from_rgb(*r, *g, *b), Stroke::new(1.0, c.control));
+            if i == at {
+                ui.painter().circle_stroke(rect.center(), 11.5, Stroke::new(2.0, c.brand));
+            }
+            focus(ui, &r_);
+            if r_.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(*name).clicked() {
+                to = Some(i);
+            }
+        }
+    });
+    to
+}
+
 pub fn heading(ui: &mut Ui, text: &str) {
     ui.add_space(10.0);
     ui.label(RichText::new(text).font(strong(15.0)));

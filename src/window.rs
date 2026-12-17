@@ -1,9 +1,9 @@
 //! The window: the picture, drawn as you look around in it, and the few things worth changing beside it.
 
-use crate::studio::{self, Ask, Tell, Wish};
+use crate::studio::{self, Ask, Plain, Tell, Wish};
 use crate::style::{self, button, colours, heading, hint, strong, Art, WIDE};
 use crate::sun;
-use crate::trace::{Camera, Light};
+use crate::trace::{Camera, Dial, Dials, Fixture, Light, Scene, MOST_OWN};
 use eframe::egui::{self, Align, Color32, Layout, RichText, Sense, Stroke, TextureHandle, TextureOptions};
 use glam::{Quat, Vec3};
 use std::path::{Path, PathBuf};
@@ -18,6 +18,25 @@ const EXAMPLE: &[u8] = include_bytes!("../scene/room.sketchcraft");
 /// Times to see it at, and how high the sun is then; by day, wherever is good.
 const TIMES: [(&str, f32); 3] = [("Day", 0.0), ("Dusk", -5.0), ("Night", sun::NIGHT)];
 const QUALITIES: [(&str, u32, &str); 3] = [("Draft", 8, "Quick, with a little grain"), ("Good", 32, "Right for most pictures"), ("Best", 128, "The cleanest, and the slowest")];
+
+/// One of the lights.
+#[derive(Clone, Copy, PartialEq)]
+enum Pick {
+    /// one that came with the model, by its key
+    Found(u64),
+    /// one put there by hand
+    Own(usize),
+}
+
+/// What the next click in the picture is for.
+#[derive(Clone, Copy, PartialEq)]
+enum Click {
+    Look,
+    /// where the light that's picked should shine
+    Aim,
+    /// what a new light should shine on
+    Add,
+}
 
 enum Note {
     Saved(PathBuf),
@@ -43,6 +62,13 @@ struct App {
     /// in stops
     brighter: f32,
     lamps: bool,
+    /// how each is set, the one being changed, and what a click does
+    dials: Dials,
+    pick: Option<Pick>,
+    click: Click,
+    /// smoke in the air, 0..100
+    haze: f32,
+    model: Option<Plain>,
     /// it has a room drawn without a ceiling; and whether to give it one
     roofless: bool,
     ceiling: bool,
@@ -72,12 +98,7 @@ pub fn open(model: Option<PathBuf>) -> anyhow::Result<()> {
             ctx.request_repaint();
             heard
         });
-        let mut app = App {
-            art: Art::load(&cc.egui_ctx), ask, told, name: None, opening: false, waiting: false, views: vec![], small: vec![], view: None,
-            camera: Camera { eye: Vec3::ZERO, target: Vec3::Y, fov: 45.0, lens: 0.0, focus: None },
-            sun: [135.0, 35.0], brighter: 0.0, lamps: true, roofless: false, ceiling: true, size: 1, quality: 1,
-            picture: None, progress: None, stopping: false, note: None, knows: false, changed: None, moving: false, asked_for: [0, 0],
-        };
+        let mut app = App::new(&cc.egui_ctx, ask, told);
         if let Some(m) = model {
             app.load(m);
         }
@@ -87,8 +108,18 @@ pub fn open(model: Option<PathBuf>) -> anyhow::Result<()> {
 }
 
 impl App {
+    fn new(ctx: &egui::Context, ask: Sender<Ask>, told: Receiver<Tell>) -> App {
+        App {
+            art: Art::load(ctx), ask, told, name: None, opening: false, waiting: false, views: vec![], small: vec![], view: None,
+            camera: Camera { eye: Vec3::ZERO, target: Vec3::Y, fov: 45.0, lens: 0.0, focus: None },
+            sun: [135.0, 35.0], brighter: 0.0, lamps: true, dials: Dials::default(), pick: None, click: Click::Look, haze: 0.0, model: None, roofless: false, ceiling: true, size: 1, quality: 1,
+            picture: None, progress: None, stopping: false, note: None, knows: false, changed: None, moving: false, asked_for: [0, 0],
+        }
+    }
+
     fn load(&mut self, path: PathBuf) {
         (self.opening, self.note, self.picture, self.name, self.brighter) = (true, None, None, None, 0.0);
+        (self.dials, self.pick, self.click, self.haze) = (Dials::default(), None, Click::Look, 0.0);
         let _ = self.ask.send(Ask::Open(path));
     }
 
@@ -107,7 +138,8 @@ impl App {
     }
 
     fn light(&self) -> Light {
-        Light { lamps: self.lamps, ..sun::light(self.sun[0], self.sun[1]) }
+        // (the first wisps count most)
+        Light { lamps: self.lamps, haze: (self.haze / 100.0).powi(2) * 0.5, ..sun::light(self.sun[0], self.sun[1]) }
     }
 
     fn touch(&mut self, moving: bool) {
@@ -118,7 +150,8 @@ impl App {
     fn listen(&mut self, ctx: &egui::Context) {
         while let Ok(t) = self.told.try_recv() {
             match t {
-                Tell::Opened { name, views, roofless } => {
+                Tell::Opened { name, views, roofless, plain } => {
+                    self.model = Some(plain);
                     self.roofless = roofless;
                     self.camera = views[0].1.clone();
                     self.small = vec![None; views.len()];
@@ -165,7 +198,7 @@ impl App {
         let name = self.name.clone().unwrap_or_default();
         if let Some(to) = rfd::FileDialog::new().set_file_name(format!("{name}.png")).add_filter("PNG picture", &["png"]).save_file() {
             let samples = QUALITIES[self.quality].1;
-            let w = Wish { camera: self.camera.clone(), light: self.light(), ceiling: self.ceiling, gain: self.brighter.exp2(), size: SIZES[self.size].1, samples, moving: false, save: Some(to) };
+            let w = Wish { camera: self.camera.clone(), light: self.light(), lamps: self.dials.clone(), ceiling: self.ceiling, gain: self.brighter.exp2(), size: SIZES[self.size].1, samples, moving: false, save: Some(to) };
             (self.progress, self.note, self.changed) = (Some((0, samples, Instant::now())), None, None);
             let _ = self.ask.send(Ask::Draw(Box::new(w)));
         }
@@ -216,7 +249,7 @@ impl App {
                 self.touch(false);
             }
         }
-        if slider(ui, "How much you see", &mut self.camera.fov, 15.0..=90.0, "°", 0) {
+        if slider(ui, "Width", &mut self.camera.fov, 15.0..=90.0, 1.0, |v| format!("{v:.0}°")) {
             self.touch(true);
         }
 
@@ -244,12 +277,22 @@ impl App {
         if style::sky(ui, &mut self.sun) {
             self.touch(true);
         }
-        if slider(ui, "Brightness", &mut self.brighter, -3.0..=3.0, "", 1) {
+        if slider(ui, "Brightness", &mut self.brighter, -3.0..=3.0, 0.1, signed) {
+            self.touch(true);
+        }
+        if slider(ui, "Haze", &mut self.haze, 0.0..=100.0, 1.0, |v| format!("{v:.0}%")) {
             self.touch(true);
         }
         if style::row(ui, &self.art.lamp, "Lamps", |ui| style::switch(ui, &mut self.lamps, "Lamps")).changed() {
             self.touch(false);
         }
+        ui.horizontal(|ui| {
+            hint(ui, "Click one to change it, or");
+            let full = self.dials.own.len() >= MOST_OWN;
+            if ui.add_enabled(!full, egui::Link::new(RichText::new("add a spotlight").small().color(colours(ui).brand))).clicked() {
+                (self.click, self.pick, self.lamps) = (Click::Add, None, true);
+            }
+        });
         if self.roofless && style::row(ui, &self.art.ceiling, "Ceiling", |ui| style::switch(ui, &mut self.ceiling, "Ceiling").on_hover_text("This room was drawn without one. From above, you always see in.")).changed() {
             self.touch(false);
         }
@@ -348,6 +391,200 @@ impl App {
         });
     }
 
+    fn seen(&self) -> Option<&Scene> {
+        self.model.as_ref().map(|m| m.seen(&self.camera, self.ceiling))
+    }
+
+    /// The light at a point of the picture: one added by hand, or else what's there if it is part of a lamp.
+    fn light_at(&self, lens: &Lens, p: egui::Pos2) -> Option<Pick> {
+        let own = self.dials.own.iter().enumerate().filter_map(|(i, (at, _))| Some((i, lens.shows(*at)?.distance(p)))).filter(|o| o.1 < 14.0);
+        if let Some((i, _)) = own.min_by(|a, b| a.1.total_cmp(&b.1)) {
+            return Some(Pick::Own(i));
+        }
+        let s = self.seen()?;
+        // (a pole is thin: near it will do)
+        [[0.0, 0.0], [5.0, 0.0], [-5.0, 0.0], [0.0, 5.0], [0.0, -5.0]].into_iter().find_map(|[x, y]| Some(Pick::Found(fixture_at(s, self.camera.eye, lens.ray(p + egui::vec2(x, y)))?.key)))
+    }
+
+    /// What a light is called, and the corners of where it is.
+    fn about(&self, p: Pick) -> Option<(String, [Vec3; 2])> {
+        match p {
+            Pick::Found(key) => self.seen()?.fixtures.iter().find(|f| f.key == key).map(|f| (f.name.clone(), [f.lo, f.hi])),
+            Pick::Own(i) => self.dials.own.get(i).map(|o| (if i == 0 { "Spotlight".into() } else { format!("Spotlight {}", i + 1) }, [o.0; 2])),
+        }
+    }
+
+    fn lights(&mut self, ui: &egui::Ui, r: &egui::Response, space: egui::Rect) {
+        let lens = Lens::of(&self.camera, space, self.taller(space));
+        let over = r.hover_pos().filter(|_| !r.dragged());
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if self.click == Click::Look { self.pick = None } else { self.click = Click::Look }
+        }
+        // the ones added by hand can't be seen otherwise
+        for (i, (at, d)) in self.dials.own.iter().enumerate() {
+            if let Some(p) = lens.shows(*at) {
+                let c = if d.on { d.colour.map_or(style::SUN, |_| gel(d)) } else { Color32::GRAY };
+                ui.painter().circle(p, if self.pick == Some(Pick::Own(i)) { 8.0 } else { 6.0 }, c, Stroke::new(2.0, Color32::WHITE));
+            }
+        }
+        let under = over.filter(|_| self.click == Click::Look).and_then(|p| self.light_at(&lens, p));
+        for (p, strong_) in [(self.pick, true), (under.filter(|u| Some(*u) != self.pick), false)] {
+            let Some((name, [lo, hi])) = p.and_then(|p| self.about(p)) else { continue };
+            let Some(b) = lens.covers(lo, hi) else { continue };
+            let b = b.expand(8.0);
+            ui.painter().rect_stroke(b, 6.0, Stroke::new(if strong_ { 2.5 } else { 1.5 }, style::SUN), egui::StrokeKind::Outside);
+            if !strong_ {
+                let words = ui.painter().layout_no_wrap(name, strong(13.0), Color32::WHITE);
+                let at = egui::Rect::from_center_size(egui::pos2(b.center().x, b.top() - 18.0), words.size() + egui::vec2(16.0, 8.0));
+                ui.painter().rect_filled(at, 4.0, style::NIGHT);
+                ui.painter().galley(at.min + egui::vec2(8.0, 4.0), words, Color32::WHITE);
+            }
+        }
+        if self.click != Click::Look {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+        } else if under.is_some() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        let Some(p) = r.interact_pointer_pos().filter(|_| r.clicked()) else { return };
+        if self.click == Click::Look {
+            self.pick = self.light_at(&lens, p);
+            return;
+        }
+        let (eye, to) = (self.camera.eye, lens.ray(p));
+        let Some((on, from)) = self.seen().and_then(|s| {
+            let on = eye + to * s.bvh.hit(eye, to)?.0;
+            Some((on, hang(s, on, to)))
+        }) else { return };
+        if self.click == Click::Aim {
+            if let Some(d) = self.pick.and_then(|p| self.dial(p)) {
+                self.turn_dial(Dial { aim: Some(on), ..d });
+            }
+        } else {
+            self.dials.own.push((from, Dial { beam: Some(35.0), aim: Some(on), stops: 1.0, ..Default::default() }));
+            self.pick = Some(Pick::Own(self.dials.own.len() - 1));
+            if self.haze == 0.0 {
+                self.haze = 35.0;
+            }
+        }
+        self.click = Click::Look;
+        self.touch(false);
+    }
+
+    fn dial(&self, p: Pick) -> Option<Dial> {
+        match p {
+            Pick::Found(key) => Some(self.dials.set.get(&key).copied().unwrap_or_default()),
+            Pick::Own(i) => self.dials.own.get(i).map(|o| o.1),
+        }
+    }
+
+    /// Sets the light that's picked.
+    fn turn_dial(&mut self, to: Dial) {
+        match self.pick {
+            // (as it came is as if it was never touched)
+            Some(Pick::Found(key)) if to == Dial::default() => drop(self.dials.set.remove(&key)),
+            Some(Pick::Found(key)) => drop(self.dials.set.insert(key, to)),
+            Some(Pick::Own(i)) => {
+                if let Some(o) = self.dials.own.get_mut(i) {
+                    o.1 = to;
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// The light that's picked, in a corner of the picture.
+    fn card(&mut self, ui: &egui::Ui, space: egui::Rect) {
+        let Some((pick, (name, [lo, hi]), mut d)) = self.pick.and_then(|p| Some((p, self.about(p)?, self.dial(p)?))) else {
+            self.pick = None;
+            return;
+        };
+        let c = colours(ui);
+        let was = d;
+        let (mut moving, mut done, mut remove, mut all) = (false, false, false, false);
+        // (in the corner that's furthest from it)
+        let lens = Lens::of(&self.camera, space, self.taller(space));
+        let left = lens.shows((lo + hi) * 0.5).is_some_and(|p| p.x > space.center().x);
+        let (corner, by) = if left { (egui::Align2::LEFT_TOP, 16.0) } else { (egui::Align2::RIGHT_TOP, -16.0) };
+        let at = egui::pos2(if left { space.left() } else { space.right() } + by, space.top() + 16.0);
+        egui::Area::new(egui::Id::unique("light")).order(egui::Order::Middle).pivot(corner).fixed_pos(at).show(ui.ctx(), |ui| {
+            egui::Frame::NONE.fill(c.panel).stroke(Stroke::new(1.0, c.border)).corner_radius(6).inner_margin(14.0).show(ui, |ui| {
+                ui.set_width(WIDE);
+                ui.horizontal(|ui| {
+                    ui.set_min_size(egui::vec2(WIDE, 24.0));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        style::switch(ui, &mut d.on, "On");
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(egui::Label::new(RichText::new(name).font(strong(15.0))).truncate()));
+                    });
+                });
+                ui.add_enabled_ui(d.on, |ui| {
+                    if slider(ui, "Brightness", &mut d.stops, -4.0..=4.0, 0.1, signed) {
+                        moving = true;
+                    }
+                    // (cooler to the right, as people say it)
+                    if slider(ui, "Warm, cool", &mut d.kelvin, 1800.0..=6500.0, 100.0, |v| format!("{v:.0} K")) {
+                        (moving, d.colour) = (true, None);
+                    }
+                    let gel = d.colour.and_then(|c| style::GELS.iter().position(|g| linear(g.1) == c)).unwrap_or(0);
+                    if let Some(i) = style::gels(ui, gel) {
+                        d.colour = (i > 0).then(|| linear(style::GELS[i].1));
+                    }
+                    ui.add_space(4.0);
+                    let mut spot = usize::from(d.beam.is_some());
+                    if style::choose(ui, &mut spot, &["All round", "Spotlight"]) {
+                        d.beam = (spot == 1).then_some(40.0);
+                    }
+                    if let Some(b) = &mut d.beam {
+                        if slider(ui, "Beam", b, 8.0..=120.0, 1.0, |v| format!("{v:.0}°")) {
+                            moving = true;
+                        }
+                        let aiming = self.click == Click::Aim;
+                        if button(ui, None, if aiming { "Now click what to light up" } else { "Aim it" }, false, Some(WIDE)).clicked() {
+                            self.click = if aiming { Click::Look } else { Click::Aim };
+                        }
+                    }
+                });
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    match pick {
+                        Pick::Found(_) => all = button(ui, None, "Set all like this", false, None).clicked(),
+                        Pick::Own(_) => remove = button(ui, None, "Remove", false, None).clicked(),
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| done = button(ui, None, "Done", false, None).clicked());
+                });
+            });
+        });
+        if d != was {
+            // (with the lamps off, nothing would seem to happen)
+            self.lamps = true;
+            self.turn_dial(d);
+            self.touch(moving);
+        }
+        if all {
+            // (but each still points its own way)
+            let keys: Vec<u64> = self.seen().map(|s| s.fixtures.iter().filter(|f| !is_flame(&f.name)).map(|f| f.key).collect()).unwrap_or_default();
+            for key in keys {
+                let aim = self.dial(Pick::Found(key)).and_then(|d| d.aim);
+                let mine = Pick::Found(key) == pick;
+                self.dials.set.insert(key, Dial { aim: if mine { d.aim } else { aim }, ..d });
+            }
+            self.touch(false);
+        }
+        if let (true, Pick::Own(i)) = (remove, pick) {
+            self.dials.own.remove(i);
+            (self.pick, self.click) = (None, Click::Look);
+            self.touch(false);
+        }
+        if done {
+            (self.pick, self.click) = (None, Click::Look);
+        }
+    }
+
+    /// How many times taller than what will be saved the picture on the screen is.
+    fn taller(&self, space: egui::Rect) -> f32 {
+        let [w, h] = SIZES[self.size].1;
+        framed(space.size(), w as f32 / h as f32).1
+    }
+
     fn look_around(&mut self, ui: &egui::Ui, r: &egui::Response, frame: egui::Rect) {
         let drag = r.drag_delta() / frame.height().max(1.0);
         let drag = [drag.x, drag.y];
@@ -388,9 +625,16 @@ impl App {
         }
         if !self.saving() {
             self.look_around(ui, &r, frame);
-            let shown = ui.ctx().animate_bool_with_time(egui::Id::unique("how to look round"), !self.knows, 0.4);
+            self.lights(ui, &r, space);
+            self.card(ui, space);
+            let say = match self.click {
+                Click::Look => "Drag to look around, scroll to walk, click a lamp to change it",
+                Click::Aim => "Click what it should shine on",
+                Click::Add => "Click what the new spotlight should shine on",
+            };
+            let shown = ui.ctx().animate_bool_with_time(egui::Id::unique("how to look round"), !self.knows || self.click != Click::Look, 0.4);
             if shown > 0.0 {
-                let words = ui.painter().layout_no_wrap("Drag to look around, scroll to walk, right-drag to step sideways".into(), egui::FontId::proportional(14.0), Color32::WHITE.gamma_multiply(shown));
+                let words = ui.painter().layout_no_wrap(say.into(), egui::FontId::proportional(14.0), Color32::WHITE.gamma_multiply(shown));
                 let at = egui::Rect::from_center_size(egui::pos2(space.center().x, space.bottom() - 34.0), words.size() + egui::vec2(28.0, 16.0));
                 ui.painter().rect_filled(at, 4.0, style::NIGHT.gamma_multiply(0.92 * shown));
                 ui.painter().galley(at.min + egui::vec2(14.0, 8.0), words, Color32::WHITE);
@@ -416,7 +660,7 @@ impl App {
         let size = if settled { full } else { full.map(|s| s.div_ceil(3)) };
         let mut camera = self.camera.clone();
         camera.fov = (((camera.fov.to_radians() * 0.5).tan() * taller).atan() * 2.0).to_degrees();
-        let w = Wish { camera, light: self.light(), ceiling: self.ceiling, gain: self.brighter.exp2(), size, samples: if settled { 192 } else { 2 }, moving: !settled, save: None };
+        let w = Wish { camera, light: self.light(), lamps: self.dials.clone(), ceiling: self.ceiling, gain: self.brighter.exp2(), size, samples: if settled { 192 } else { 2 }, moving: !settled, save: None };
         let _ = self.ask.send(Ask::Draw(Box::new(w)));
         self.asked_for = full;
         if settled {
@@ -443,6 +687,93 @@ fn time_left(done: u32, of: u32, secs: f32) -> String {
 fn icon() -> egui::IconData {
     let i = image::load_from_memory(include_bytes!("../packaging/icon.png")).map(|i| i.to_rgba8()).unwrap_or_default();
     egui::IconData { width: i.width(), height: i.height(), rgba: i.into_raw() }
+}
+
+/// Where things are in the picture on the screen.
+struct Lens {
+    eye: Vec3,
+    fwd: Vec3,
+    /// across and up, as far as half the picture's height is
+    right: Vec3,
+    up: Vec3,
+    middle: egui::Pos2,
+    half: f32,
+}
+
+impl Lens {
+    fn of(c: &Camera, space: egui::Rect, taller: f32) -> Lens {
+        let fwd = (c.target - c.eye).normalize_or(Vec3::Y);
+        let right = fwd.cross(if fwd.cross(Vec3::Z).length() < 1e-3 { Vec3::Y } else { Vec3::Z }).normalize();
+        let tan = (c.fov.to_radians() * 0.5).tan() * taller;
+        Lens { eye: c.eye, fwd, right: right * tan, up: right.cross(fwd) * tan, middle: space.center(), half: (space.height() * 0.5).max(1.0) }
+    }
+
+    fn ray(&self, p: egui::Pos2) -> Vec3 {
+        let d = (p - self.middle) / self.half;
+        (self.fwd + self.right * d.x - self.up * d.y).normalize()
+    }
+
+    /// None behind the camera.
+    fn shows(&self, p: Vec3) -> Option<egui::Pos2> {
+        let v = p - self.eye;
+        let far = v.dot(self.fwd);
+        let part = |a: Vec3| v.dot(a) / a.length_squared() / far;
+        (far > 0.05).then(|| self.middle + egui::vec2(part(self.right), -part(self.up)) * self.half)
+    }
+
+    fn covers(&self, lo: Vec3, hi: Vec3) -> Option<egui::Rect> {
+        let mut r = egui::Rect::NOTHING;
+        for i in 0..8 {
+            r.extend_with(self.shows(Vec3::new(if i & 1 == 0 { lo.x } else { hi.x }, if i & 2 == 0 { lo.y } else { hi.y }, if i & 4 == 0 { lo.z } else { hi.z }))?);
+        }
+        Some(r)
+    }
+}
+
+/// The light a ray from the camera meets first, if it's one; through glass, as one sees.
+fn fixture_at(s: &Scene, mut o: Vec3, d: Vec3) -> Option<&Fixture> {
+    for _ in 0..8 {
+        let (t, i) = s.bvh.hit(o, d)?;
+        let tri = &s.bvh.tris[i];
+        if let Some(f) = s.fixtures.get(s.part_of[tri.id as usize] as usize) {
+            return Some(f);
+        }
+        if s.mats[tri.mat as usize].kind != crate::trace::Kind::Glass {
+            return None;
+        }
+        o += d * (t + 1e-3);
+    }
+    None
+}
+
+/// Where to hang a light that shines on `on`, seen along `to`: over it, or leaning as little as it must for nothing to be in
+/// the way.
+fn hang(s: &Scene, on: Vec3, to: Vec3) -> Vec3 {
+    let back = -to.with_z(0.0).normalize_or(Vec3::Y);
+    let side = back.cross(Vec3::Z);
+    let from = on - to * 0.02;
+    let ways = [Vec3::ZERO, back * 0.5, side * 0.5, side * -0.5, back, side, -side, back * 1.5].map(|lean| (Vec3::Z + lean).normalize());
+    let room = |way: Vec3| s.bvh.hit(from, way).map_or(f32::MAX, |h| h.0) - 0.15;
+    // (high enough to light more than a dot)
+    let good = ways.into_iter().map(|w| (w, room(w))).find(|(w, far)| far * w.z > 1.5);
+    let (way, far) = good.or_else(|| ways.into_iter().map(|w| (w, room(w))).max_by(|a, b| a.1.total_cmp(&b.1))).unwrap_or((Vec3::Z, 1.0));
+    from + way * far.clamp(0.1, 2.2 / way.z)
+}
+
+fn linear(c: [u8; 3]) -> Vec3 {
+    crate::build::linear(c.map(|c| f32::from(c) / 255.0))
+}
+
+/// The colour of a light with one, for the screen.
+fn gel(d: &Dial) -> Color32 {
+    let [r, g, b] = d.colour.and_then(|c| style::GELS.iter().find(|g| linear(g.1) == c)).unwrap_or(&style::GELS[0]).1;
+    Color32::from_rgb(r, g, b)
+}
+
+/// A candle doesn't turn blue with the lamps.
+fn is_flame(name: &str) -> bool {
+    let n = name.to_lowercase();
+    ["candle", "flame", "fire"].iter().any(|w| n.contains(w))
 }
 
 /// The largest picture of shape `aspect` in a space, and how many times taller than it the space is.
@@ -494,20 +825,25 @@ fn pixels(p: &image::RgbImage) -> egui::ColorImage {
     egui::ColorImage::from_rgb([p.width() as usize, p.height() as usize], p.as_raw())
 }
 
-/// A name with the number at the other end, and the slider under them.
-fn slider(ui: &mut egui::Ui, name: &str, value: &mut f32, range: std::ops::RangeInclusive<f32>, unit: &str, decimals: usize) -> bool {
-    ui.add_space(4.0);
-    ui.allocate_ui_with_layout(egui::vec2(WIDE, 18.0), Layout::left_to_right(Align::Center), |ui| {
-        ui.label(name);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| hint(ui, &format!("{:.*}{unit}", decimals, *value)));
-    });
-    ui.spacing_mut().slider_width = WIDE;
-    ui.scope(|ui| {
+/// A name, a slider, and the number.
+fn slider(ui: &mut egui::Ui, name: &str, value: &mut f32, range: std::ops::RangeInclusive<f32>, step: f64, shown: impl Fn(f32) -> String) -> bool {
+    ui.allocate_ui_with_layout(egui::vec2(WIDE, 26.0), Layout::left_to_right(Align::Center), |ui| {
+        ui.allocate_ui_with_layout(egui::vec2(78.0, 20.0), Layout::left_to_right(Align::Center), |ui| {
+            ui.set_min_width(78.0);
+            ui.label(name);
+        });
+        ui.spacing_mut().slider_width = WIDE - 78.0 - 48.0 - 16.0;
         ui.spacing_mut().interact_size.y = 20.0;
-        ui.add(egui::Slider::new(value, range).show_value(false).step_by(0.1_f64.powi(decimals as i32)))
+        let r = ui.add(egui::Slider::new(value, range).show_value(false).step_by(step));
+        r.widget_info(|| egui::WidgetInfo::slider(ui.is_enabled(), f64::from(*value), name));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| hint(ui, &shown(*value)));
+        r.changed()
     })
     .inner
-    .changed()
+}
+
+fn signed(v: f32) -> String {
+    if v.abs() < 0.05 { "0".into() } else { format!("{v:+.1}") }
 }
 
 /// Beside the main one.
@@ -610,6 +946,79 @@ mod tests {
         assert!(all.windows(2).all(|w| w[0] <= w[1]));
         // the moon is up
         assert!(night.sun.z > 0.5);
+    }
+
+    #[test]
+    fn a_lamp_is_found_where_it_is_seen() {
+        let m = crate::model::open(Path::new("scene/room.sketchcraft")).unwrap();
+        let c: Camera = sketchcraft::render::camera_for(&m, &sketchcraft::render::RenderOpts { view: m.views[0].name.clone(), ..Default::default() }).into();
+        let s = crate::build::scene(&crate::model::read(&m, c.eye.as_dvec3()));
+        let space = egui::Rect::from_min_size(egui::pos2(40.0, 60.0), egui::vec2(900.0, 700.0));
+        let lens = Lens::of(&c, space, 1.3);
+        for name in ["Floor lamp", "Table lamp"] {
+            let f = s.fixtures.iter().find(|f| f.name == name).unwrap();
+            let p = lens.shows((f.lo + f.hi) * 0.5).unwrap();
+            assert!(space.contains(p));
+            assert_eq!(fixture_at(&s, c.eye, lens.ray(p)).map(|f| f.key), Some(f.key));
+            // its pole or foot too
+            let below = lens.shows(((f.lo + f.hi) * 0.5).with_z(f.lo.z - 0.15)).unwrap();
+            assert_eq!(fixture_at(&s, c.eye, lens.ray(below)).map(|f| f.key), Some(f.key), "{name}");
+        }
+        assert!(fixture_at(&s, c.eye, lens.ray(space.center())).is_none());
+        assert!(lens.shows(c.eye - lens.fwd).is_none());
+    }
+
+    /// What a person does: click a lamp, then put in a spotlight, aim it, and take it out.
+    #[test]
+    fn lamps_are_clicked_and_spotlights_added() {
+        let ctx = egui::Context::default();
+        style::dress(&ctx);
+        let (ask, _asked) = std::sync::mpsc::channel();
+        let (_tell, told) = std::sync::mpsc::channel();
+        let mut app = App::new(&ctx, ask, told);
+        let m = crate::model::open(Path::new("scene/room.sketchcraft")).unwrap();
+        app.camera = sketchcraft::render::camera_for(&m, &sketchcraft::render::RenderOpts { view: m.views[0].name.clone(), ..Default::default() }).into();
+        app.model = Some(Plain::of(crate::build::scene(&crate::model::read(&m, app.camera.eye.as_dvec3()))));
+        app.picture = Some(ctx.load_texture("t", egui::ColorImage::filled([160, 90], Color32::GRAY), TextureOptions::LINEAR));
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(960.0, 700.0));
+        let frame = |app: &mut App, events: Vec<egui::Event>| {
+            let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+            let _ = ctx.run_ui(input, |ui| app.stage(ui));
+        };
+        let click = |app: &mut App, p: egui::Pos2| {
+            let press = |pressed| egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            frame(app, vec![egui::Event::PointerMoved(p)]);
+            frame(app, vec![press(true)]);
+            frame(app, vec![press(false)]);
+            frame(app, vec![]);
+        };
+        frame(&mut app, vec![]);
+        let lens = Lens::of(&app.camera, screen, app.taller(screen));
+        let lamp = app.seen().unwrap().fixtures.iter().find(|f| f.name == "Floor lamp").unwrap().clone();
+        click(&mut app, lens.shows((lamp.lo + lamp.hi) * 0.5).unwrap());
+        assert!(app.pick == Some(Pick::Found(lamp.key)));
+        app.turn_dial(Dial { stops: 1.0, ..Default::default() });
+        assert_eq!(app.dials.set.len(), 1);
+        app.turn_dial(Dial::default());
+        assert!(app.dials == Dials::default());
+
+        (app.click, app.pick) = (Click::Add, None);
+        // on the rug
+        let rug = egui::pos2(screen.center().x, screen.bottom() - 150.0);
+        click(&mut app, rug);
+        assert!(app.pick == Some(Pick::Own(0)) && app.click == Click::Look && app.haze > 0.0);
+        let (at, d) = app.dials.own[0];
+        let on = d.aim.unwrap();
+        assert!(on.z < 0.7 && at.z > on.z + 1.5 && lens.shows(on).unwrap().distance(rug) < 1.0, "{at} {on}");
+        app.click = Click::Aim;
+        click(&mut app, egui::pos2(screen.left() + 420.0, screen.center().y + 60.0));
+        assert!(app.dials.own[0].1.aim.unwrap().distance(on) > 0.3 && app.dials.own[0].0 == at && app.click == Click::Look);
+        // and by its own dot, after looking elsewhere
+        app.pick = None;
+        if let Some(p) = lens.shows(at).filter(|p| screen.contains(*p)) {
+            click(&mut app, p);
+            assert!(app.pick == Some(Pick::Own(0)));
+        }
     }
 
     #[test]

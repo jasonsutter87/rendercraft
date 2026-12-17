@@ -2,9 +2,11 @@
 
 mod bvh;
 mod gpu;
+mod lights;
 
 pub use bvh::{Bvh, Tri};
 pub use gpu::{Card, Uploaded};
+pub use lights::{Dial, Dials, Fixture, BULB, MOST_OWN, WARM};
 
 use glam::{Vec2, Vec3};
 
@@ -38,11 +40,13 @@ pub struct Mat {
     pub metal_map: Option<u32>,
     pub normal_map: Option<u32>,
     pub bumps: f32,
+    /// for `Light`: the one of `Scene::fixtures` it is part of
+    pub fixture: Option<u32>,
 }
 
 impl Default for Mat {
     fn default() -> Self {
-        Mat { kind: Kind::Solid, color: Vec3::splat(0.8), rough: 0.6, metal: 0.0, glow: 0.0, through: 0.0, sheen: 0.0, picture: None, rough_map: None, metal_map: None, normal_map: None, bumps: 1.0 }
+        Mat { kind: Kind::Solid, color: Vec3::splat(0.8), rough: 0.6, metal: 0.0, glow: 0.0, through: 0.0, sheen: 0.0, picture: None, rough_map: None, metal_map: None, normal_map: None, bumps: 1.0, fixture: None }
     }
 }
 
@@ -68,6 +72,8 @@ pub struct Corners {
 pub enum Lamp {
     /// a bulb: how much it sends in each direction
     Ball { at: Vec3, radius: f32, light: Vec3 },
+    /// the same, but only toward `to`, as far from it as an angle with this cosine
+    Beam { at: Vec3, radius: f32, to: Vec3, cos: f32, light: Vec3 },
     /// a glowing triangle (which is also in the scene): how bright its face is
     Face { a: Vec3, e1: Vec3, e2: Vec3, light: Vec3 },
 }
@@ -77,6 +83,7 @@ impl Lamp {
     pub fn power(&self) -> f32 {
         match self {
             Lamp::Ball { light, .. } => crate::look::luminance(*light) * 4.0 * std::f32::consts::PI,
+            Lamp::Beam { light, cos, .. } => crate::look::luminance(*light) * 2.0 * std::f32::consts::PI * (1.0 - cos),
             Lamp::Face { e1, e2, light, .. } => crate::look::luminance(*light) * e1.cross(*e2).length() * std::f32::consts::PI,
         }
     }
@@ -84,6 +91,11 @@ impl Lamp {
 
 pub struct Scene {
     pub lamps: Vec<Lamp>,
+    /// the one of `fixtures` each lamp is part of
+    pub lamp_of: Vec<u32>,
+    pub fixtures: Vec<Fixture>,
+    /// and each triangle, by `Tri::id` (`u32::MAX`: of none)
+    pub part_of: Vec<u32>,
     pub bvh: Bvh,
     /// by `Tri::id`
     pub corners: Vec<Corners>,
@@ -116,13 +128,15 @@ pub struct Light {
     /// how far one sees through the air (metres; 0: for ever)
     pub air: f32,
     pub lamps: bool,
+    /// smoke or dust in the air near by, which shows the light passing through: how much a metre of it catches
+    pub haze: f32,
     /// 0 by day, 1 at night
     pub dark: f32,
 }
 
 impl Default for Light {
     fn default() -> Self {
-        Light { sun: Vec3::new(0.4, -0.6, 0.7).normalize(), sun_strength: Vec3::new(1.0, 0.92, 0.82) * 6.0, sun_size: 1.0, sky: 1.0, air: 600.0, lamps: true, dark: 0.0 }
+        Light { sun: Vec3::new(0.4, -0.6, 0.7).normalize(), sun_strength: Vec3::new(1.0, 0.92, 0.82) * 6.0, sun_size: 1.0, sky: 1.0, air: 600.0, lamps: true, haze: 0.0, dark: 0.0 }
     }
 }
 

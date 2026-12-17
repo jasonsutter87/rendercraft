@@ -1,6 +1,6 @@
 //! Opens a model and draws it, over and over as it is looked at, on a thread of its own: the window only says what it wants.
 
-use crate::trace::{Camera, Card, Light, Scene, Shot, Sums, Uploaded};
+use crate::trace::{Camera, Card, Dials, Light, Scene, Shot, Sums, Uploaded};
 use crate::{build, look, model, rooms, sun, surfaces};
 use anyhow::{bail, Result};
 use glam::{DVec3, Vec3};
@@ -8,6 +8,7 @@ use image::RgbImage;
 use sketchcraft::render::{camera_for, CameraSpec, RenderOpts};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
+use std::sync::Arc;
 
 pub const BOUNCES: u32 = 12;
 /// Of the pictures it's made for.
@@ -15,10 +16,10 @@ const ASPECT: f32 = 16.0 / 9.0;
 
 /// A model on the graphics card.
 pub struct Stage {
-    pub scene: Scene,
+    pub scene: Arc<Scene>,
     pub up: Uploaded,
     /// the same with a ceiling on, when it has a room without one, and how high that is
-    pub closed: Option<(Scene, Uploaded, f32)>,
+    pub closed: Option<(Arc<Scene>, Uploaded, f32)>,
     pub views: Vec<(String, Camera)>,
 }
 
@@ -64,14 +65,19 @@ impl Stage {
             let inside = rooms.iter().filter(|_| !saved).enumerate().filter_map(|(i, r)| Some((if i == 0 { "Inside".into() } else { format!("Inside {}", i + 1) }, r.view(&whole)?)));
             views = inside.collect::<Vec<_>>().into_iter().chain(views).collect();
             let up = card.upload(&whole)?;
-            closed = Some((whole, up, rooms.iter().map(|r| r.top).fold(f64::NEG_INFINITY, f64::max) as f32));
+            closed = Some((Arc::new(whole), up, rooms.iter().map(|r| r.top).fold(f64::NEG_INFINITY, f64::max) as f32));
         }
         let up = card.upload(&scene)?;
-        Ok(Stage { scene, up, closed, views })
+        Ok(Stage { scene: Arc::new(scene), up, closed, views })
     }
 }
 
 impl Stage {
+    /// The same for the window, which wants to know what is under the pointer.
+    pub fn plain(&self) -> Plain {
+        Plain { scene: self.scene.clone(), closed: self.closed.as_ref().map(|c| (c.0.clone(), c.2)) }
+    }
+
     /// What there is to see from a place: from over the walls, one looks into a room through its missing ceiling.
     pub fn seen(&self, camera: &Camera, ceiling: bool) -> (&Scene, &Uploaded) {
         match &self.closed {
@@ -81,21 +87,53 @@ impl Stage {
     }
 }
 
+/// A model, without the graphics card.
+pub struct Plain {
+    scene: Arc<Scene>,
+    closed: Option<(Arc<Scene>, f32)>,
+}
+
+impl Plain {
+    #[cfg(test)]
+    pub fn of(scene: Scene) -> Plain {
+        Plain { scene: Arc::new(scene), closed: None }
+    }
+
+    pub fn seen(&self, camera: &Camera, ceiling: bool) -> &Scene {
+        match &self.closed {
+            Some((scene, top)) if ceiling && camera.eye.z < *top => scene,
+            _ => &self.scene,
+        }
+    }
+}
+
+/// How a picture is exposed.
+#[derive(Clone, Copy)]
+pub struct Metered {
+    pub exposure: f32,
+    /// what white is multiplied by
+    white: Vec3,
+}
+
 /// The picture so far. `gain`: 2 is twice as bright as it would be.
-pub fn develop(sums: &Sums, gain: f32, dark: f32, exposure: Option<f32>) -> RgbImage {
-    let (clean, sky) = (sums.clean(), sums.open_sky());
-    let exposure = exposure.unwrap_or_else(|| look::exposure(&clean, &sky).min(look::most(dark)));
+pub fn develop(sums: &Sums, gain: f32, dark: f32, by: Option<Metered>) -> RgbImage {
+    let clean = sums.clean();
+    let by = by.unwrap_or_else(|| look_at(&clean, sums, dark));
+    look::picture(&clean, sums.width, sums.height, by.white * by.exposure * gain)
+}
+
+fn look_at(clean: &[Vec3], sums: &Sums, dark: f32) -> Metered {
+    let sky = sums.open_sky();
     // (an eye never quite gets used to lamplight, or to the moon's)
-    let by: Vec3 = look::balance(&clean, &sums.colours(), &sky).lerp(Vec3::ONE, dark * 0.45) * exposure * gain;
-    look::picture(&clean, sums.width, sums.height, by)
+    Metered { exposure: look::exposure(clean, &sky).min(look::most(dark)), white: look::balance(clean, &sums.colours(), &sky).lerp(Vec3::ONE, dark * 0.45) }
 }
 
 /// How bright a scene is, from a small quick picture of it.
-pub fn meter(card: &Card, up: &Uploaded, camera: &Camera, light: &Light, size: [u32; 2]) -> Result<f32> {
+pub fn meter(card: &Card, up: &Uploaded, camera: &Camera, light: &Light, size: [u32; 2]) -> Result<Metered> {
     let mut quick = card.start(up, camera, light, &Shot { width: size[0].div_ceil(5), height: size[1].div_ceil(5), bounces: BOUNCES, cap: f32::MAX })?;
     quick.add(48)?;
     let sums = quick.sums()?;
-    Ok(look::exposure(&sums.clean(), &sums.open_sky()).min(look::most(light.dark)))
+    Ok(look_at(&sums.clean(), &sums, light.dark))
 }
 
 pub fn shot(size: [u32; 2], exposure: f32) -> Shot {
@@ -107,6 +145,7 @@ pub fn shot(size: [u32; 2], exposure: f32) -> Shot {
 pub struct Wish {
     pub camera: Camera,
     pub light: Light,
+    pub lamps: Dials,
     pub ceiling: bool,
     pub gain: f32,
     pub size: [u32; 2],
@@ -127,7 +166,7 @@ pub enum Ask {
 }
 
 pub enum Tell {
-    Opened { name: String, views: Vec<(String, Camera)>, roofless: bool },
+    Opened { name: String, views: Vec<(String, Camera)>, roofless: bool, plain: Plain },
     Sun(Vec3),
     Drawn(RgbImage),
     /// what one of the views looks like
@@ -145,10 +184,10 @@ fn small(card: &Card, stage: &Stage, view: usize) -> Result<RgbImage> {
     let (scene, up) = stage.seen(camera, true);
     let light = Light { sun: sun::place(scene, camera, ASPECT).sun, ..Default::default() };
     let size = [256, 144];
-    let exposure = meter(card, up, camera, &light, size)?;
-    let mut job = card.start(up, camera, &light, &shot(size, exposure))?;
+    let by = meter(card, up, camera, &light, size)?;
+    let mut job = card.start(up, camera, &light, &shot(size, by.exposure))?;
     job.add(16)?;
-    Ok(develop(&job.sums()?, 1.0, light.dark, Some(exposure)))
+    Ok(develop(&job.sums()?, 1.0, light.dark, Some(by)))
 }
 
 /// The next of those, if there is one; a view that can't be drawn just goes without.
@@ -219,7 +258,7 @@ fn hear(ask: Ask, card: &Card, stage: &mut Option<Stage>, wish: &mut Option<Wish
         Ask::Open(path) => match Stage::open(card, &path, None) {
             Ok(s) => {
                 let first = s.views[0].1.clone();
-                tell(Tell::Opened { name: path.file_stem().unwrap_or_default().to_string_lossy().into_owned(), views: s.views.clone(), roofless: s.closed.is_some() });
+                tell(Tell::Opened { name: path.file_stem().unwrap_or_default().to_string_lossy().into_owned(), views: s.views.clone(), roofless: s.closed.is_some(), plain: s.plain() });
                 tell(Tell::Sun(sun::place(s.seen(&first, true).0, &first, ASPECT).sun));
                 (*stage, *wish, *seen) = (Some(s), None, 0);
             }
@@ -232,9 +271,14 @@ fn hear(ask: Ask, card: &Card, stage: &mut Option<Stage>, wish: &mut Option<Wish
 
 /// Draws until it's done (None), or something else is asked for. A picture to keep is finished first.
 fn draw(card: &Card, stage: &Stage, w: &Wish, seen: &mut usize, asks: &Receiver<Ask>, tell: &impl Fn(Tell) -> bool) -> Result<Option<Ask>> {
-    let (_, up) = stage.seen(&w.camera, w.ceiling);
-    let exposure = meter(card, up, &w.camera, &w.light, if w.moving { [400, 240] } else { w.size })?;
-    let mut job = card.start(up, &w.camera, &w.light, &shot(w.size, exposure))?;
+    let (scene, up) = stage.seen(&w.camera, w.ceiling);
+    // it is exposed for the lights as they came: otherwise turning one down would only turn up all the rest
+    let changed = w.lamps != Dials::default() || w.light.haze > 0.0;
+    card.relight(up, scene, &Dials::default())?;
+    let by = meter(card, up, &w.camera, &Light { haze: 0.0, ..w.light.clone() }, if w.moving { [400, 240] } else { w.size })?;
+    card.relight(up, scene, &w.lamps)?;
+    // (a lamp turned up may bring more than one as it came)
+    let mut job = card.start(up, &w.camera, &w.light, &shot(w.size, by.exposure / w.lamps.loudest()))?;
     let (mut done, mut more) = (0, if w.save.is_some() { 1 } else if w.moving { 2 } else { 4 });
     let mut held: Vec<Ask> = vec![];
     while done < w.samples {
@@ -261,7 +305,7 @@ fn draw(card: &Card, stage: &Stage, w: &Wish, seen: &mut usize, asks: &Receiver<
                 continue;
             }
         }
-        let picture = develop(&job.sums()?, w.gain, w.light.dark, (!last).then_some(exposure));
+        let picture = develop(&job.sums()?, w.gain, w.light.dark, (!last || changed).then_some(by));
         if let (true, Some(to)) = (last, &w.save) {
             picture.save(to)?;
         }
@@ -324,11 +368,11 @@ mod tests {
         ask.send(Ask::Open("scene/nothing.sketchcraft".into())).unwrap();
         assert!(matches!(next(), Tell::Trouble(_)));
         ask.send(Ask::Open("scene/room.sketchcraft".into())).unwrap();
-        let Tell::Opened { name, views, roofless: false } = next() else { panic!("not opened") };
+        let Tell::Opened { name, views, roofless: false, .. } = next() else { panic!("not opened") };
         assert_eq!((name.as_str(), views[0].0.as_str()), ("room", "Sofa"));
         let Tell::Sun(sun) = next() else { panic!("no sun") };
         let to = std::env::temp_dir().join(format!("rendercraft-test-{}.png", std::process::id()));
-        let wish = |samples, moving, save| Ask::Draw(Box::new(Wish { camera: views[0].1.clone(), light: Light { sun, ..Default::default() }, ceiling: true, gain: 1.0, size: [160, 90], samples, moving, save }));
+        let wish = |samples, moving, save| Ask::Draw(Box::new(Wish { camera: views[0].1.clone(), light: Light { sun, ..Default::default() }, lamps: Dials::default(), ceiling: true, gain: 1.0, size: [160, 90], samples, moving, save }));
         for _ in 0..5 {
             ask.send(wish(2, true, None)).unwrap();
         }
@@ -360,5 +404,63 @@ mod tests {
         ask.send(Ask::Stop).unwrap();
         while !matches!(next(), Tell::Stopped) {}
         assert!(!to.exists());
+    }
+
+    /// Each light does what its dial says, and only that. With RENDERCRAFT_LOOK set to a folder, the pictures are kept there.
+    #[test]
+    fn lights_do_as_they_are_told() {
+        use crate::trace::{Dial, GROUND};
+        let Ok(card) = Card::open() else { return println!("no graphics card here: not tested") };
+        let stage = Stage::open(&card, Path::new("scene/room.sketchcraft"), None).unwrap();
+        let s = &stage.scene;
+        let names: Vec<&str> = s.fixtures.iter().map(|f| f.name.as_str()).collect();
+        let lamp = |n: &str| s.fixtures.iter().find(|f| f.name == n).unwrap_or_else(|| panic!("no {n} in {names:?}"));
+        let (floor, table) = (lamp("Floor lamp"), lamp("Table lamp"));
+        assert_eq!(names.iter().filter(|n| n.contains("andle")).count(), 3, "{names:?}");
+        // its pole is part of it, and nothing else is
+        let low = |f: &crate::trace::Fixture| s.bvh.tris.iter().filter(|t| s.part_of[t.id as usize] != GROUND && s.fixtures[s.part_of[t.id as usize] as usize].key == f.key).map(|t| t.a.z).fold(f32::MAX, f32::min);
+        assert!(low(floor) < 0.1 && low(table) > 0.3, "{} {}", low(floor), low(table));
+
+        let keep = std::env::var_os("RENDERCRAFT_LOOK").map(PathBuf::from);
+        let size = if keep.is_some() { [960, 540] } else { [160, 90] };
+        let camera = &stage.views[0].1;
+        let shown = |name: &str, dials: Dials, haze: f32, height: f32| {
+            let light = Light { haze, ..sun::light(250.0, height) };
+            let w = Wish { camera: camera.clone(), light, lamps: dials, ceiling: true, gain: 1.0, size, samples: if keep.is_some() { 64 } else { 16 }, moving: false, save: None };
+            let (_tx, asks) = std::sync::mpsc::channel();
+            let last = std::cell::RefCell::new(None);
+            let mut seen = usize::MAX;
+            draw(&card, &stage, &w, &mut seen, &asks, &|t| {
+                if let Tell::Drawn(p) = t {
+                    *last.borrow_mut() = Some(p);
+                }
+                true
+            }).unwrap();
+            let p = last.into_inner().unwrap();
+            if let Some(k) = &keep {
+                p.save(k.join(format!("{name}.png"))).unwrap();
+            }
+            let n = (p.width() * p.height()) as f32;
+            p.pixels().fold(Vec3::ZERO, |sum, p| sum + Vec3::from(p.0.map(f32::from)) / n)
+        };
+        let set = |of: &[(u64, Dial)]| Dials { set: of.iter().copied().collect(), own: vec![] };
+        let d = Dial::default();
+        let usual = shown("usual", set(&[]), 0.0, sun::NIGHT);
+        let off = shown("floor-off", set(&[(floor.key, Dial { on: false, ..d })]), 0.0, sun::NIGHT);
+        let cool = shown("cool", set(&[(floor.key, Dial { kelvin: 6500.0, ..d }), (table.key, Dial { kelvin: 6500.0, ..d })]), 0.0, sun::NIGHT);
+        let bright = shown("bright", set(&[(table.key, Dial { stops: 3.0, ..d })]), 0.0, sun::NIGHT);
+        let smoky = shown("smoky", set(&[]), 0.1, sun::NIGHT);
+        let top = Vec3::new(2.4, 2.6, 2.3);
+        let spot = |at: Vec3, colour| (at, Dial { beam: Some(34.0), aim: Some(Vec3::new(2.6, 2.4, 0.4)), colour: Some(colour), stops: 2.0, ..d });
+        let off2 = Dial { on: false, ..d };
+        let staged = Dials { set: [(floor.key, off2), (table.key, off2)].into(), own: vec![spot(top, Vec3::new(1.0, 0.05, 0.3)), spot(top - Vec3::X * 1.6, Vec3::new(0.05, 0.25, 1.0)), spot(top + Vec3::X * 1.6, Vec3::new(1.0, 0.5, 0.05))] };
+        let stagey = shown("stage", staged, 0.12, sun::NIGHT);
+        shown("sunbeams", set(&[]), 0.05, 26.0);
+        assert!(usual.length() > off.length() * 1.1 && off.length() > 5.0, "{usual} {off}");
+        assert!(cool.z / cool.x > usual.z / usual.x * 1.2, "{cool} {usual}");
+        assert!(bright.length() > usual.length() * 1.2, "{bright} {usual}");
+        assert!((smoky - usual).length() > 1.0 && stagey.length() > 1.0);
+        // and back again
+        assert!((shown("again", set(&[]), 0.0, sun::NIGHT) - usual).length() < 0.5);
     }
 }

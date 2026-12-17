@@ -174,6 +174,11 @@ pub enum Fitting {
     Ceiling,
 }
 
+/// Does a name say it's a light?
+pub fn says_light(name: &str) -> bool {
+    words(name).iter().any(|w| has("lamp light lights lantern chandelier pendant sconce downlight spotlight floorlamp tablelamp candle candles flame fire led neon", w))
+}
+
 /// Is this where the light of a lamp comes from?
 pub fn lamp(names: &[String]) -> Option<Fitting> {
     let last = words(names.last()?);

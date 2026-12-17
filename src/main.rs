@@ -111,8 +111,8 @@ fn draw(a: Args) -> Result<()> {
     });
     let light = Light { lamps: !a.dark, ..sun::light(direction, height) };
     let t = Instant::now();
-    let exposure = studio::meter(&card, up, &camera, &light, a.size)?;
-    let mut job = card.start(up, &camera, &light, &studio::shot(a.size, exposure))?;
+    let by = studio::meter(&card, up, &camera, &light, a.size)?;
+    let mut job = card.start(up, &camera, &light, &studio::shot(a.size, by.exposure))?;
     job.add(a.samples.max(1))?;
     let out = a.out.unwrap_or_else(|| a.model.with_extension("png"));
     studio::develop(&job.sums()?, a.exposure, light.dark, None).save(&out).with_context(|| format!("couldn't write {}", out.display()))?;
