@@ -76,7 +76,6 @@ On Windows and Linux, `command` is where you put `RenderCraft.exe` or `rendercra
 - [x] a ceiling for rooms drawn without one
 - [x] an app to download (Mac, Windows, Linux)
 - [x] a window that's a pleasure to use, light or dark
-- [ ] one click from SketchCraft
 - [ ] detailed furniture and trees in place of simple ones
 - [ ] light a scene with a model's own HDRI
 
