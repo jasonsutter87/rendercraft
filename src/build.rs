@@ -202,11 +202,27 @@ fn fixtures(from: &model::Scene, glows: impl Fn(usize) -> bool) -> (Vec<Fixture>
     let mut all: Vec<_> = found.into_iter().map(|(of, (lo, hi))| {
         let mut h = std::hash::DefaultHasher::new();
         (of.1, spot(lo)).hash(&mut h);
-        let called = of.1.iter().find(|n| surfaces::says_light(n)).or(of.1.first());
-        (of, Fixture { key: h.finish(), name: called.cloned().unwrap_or_else(|| "Light".into()), lo: lo.as_vec3(), hi: hi.as_vec3() })
+        (of, Fixture { key: h.finish(), name: String::new(), lo: lo.as_vec3(), hi: hi.as_vec3() })
     }).collect();
     // (a map has no order of its own, and the same model should make the same picture)
     all.sort_by(|a, b| a.1.lo.to_array().partial_cmp(&b.1.lo.to_array()).unwrap_or(std::cmp::Ordering::Equal).then(a.1.key.cmp(&b.1.key)));
+    // each by the thing it's in; several in one thing by their own names, or else numbered
+    let says = |names: &[String], last: bool| {
+        let mut l = names.iter().filter(|n| surfaces::says_light(n));
+        (if last { l.clone().rfind(|n| !n.to_lowercase().starts_with("flame")).or(l.next()) } else { l.next() }).or(names.first()).cloned().unwrap_or_else(|| "Light".into())
+    };
+    let count = |all: &[String]| all.iter().fold(HashMap::new(), |mut c: HashMap<String, usize>, n| { *c.entry(n.clone()).or_default() += 1; c });
+    let mut names: Vec<String> = all.iter().map(|f| says(f.0 .1, false)).collect();
+    let many = count(&names);
+    for (n, f) in names.iter_mut().zip(&all).filter(|(n, _)| many[*n] > 1) {
+        *n = says(f.0 .1, true);
+    }
+    let (many, mut so_far) = (count(&names), HashMap::new());
+    for (n, f) in names.into_iter().zip(&mut all) {
+        let i: &mut usize = so_far.entry(n.clone()).or_default();
+        *i += 1;
+        f.1.name = if many[&n] > 1 { format!("{n} {i}") } else { n };
+    }
     let at: HashMap<_, u32> = all.iter().enumerate().map(|(i, f)| (f.0, i as u32)).collect();
     // the rest of a lamp goes with its shade, so that it can be clicked anywhere: it's beside it, in the same group
     let above = |names: &[String]| names[..names.len().saturating_sub(1)].to_vec();

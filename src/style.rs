@@ -279,6 +279,52 @@ pub fn view(ui: &mut Ui, name: &str, picture: Option<&TextureHandle>, on: bool) 
     if cut { r.on_hover_text(name) } else { r }
 }
 
+/// Pages of the panel: the one that's open is underlined.
+pub fn tabs(ui: &mut Ui, at: &mut usize, names: &[&str]) {
+    let c = colours(ui);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 22.0;
+        for (i, name) in names.iter().enumerate() {
+            let on = *at == i;
+            let words = ui.painter().layout_no_wrap((*name).into(), strong(15.0), Color32::PLACEHOLDER);
+            let (rect, r) = ui.allocate_exact_size(egui::vec2(words.size().x, 42.0), Sense::click());
+            r.widget_info(|| WidgetInfo::selected(Role::Tab, ui.is_enabled(), on, *name));
+            ui.painter().galley(egui::pos2(rect.left(), rect.center().y - words.size().y * 0.5), words, if on || r.hovered() { c.text } else { c.muted });
+            if on {
+                ui.painter().rect_filled(rect.with_min_y(rect.bottom() - 3.0), 0.0, c.brand);
+            }
+            focus(ui, &r);
+            if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                *at = i;
+            }
+        }
+    });
+}
+
+/// A light in the list of them: a dot of its colour, its name, and whether it's on. Gives the row, and if it was switched.
+pub fn light(ui: &mut Ui, name: &str, colour: Color32, on: &mut bool, picked: bool, lit: bool) -> (Response, bool) {
+    let c = colours(ui);
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 34.0), Sense::click());
+    r.widget_info(|| WidgetInfo::selected(Role::RadioButton, ui.is_enabled(), picked, name));
+    if picked || lit || r.hovered() || r.has_focus() {
+        ui.painter().rect_filled(rect, ROUND, if picked { c.brand.gamma_multiply(0.22) } else { c.brand.gamma_multiply(0.1) });
+    }
+    let dot = egui::pos2(rect.left() + 14.0, rect.center().y);
+    if *on {
+        ui.painter().circle(dot, 6.0, colour, Stroke::new(1.0, c.control));
+    } else {
+        ui.painter().circle_stroke(dot, 5.5, Stroke::new(1.5, c.control));
+    }
+    let mut words = egui::text::LayoutJob::simple_singleline(name.into(), if picked { strong(14.0) } else { FontId::proportional(14.0) }, if *on { c.text } else { c.muted });
+    words.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - 84.0);
+    let words = ui.painter().layout_job(words);
+    ui.painter().galley(egui::pos2(rect.left() + 30.0, rect.center().y - words.size().y * 0.5), words, c.text);
+    focus(ui, &r);
+    let end = Rect::from_min_size(egui::pos2(rect.right() - 46.0, rect.center().y - 12.0), egui::vec2(40.0, 24.0));
+    let turned = ui.scope_builder(egui::UiBuilder::new().max_rect(end), |ui| switch(ui, on, name)).inner.changed();
+    (r.on_hover_cursor(egui::CursorIcon::PointingHand), turned)
+}
+
 /// One of a list that drops down: a name, and what it is.
 pub fn choice(ui: &mut Ui, name: &str, what: &str) -> Response {
     let c = colours(ui);

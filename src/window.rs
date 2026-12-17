@@ -73,7 +73,16 @@ struct App {
     /// how each is set, the one being changed, and what a click does
     dials: Dials,
     pick: Option<Pick>,
+    /// the one under the pointer in the picture, and the one in the list
+    under: Option<Pick>,
+    pointed: Option<Pick>,
+    /// what the list is narrowed to
+    find: String,
     click: Click,
+    /// the list is to show the one that's picked
+    reveal: bool,
+    /// the panel's page: the scene, or the lights
+    tab: usize,
     /// smoke in the air, 0..100
     haze: f32,
     model: Option<Plain>,
@@ -120,7 +129,7 @@ impl App {
         App {
             art: Art::load(ctx), ask, told, name: None, opening: false, waiting: false, views: vec![], small: vec![], view: None,
             camera: Camera { eye: Vec3::ZERO, target: Vec3::Y, fov: 45.0, lens: 0.0, focus: None },
-            sun: [135.0, 35.0], brighter: 0.0, lamps: true, dials: Dials::default(), pick: None, click: Click::Look, haze: 0.0, model: None, roofless: false, ceiling: true, size: 1, quality: 1,
+            sun: [135.0, 35.0], brighter: 0.0, lamps: true, dials: Dials::default(), pick: None, under: None, pointed: None, find: String::new(), click: Click::Look, reveal: false, tab: 0, haze: 0.0, model: None, roofless: false, ceiling: true, size: 1, quality: 1,
             picture: None, progress: None, stopping: false, note: None, knows: false, changed: None, moving: false, asked_for: [0, 0],
         }
     }
@@ -128,6 +137,7 @@ impl App {
     fn load(&mut self, path: PathBuf) {
         (self.opening, self.note, self.picture, self.name, self.brighter) = (true, None, None, None, 0.0);
         (self.dials, self.pick, self.click, self.haze) = (Dials::default(), None, Click::Look, 0.0);
+        self.find.clear();
         let _ = self.ask.send(Ask::Open(path));
     }
 
@@ -294,7 +304,28 @@ impl App {
         if slider(ui, "Haze", &mut self.haze, 0.0..=100.0, 1.0, |v| format!("{v:.0}%")) {
             self.touch(true);
         }
-        if style::row(ui, &self.art.lamp, "Lamps", |ui| style::switch(ui, &mut self.lamps, "Lamps")).changed() {
+        if self.roofless && style::row(ui, &self.art.ceiling, "Ceiling", |ui| style::switch(ui, &mut self.ceiling, "Ceiling").on_hover_text("This room was drawn without one. From above, you always see in.")).changed() {
+            self.touch(false);
+        }
+
+        ui.add_space(4.0);
+        style::row(ui, &self.art.size, "Picture size", |ui| egui::ComboBox::from_id_salt("size").width(124.0).selected_text(SIZES[self.size].0).show_index(ui, &mut self.size, SIZES.len(), |i| SIZES[i].0));
+        ui.scope(|ui| style::choose(ui, &mut self.quality, &QUALITIES.map(|q| q.0))).response.on_hover_text(QUALITIES[self.quality].2);
+        ui.add_space(12.0);
+    }
+
+    /// Every light there is: those of the model, then those added.
+    fn all_lights(&self) -> Vec<Pick> {
+        let found = self.seen().into_iter().flat_map(|s| &s.fixtures).map(|f| Pick::Found(f.key));
+        found.chain((0..self.dials.own.len()).map(Pick::Own)).collect()
+    }
+
+    /// The list of lights, and under it how the one that's picked is set.
+    fn lights_page(&mut self, ui: &mut egui::Ui) {
+        ui.set_width(WIDE);
+        ui.add_space(6.0);
+        let all = self.all_lights();
+        if style::row(ui, &self.art.lamp, "All lights", |ui| style::switch(ui, &mut self.lamps, "All lights")).changed() {
             self.touch(false);
         }
         let add = ui.add_enabled_ui(self.dials.own.len() < MOST_OWN, |ui| button(ui, None, "Add a light", false, Some(WIDE))).inner;
@@ -306,14 +337,60 @@ impl App {
                 }
             }
         });
-        if self.roofless && style::row(ui, &self.art.ceiling, "Ceiling", |ui| style::switch(ui, &mut self.ceiling, "Ceiling").on_hover_text("This room was drawn without one. From above, you always see in.")).changed() {
-            self.touch(false);
+        if all.len() > 8 {
+            ui.add(egui::TextEdit::singleline(&mut self.find).hint_text("Search lights").desired_width(WIDE - 12.0).margin(egui::Margin::symmetric(8, 7)));
+        } else {
+            self.find.clear();
         }
-
-        ui.add_space(4.0);
-        style::row(ui, &self.art.size, "Picture size", |ui| egui::ComboBox::from_id_salt("size").width(124.0).selected_text(SIZES[self.size].0).show_index(ui, &mut self.size, SIZES.len(), |i| SIZES[i].0));
-        ui.scope(|ui| style::choose(ui, &mut self.quality, &QUALITIES.map(|q| q.0))).response.on_hover_text(QUALITIES[self.quality].2);
-        ui.add_space(12.0);
+        ui.add_space(2.0);
+        let find = self.find.to_lowercase();
+        let rows: Vec<(Pick, String)> = all.iter().filter_map(|p| Some((*p, self.about(*p)?.0))).filter(|(_, n)| n.to_lowercase().contains(&find)).collect();
+        if rows.is_empty() {
+            hint(ui, if all.is_empty() { "There are no lamps in this model. Add a light to start." } else { "No light is called that." });
+        }
+        self.pointed = None;
+        let before = self.pick;
+        // (with one picked, room is left for its settings)
+        let most = if self.pick.is_some() { 172.0 } else { f32::INFINITY };
+        egui::ScrollArea::vertical().id_salt("lights").max_height(most).auto_shrink([false, true]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for (p, name) in rows {
+                let Some(mut d) = self.dial(p) else { continue };
+                let shines = self.lamps && d.on;
+                let mut on = shines;
+                let (r, turned) = style::light(ui, &name, gel(&d), &mut on, self.pick == Some(p), self.under == Some(p));
+                if r.hovered() {
+                    self.pointed = Some(p);
+                }
+                if turned {
+                    if !self.lamps {
+                        // only this one, out of the dark
+                        for other in &all {
+                            if let Some(o) = self.dial(*other).filter(|_| *other != p) {
+                                self.set_dial(*other, Dial { on: false, ..o });
+                            }
+                        }
+                        self.lamps = true;
+                    }
+                    d.on = on;
+                    self.set_dial(p, d);
+                    self.touch(false);
+                } else if r.clicked() {
+                    self.pick = if self.pick == Some(p) { None } else { Some(p) };
+                    self.click = Click::Look;
+                }
+                // (picked in the picture: show where it is in the list)
+                if self.pick == Some(p) && self.reveal {
+                    r.scroll_to_me(Some(Align::Center));
+                    self.reveal = false;
+                }
+            }
+        });
+        if before.is_some() && self.pick.is_some() {
+            ui.add_space(6.0);
+            ui.separator();
+            self.settings(ui);
+        }
     }
 
     /// At the foot of the controls: saving, and how it went.
@@ -456,12 +533,13 @@ impl App {
         // the ones added by hand can't be seen otherwise
         for (i, Own { at, dial: d, .. }) in self.dials.own.iter().enumerate().filter(|(_, o)| o.shade.is_none()) {
             if let Some(p) = lens.shows(*at) {
-                let c = if d.on { d.colour.map_or(style::SUN, |_| gel(d)) } else { Color32::GRAY };
+                let c = if d.on && self.lamps { gel(d) } else { Color32::GRAY };
                 ui.painter().circle(p, if self.pick == Some(Pick::Own(i)) { 8.0 } else { 6.0 }, c, Stroke::new(2.0, Color32::WHITE));
             }
         }
         let under = over.filter(|_| self.click == Click::Look).and_then(|p| self.light_at(&lens, p));
-        for (p, strong_) in [(self.pick, true), (under.filter(|u| Some(*u) != self.pick), false)] {
+        self.under = under;
+        for (p, strong_) in [(self.pick, true), (under.or(self.pointed).filter(|u| Some(*u) != self.pick), false)] {
             let Some((name, [lo, hi])) = p.and_then(|p| self.about(p)) else { continue };
             let Some(b) = lens.covers(lo, hi) else { continue };
             let b = b.expand(8.0);
@@ -481,6 +559,7 @@ impl App {
         let Some(p) = r.interact_pointer_pos().filter(|_| r.clicked()) else { return };
         if self.click == Click::Look {
             self.pick = self.light_at(&lens, p);
+            self.show_picked();
             return;
         }
         let (eye, to) = (self.camera.eye, lens.ray(p));
@@ -491,6 +570,7 @@ impl App {
                 if let Some(d) = self.dial(there) {
                     self.turn_dial(Dial { on: true, ..d });
                 }
+                self.show_picked();
                 self.touch(false);
                 return;
             }
@@ -501,6 +581,7 @@ impl App {
             if let Some((_, within)) = found {
                 self.dials.own.push(Own { at: (within.lo + within.hi) * 0.5, dial: Dial::default(), shade: Some(within) });
                 (self.pick, self.click) = (Some(Pick::Own(self.dials.own.len() - 1)), Click::Look);
+                self.show_picked();
                 self.touch(false);
                 return;
             }
@@ -521,6 +602,7 @@ impl App {
             let dial = if spot { Dial { beam: Some(35.0), aim: Some(on), stops: 1.0, ..Default::default() } } else { Dial::default() };
             self.dials.own.push(Own { at: from, dial, shade: None });
             self.pick = Some(Pick::Own(self.dials.own.len() - 1));
+            self.show_picked();
             if spot && self.haze == 0.0 {
                 self.haze = 35.0;
             }
@@ -536,9 +618,23 @@ impl App {
         }
     }
 
+    /// After picking one in the picture: its settings are on the page of lights.
+    fn show_picked(&mut self) {
+        if self.pick.is_some() {
+            (self.tab, self.reveal) = (1, true);
+            self.find.clear();
+        }
+    }
+
     /// Sets the light that's picked.
     fn turn_dial(&mut self, to: Dial) {
-        match self.pick {
+        if let Some(p) = self.pick {
+            self.set_dial(p, to);
+        }
+    }
+
+    fn set_dial(&mut self, of: Pick, to: Dial) {
+        match Some(of) {
             // (as it came is as if it was never touched)
             Some(Pick::Found(key)) if to == Dial::default() => drop(self.dials.set.remove(&key)),
             Some(Pick::Found(key)) => drop(self.dials.set.insert(key, to)),
@@ -551,91 +647,65 @@ impl App {
         }
     }
 
-    /// The light that's picked, in a corner of the picture.
-    fn card(&mut self, ui: &egui::Ui, space: egui::Rect) {
-        let Some((pick, (name, [lo, hi]), mut d)) = self.pick.and_then(|p| Some((p, self.about(p)?, self.dial(p)?))) else {
+    /// How the light that's picked is set.
+    fn settings(&mut self, ui: &mut egui::Ui) {
+        let Some((pick, (name, _), mut d)) = self.pick.and_then(|p| Some((p, self.about(p)?, self.dial(p)?))) else {
             self.pick = None;
             return;
         };
-        let c = colours(ui);
         let was = d;
-        let (mut moving, mut done, mut remove, mut all) = (false, false, false, false);
-        // (in the corner that's furthest from it)
-        let lens = Lens::of(&self.camera, space, self.taller(space));
-        let left = lens.shows((lo + hi) * 0.5).is_some_and(|p| p.x > space.center().x);
-        let (corner, by) = if left { (egui::Align2::LEFT_TOP, 16.0) } else { (egui::Align2::RIGHT_TOP, -16.0) };
-        let at = egui::pos2(if left { space.left() } else { space.right() } + by, space.top() + 16.0);
-        egui::Area::new(egui::Id::unique("light")).order(egui::Order::Middle).pivot(corner).fixed_pos(at).show(ui.ctx(), |ui| {
-            egui::Frame::NONE.fill(c.panel).stroke(Stroke::new(1.0, c.border)).corner_radius(6).inner_margin(14.0).show(ui, |ui| {
-                ui.set_width(WIDE);
-                ui.horizontal(|ui| {
-                    ui.set_min_size(egui::vec2(WIDE, 24.0));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        style::switch(ui, &mut d.on, "On");
-                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(egui::Label::new(RichText::new(name).font(strong(15.0))).truncate()));
-                    });
-                });
-                ui.add_enabled_ui(d.on, |ui| {
-                    if slider(ui, "Brightness", &mut d.stops, -4.0..=4.0, 0.1, signed) {
-                        moving = true;
-                    }
-                    // (cooler to the right, as people say it)
-                    if slider(ui, "Warm, cool", &mut d.kelvin, 1800.0..=6500.0, 100.0, |v| format!("{v:.0} K")) {
-                        (moving, d.colour) = (true, None);
-                    }
-                    let gel = d.colour.and_then(|c| style::GELS.iter().position(|g| linear(g.1) == c)).unwrap_or(0);
-                    if let Some(i) = style::gels(ui, gel) {
-                        d.colour = (i > 0).then(|| linear(style::GELS[i].1));
-                    }
-                    ui.add_space(4.0);
-                    let mut spot = usize::from(d.beam.is_some());
-                    if style::choose(ui, &mut spot, &[if self.shaded(pick) { "Fill the shade" } else { "All round" }, "Spotlight"]) {
-                        d.beam = (spot == 1).then_some(40.0);
-                    }
-                    if let Some(b) = &mut d.beam {
-                        if slider(ui, "Beam", b, 8.0..=120.0, 1.0, |v| format!("{v:.0}°")) {
-                            moving = true;
-                        }
-                        let aiming = self.click == Click::Aim;
-                        if button(ui, None, if aiming { "Now click what to light up" } else { "Aim it" }, false, Some(WIDE)).clicked() {
-                            self.click = if aiming { Click::Look } else { Click::Aim };
-                        }
-                    }
-                });
-                ui.add_space(2.0);
-                ui.horizontal(|ui| {
-                    match pick {
-                        Pick::Found(_) => all = button(ui, None, "Set all like this", false, None).clicked(),
-                        Pick::Own(_) => remove = button(ui, None, "Remove", false, None).clicked(),
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| done = button(ui, None, "Done", false, None).clicked());
-                });
-            });
+        let mut moving = false;
+        ui.add(egui::Label::new(RichText::new(name).font(strong(15.0))).truncate());
+        ui.add_enabled_ui(d.on && self.lamps, |ui| {
+            if slider(ui, "Brightness", &mut d.stops, -4.0..=4.0, 0.1, signed) {
+                moving = true;
+            }
+            // (cooler to the right, as people say it)
+            if slider(ui, "Warm, cool", &mut d.kelvin, 1800.0..=6500.0, 100.0, |v| format!("{v:.0} K")) {
+                (moving, d.colour) = (true, None);
+            }
+            let gel = d.colour.and_then(|c| style::GELS.iter().position(|g| linear(g.1) == c)).unwrap_or(0);
+            if let Some(i) = style::gels(ui, gel) {
+                d.colour = (i > 0).then(|| linear(style::GELS[i].1));
+            }
+            ui.add_space(4.0);
+            let mut spot = usize::from(d.beam.is_some());
+            if style::choose(ui, &mut spot, &[if self.shaded(pick) { "Fill the shade" } else { "All round" }, "Spotlight"]) {
+                d.beam = (spot == 1).then_some(40.0);
+            }
+            if let Some(b) = &mut d.beam {
+                if slider(ui, "Beam", b, 8.0..=120.0, 1.0, |v| format!("{v:.0}°")) {
+                    moving = true;
+                }
+                let aiming = self.click == Click::Aim;
+                if button(ui, None, if aiming { "Now click what to light up" } else { "Aim it" }, false, Some(WIDE)).clicked() {
+                    self.click = if aiming { Click::Look } else { Click::Aim };
+                }
+            }
         });
         if d != was {
-            // (with the lamps off, nothing would seem to happen)
-            self.lamps = true;
             self.turn_dial(d);
             self.touch(moving);
         }
-        if all {
-            // (but each still points its own way)
-            let keys: Vec<u64> = self.seen().map(|s| s.fixtures.iter().filter(|f| !is_flame(&f.name)).map(|f| f.key).collect()).unwrap_or_default();
-            for key in keys {
-                let aim = self.dial(Pick::Found(key)).and_then(|d| d.aim);
-                let mine = Pick::Found(key) == pick;
-                self.dials.set.insert(key, Dial { aim: if mine { d.aim } else { aim }, ..d });
+        ui.add_space(2.0);
+        match pick {
+            Pick::Found(_) if button(ui, None, "Set all lamps like this", false, Some(WIDE)).clicked() => {
+                // (but each still points its own way)
+                let keys: Vec<u64> = self.seen().map(|s| s.fixtures.iter().filter(|f| !is_flame(&f.name)).map(|f| f.key).collect()).unwrap_or_default();
+                for p in keys.into_iter().map(Pick::Found).filter(|p| *p != pick) {
+                    let aim = self.dial(p).and_then(|d| d.aim);
+                    self.set_dial(p, Dial { aim, ..d });
+                }
+                self.touch(false);
             }
-            self.touch(false);
+            Pick::Own(i) if button(ui, None, "Remove", false, Some(WIDE)).clicked() => {
+                self.dials.own.remove(i);
+                (self.pick, self.click) = (None, Click::Look);
+                self.touch(false);
+            }
+            _ => {}
         }
-        if let (true, Pick::Own(i)) = (remove, pick) {
-            self.dials.own.remove(i);
-            (self.pick, self.click) = (None, Click::Look);
-            self.touch(false);
-        }
-        if done {
-            (self.pick, self.click) = (None, Click::Look);
-        }
+        ui.add_space(12.0);
     }
 
     /// How many times taller than what will be saved the picture on the screen is.
@@ -685,7 +755,6 @@ impl App {
         if !self.saving() {
             self.look_around(ui, &r, frame);
             self.lights(ui, &r, space);
-            self.card(ui, space);
             let say = match self.click {
                 Click::Look if self.seen().is_some_and(|s| !s.fixtures.is_empty()) => "Drag to look around, scroll to walk, click a lamp to change it",
                 Click::Look => "Drag to look around, scroll to walk, right-drag to step sideways",
@@ -838,8 +907,11 @@ fn linear(c: [u8; 3]) -> Vec3 {
     crate::build::linear(c.map(|c| f32::from(c) / 255.0))
 }
 
-/// The colour of a light with one, for the screen.
+/// The colour of a light, for the screen.
 fn gel(d: &Dial) -> Color32 {
+    if d.colour.is_none() {
+        return style::SUN;
+    }
     let [r, g, b] = d.colour.and_then(|c| style::GELS.iter().find(|g| linear(g.1) == c)).unwrap_or(&style::GELS[0]).1;
     Color32::from_rgb(r, g, b)
 }
@@ -963,8 +1035,13 @@ impl eframe::App for App {
         egui::Panel::right("controls").resizable(false).exact_size(WIDE + 2.0 * EDGE).frame(egui::Frame::NONE.fill(c.panel)).show(ui, |ui| {
             egui::Panel::bottom("finish").resizable(false).frame(egui::Frame::NONE.fill(c.panel).inner_margin(pad(EDGE, 16.0))).show(ui, |ui| self.finish(ui));
             egui::CentralPanel::default().frame(egui::Frame::NONE.fill(c.panel)).show(ui, |ui| {
-                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                    egui::Frame::NONE.inner_margin(pad(EDGE, 4.0)).show(ui, |ui| ui.add_enabled_ui(!self.saving(), |ui| self.controls(ui)));
+                egui::Frame::NONE.inner_margin(pad(EDGE, 0.0)).show(ui, |ui| {
+                    style::tabs(ui, &mut self.tab, &["Scene", "Lights"]);
+                });
+                ui.add(egui::Separator::default().spacing(0.0));
+                let tab = self.tab;
+                egui::ScrollArea::vertical().id_salt(("page", tab)).auto_shrink(false).show(ui, |ui| {
+                    egui::Frame::NONE.inner_margin(pad(EDGE, 4.0)).show(ui, |ui| ui.add_enabled_ui(!self.saving(), |ui| if tab == 1 { self.lights_page(ui) } else { self.controls(ui) }));
                 });
             });
         });
@@ -1102,6 +1179,14 @@ mod tests {
         app.click = Click::Lamp;
         click(&mut app, lens.shows((lamp.lo + lamp.hi) * 0.5).unwrap());
         assert!(app.pick == Some(Pick::Found(lamp.key)) && app.dials.own.len() == 2);
+        // what's picked in the picture is shown in the list, which has every light in it
+        assert!(app.tab == 1);
+        let names: Vec<String> = app.all_lights().into_iter().map(|p| app.about(p).unwrap().0).collect();
+        assert_eq!(names.len(), app.seen().unwrap().fixtures.len() + 2);
+        assert_eq!(names.iter().collect::<std::collections::HashSet<_>>().len(), names.len(), "{names:?}");
+        for n in ["Floor lamp", "Table lamp", "Candle 1", "Candle 3", "Spotlight", "Lamp"] {
+            assert!(names.iter().any(|m| m == n), "{n} in {names:?}");
+        }
         // a click far out on the ground is for the model all the same
         let s = app.seen().unwrap();
         let far = beside(s, Vec3::new(400.0, -300.0, 0.0));
@@ -1126,7 +1211,7 @@ mod tests {
             app.lamps = false;
             let frame = |app: &mut App, events: Vec<egui::Event>| {
                 let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 900.0))), events, ..Default::default() };
-                let out = ctx.run_ui(input, |ui| app.controls(ui));
+                let out = ctx.run_ui(input, |ui| app.lights_page(ui));
                 // where some words are
                 move |words: &str| out.shapes.iter().find_map(|s| match &s.shape {
                     egui::Shape::Text(t) if t.galley.text() == words => Some(t.pos + t.galley.size() * 0.5),
@@ -1148,6 +1233,42 @@ mod tests {
             assert!(app.click == *click && app.lamps);
             assert!(frame(&mut app, vec![])(KINDS[i].1).is_none(), "the list closes");
         }
+    }
+
+    /// In the list: a click picks, the switch at the end of the row turns off only that one.
+    #[test]
+    fn the_list_picks_and_switches() {
+        let ctx = egui::Context::default();
+        style::dress(&ctx);
+        let (ask, _asked) = std::sync::mpsc::channel();
+        let (_tell, told) = std::sync::mpsc::channel();
+        let mut app = App::new(&ctx, ask, told);
+        let m = crate::model::open(Path::new("scene/room.sketchcraft")).unwrap();
+        app.model = Some(Plain::of(crate::build::scene(&crate::model::read(&m, glam::DVec3::ZERO))));
+        let frame = |app: &mut App, events: Vec<egui::Event>, words: &str| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 900.0))), events, ..Default::default() };
+            let out = ctx.run_ui(input, |ui| app.lights_page(ui));
+            out.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == words => Some(egui::pos2(t.pos.x + 5.0, t.pos.y + t.galley.size().y * 0.5)),
+                _ => None,
+            })
+        };
+        let click_on = |app: &mut App, p: egui::Pos2| {
+            for pressed in [true, false] {
+                frame(app, vec![egui::Event::PointerMoved(p), egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }], "");
+            }
+            frame(app, vec![], "");
+        };
+        frame(&mut app, vec![], "");
+        let row = frame(&mut app, vec![], "Table lamp").expect("the lamp's row");
+        let key = app.seen().unwrap().fixtures.iter().find(|f| f.name == "Table lamp").unwrap().key;
+        click_on(&mut app, row);
+        assert!(app.pick == Some(Pick::Found(key)) && app.pointed == app.pick);
+        assert!(frame(&mut app, vec![], "Fill the shade").is_some(), "its settings");
+        click_on(&mut app, egui::pos2(WIDE - 22.0, row.y));
+        assert!(app.pick == Some(Pick::Found(key)) && app.dials.set.len() == 1 && !app.dials.set[&key].on);
+        click_on(&mut app, egui::pos2(WIDE - 22.0, row.y));
+        assert!(app.dials == Dials::default());
     }
 
     #[test]
