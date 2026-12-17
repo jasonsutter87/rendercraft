@@ -15,6 +15,7 @@ const SIZES: [(&str, [u32; 2]); 4] = [("1280 × 720", [1280, 720]), ("1920 × 10
 const EDGE: f32 = 20.0;
 /// To try it out with.
 const EXAMPLE: &[u8] = include_bytes!("../scene/room.sketchcraft");
+const EXAMPLE_NAME: &str = "Living room";
 /// Times to see it at, and how high the sun is then; by day, wherever is good.
 const TIMES: [(&str, f32); 3] = [("Day", 0.0), ("Dusk", -5.0), ("Night", sun::NIGHT)];
 const QUALITIES: [(&str, u32, &str); 3] = [("Draft", 8, "Quick, with a little grain"), ("Good", 32, "Right for most pictures"), ("Best", 128, "The cleanest, and the slowest")];
@@ -130,7 +131,7 @@ impl App {
     }
 
     fn example(&mut self) {
-        let to = std::env::temp_dir().join("Living room.sketchcraft");
+        let to = std::env::temp_dir().join(format!("{EXAMPLE_NAME}.sketchcraft"));
         match std::fs::write(&to, EXAMPLE) {
             Ok(()) => self.load(to),
             Err(e) => self.note = Some(Note::Trouble(format!("The example couldn't be opened: {e}"))),
@@ -212,6 +213,9 @@ impl App {
                 if self.name.is_some() && ui.add_enabled_ui(!self.saving(), |ui| button(ui, Some(&self.art.open), "Open a model", false, None)).inner.clicked() {
                     self.pick();
                 }
+                if self.name.as_deref().is_some_and(|n| n != EXAMPLE_NAME) && ui.add_enabled_ui(!self.saving(), |ui| button(ui, None, "Example room", false, None)).inner.clicked() {
+                    self.example();
+                }
             });
         });
     }
@@ -287,7 +291,8 @@ impl App {
             self.touch(false);
         }
         ui.horizontal(|ui| {
-            hint(ui, "Click one to change it, or");
+            let any = !self.dials.own.is_empty() || self.seen().is_some_and(|s| !s.fixtures.is_empty());
+            hint(ui, if any { "Click one to change it, or" } else { "None in this model:" });
             let full = self.dials.own.len() >= MOST_OWN;
             if ui.add_enabled(!full, egui::Link::new(RichText::new("add a spotlight").small().color(colours(ui).brand))).clicked() {
                 (self.click, self.pick, self.lamps) = (Click::Add, None, true);
@@ -452,7 +457,10 @@ impl App {
         }
         let (eye, to) = (self.camera.eye, lens.ray(p));
         let Some((on, from)) = self.seen().and_then(|s| {
-            let on = eye + to * s.bvh.hit(eye, to)?.0;
+            let on = match s.bvh.hit(eye, to) {
+                Some((t, _)) if self.click == Click::Aim => eye + to * t,
+                hit => beside(s, eye + to * hit?.0),
+            };
             Some((on, hang(s, on, to)))
         }) else { return };
         if self.click == Click::Aim {
@@ -628,7 +636,7 @@ impl App {
             self.lights(ui, &r, space);
             self.card(ui, space);
             let say = match self.click {
-                Click::Look => "Drag to look around, scroll to walk, click a lamp to change it",
+                Click::Look => "Drag to look around, scroll to walk, right-drag to step sideways",
                 Click::Aim => "Click what it should shine on",
                 Click::Add => "Click what the new spotlight should shine on",
             };
@@ -744,6 +752,18 @@ fn fixture_at(s: &Scene, mut o: Vec3, d: Vec3) -> Option<&Fixture> {
         o += d * (t + 1e-3);
     }
     None
+}
+
+/// The same place, if it's at the model or near it; otherwise as near to that as there is. The ground goes on for ever, and a
+/// light that far off does nothing for what the picture is of.
+fn beside(s: &Scene, p: Vec3) -> Vec3 {
+    let of = s.bvh.tris.iter().filter(|t| s.things[t.id as usize] != crate::trace::GROUND).flat_map(|t| [t.a, t.a + t.e1, t.a + t.e2]);
+    let (lo, hi) = of.fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(lo, hi), p| (lo.min(p), hi.max(p)));
+    if !lo.is_finite() {
+        return p;
+    }
+    let near = Vec3::splat(((hi - lo).max_element() * 0.25).clamp(0.5, 5.0));
+    p.clamp(lo - near, hi + near).with_z(p.z)
 }
 
 /// Where to hang a light that shines on `on`, seen along `to`: over it, or leaning as little as it must for nothing to be in
@@ -1013,6 +1033,10 @@ mod tests {
         app.click = Click::Aim;
         click(&mut app, egui::pos2(screen.left() + 420.0, screen.center().y + 60.0));
         assert!(app.dials.own[0].1.aim.unwrap().distance(on) > 0.3 && app.dials.own[0].0 == at && app.click == Click::Look);
+        // a click far out on the ground is for the model all the same
+        let s = app.seen().unwrap();
+        let far = beside(s, Vec3::new(400.0, -300.0, 0.0));
+        assert!(far.length() < 20.0 && beside(s, on) == on, "{far}");
         // and by its own dot, after looking elsewhere
         app.pick = None;
         if let Some(p) = lens.shows(at).filter(|p| screen.contains(*p)) {
