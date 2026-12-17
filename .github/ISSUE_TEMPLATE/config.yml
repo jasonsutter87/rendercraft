@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 💬 Ask a question, or show what you made
+    url: https://github.com/jasonsutter87/rendercraft/discussions
+    about: Questions, ideas to talk through, and your pictures and films.
+  - name: 📖 Help
+    url: https://tryrendercraft.com/docs/
+    about: Opening models, lights, time of day, films, and the panels.
+  - name: 🔒 Report a security problem
+    url: https://github.com/jasonsutter87/rendercraft/security/advisories/new
+    about: Please report these privately, and not as a public issue.
