@@ -1,6 +1,6 @@
 //! A SketchCraft model as plain surfaces: where each one is, what it's painted with, and what it's called.
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, ensure, Context, Result};
 use glam::DVec3;
 use sketchcraft::components::WFace;
 use sketchcraft::model::{Id, Material, Model};
@@ -36,11 +36,17 @@ const UNPAINTED: [f32; 3] = [0.95, 0.94, 0.91];
 /// A .sketchcraft file, or one of SketchUp's (.skp), an .fbx or an .obj.
 pub fn open(path: &Path) -> Result<Model> {
     let name = path.to_str().ok_or_else(|| anyhow!("the file's name isn't text"))?;
+    ensure!(path.metadata().with_context(|| format!("couldn't read {name}"))?.is_file(), "{name} isn't a file");
     if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("sketchcraft")) {
         let text = std::fs::read_to_string(path).with_context(|| format!("couldn't read {name}"))?;
-        return Ok(sketchcraft::library::parse_model(&text, name)?.0);
+        return Ok(sketchcraft::library::parse_model(&text, name).map_err(|e| anyhow!(short(&format!("{e:#}"), 400)))?.0);
     }
     sketchcraft::library::load_file(name).with_context(|| format!("couldn't open {name}"))
+}
+
+/// What's in a file can be any length, and it's put on every face, or in front of someone.
+fn short(s: &str, most: usize) -> String {
+    s.chars().take(most).collect()
 }
 
 /// Everything there is to see, for a camera at `eye` (flat people and trees turn to face it).
@@ -53,7 +59,7 @@ pub fn read(model: &Model, eye: DVec3) -> Scene {
             materials.entry(name.clone()).or_insert_with(|| mat.clone());
         }
     }
-    let placed: HashMap<Id, Vec<String>> = model.instances.iter().map(|(id, i)| (*id, above(model, i.parent).into_iter().chain((!i.name.is_empty()).then(|| i.name.clone())).collect())).collect();
+    let placed: HashMap<Id, Vec<String>> = model.instances.iter().map(|(id, i)| (*id, above(model, i.parent).into_iter().chain((!i.name.is_empty()).then(|| short(&i.name, 200))).collect())).collect();
 
     let mut labelled = model.clone();
     label(&mut labelled, None);
@@ -84,7 +90,7 @@ fn label(m: &mut Model, component: Option<&str>) {
         let groups = f.group.and_then(|g| names.get(&g)).into_iter().flatten().map(String::as_str);
         for name in component.into_iter().chain(groups) {
             tag.push(MARK);
-            tag.push_str(name);
+            tag.push_str(&short(name, 200));
         }
         f.material = Some(tag);
     }
@@ -94,7 +100,7 @@ fn label(m: &mut Model, component: Option<&str>) {
 fn above(m: &Model, mut at: Option<Id>) -> Vec<String> {
     let mut out = Vec::new();
     while let Some(g) = at.and_then(|id| m.groups.get(&id)) {
-        out.push(g.name.clone());
+        out.push(short(&g.name, 200));
         if out.len() > 64 {
             break; // groups that hold each other
         }
@@ -114,6 +120,24 @@ mod tests {
         let shade = s.surfaces.iter().find(|f| f.names.first().is_some_and(|n| n == "Floor lamp") && f.names.last().is_some_and(|n| n == "Shade"));
         assert_eq!(shade.unwrap().material.as_deref(), Some("linen"));
         assert!(s.surfaces.iter().any(|f| f.material.as_deref() == Some("glass") && f.names[0] == "Picture window"));
+    }
+
+    #[test]
+    fn what_is_too_long_is_cut_short() {
+        let dir = std::env::temp_dir().join(format!("rendercraft-model-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("folder.sketchcraft")).unwrap();
+        assert!(open(&dir.join("folder.sketchcraft")).unwrap_err().to_string().contains("isn't a file"));
+        let mut m: serde_json::Value = serde_json::from_slice(&std::fs::read("scene/room.sketchcraft").unwrap()).unwrap();
+        for g in m["groups"].as_object_mut().unwrap().values_mut() {
+            g["name"] = "é".repeat(5_000).into();
+        }
+        std::fs::write(dir.join("long.sketchcraft"), m.to_string()).unwrap();
+        let s = read(&open(&dir.join("long.sketchcraft")).unwrap(), DVec3::ZERO);
+        assert!(s.surfaces.iter().flat_map(|f| &f.names).all(|n| n.chars().count() <= 200));
+        m["materials"] = "x".repeat(50_000).into();
+        std::fs::write(dir.join("bad.sketchcraft"), m.to_string()).unwrap();
+        assert!(format!("{:#}", open(&dir.join("bad.sketchcraft")).err().unwrap()).len() < 2_000);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

@@ -118,7 +118,8 @@ fn put(new: &Newer, exe: &Path) -> Result<PathBuf> {
 
     let work = std::env::temp_dir().join(format!("rendercraft-update-{}", std::process::id()));
     remove(&work);
-    std::fs::create_dir_all(&work)?;
+    // (ours alone: one that someone else made there won't do)
+    std::fs::create_dir(&work)?;
     let file = work.join(format!("new{MINE}"));
     let unpacked = std::fs::write(&file, &body).map_err(Into::into).and_then(|()| unpack(&file, &work, &next));
     remove(&work);

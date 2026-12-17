@@ -218,7 +218,7 @@ fn setup(stage: &Stage, camera: &Camera, ceiling: bool, a: &LightArgs) -> Result
 fn may_write(to: &Path, kinds: &[&str], replace: bool) -> Result<()> {
     let kind = to.extension().unwrap_or_default().to_string_lossy().to_lowercase();
     ensure!(kinds.contains(&kind.as_str()), "save_to has to end in .{}", kinds.join(" or ."));
-    ensure!(replace || !to.exists(), "{} is there already; say replace: true to write over it", to.display());
+    ensure!(replace || to.symlink_metadata().is_err(), "{} is there already; say replace: true to write over it", to.display());
     ensure!(to.parent().is_none_or(|p| p.as_os_str().is_empty() || p.is_dir()), "there is no folder {}", to.parent().unwrap_or(to).display());
     Ok(())
 }
