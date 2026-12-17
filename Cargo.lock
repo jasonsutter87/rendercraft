@@ -2407,6 +2407,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "quick-xml"
+version = "0.42.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "41b1177fdf999d2321d3fb46ff47159d9c1fb9ad66a4879f8c50a0b504615e9b"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "quote"
 version = "1.0.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2852,7 +2861,7 @@ checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 [[package]]
 name = "sketchcraft-core"
 version = "0.3.21"
-source = "git+https://github.com/jasonsutter87/sketchcraft?rev=a2e7bcabe54800ef1979e0586eba63d1e85a1cf5#a2e7bcabe54800ef1979e0586eba63d1e85a1cf5"
+source = "git+https://github.com/jasonsutter87/sketchcraft?rev=9266cdc3370efdf60d6d9bc109bf7d16947e714d#9266cdc3370efdf60d6d9bc109bf7d16947e714d"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2865,6 +2874,7 @@ dependencies = [
  "image",
  "libc",
  "pdf-writer",
+ "quick-xml 0.42.0",
  "serde",
  "serde_json",
  "sketchcraft-viewmath",
@@ -2879,7 +2889,7 @@ dependencies = [
 [[package]]
 name = "sketchcraft-viewmath"
 version = "0.3.21"
-source = "git+https://github.com/jasonsutter87/sketchcraft?rev=a2e7bcabe54800ef1979e0586eba63d1e85a1cf5#a2e7bcabe54800ef1979e0586eba63d1e85a1cf5"
+source = "git+https://github.com/jasonsutter87/sketchcraft?rev=9266cdc3370efdf60d6d9bc109bf7d16947e714d#9266cdc3370efdf60d6d9bc109bf7d16947e714d"
 dependencies = [
  "glam",
 ]
@@ -3486,7 +3496,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "338e30461b3a2b67d70eb30a6d89f8e0c93a833e07d2ae89085cd070c4a00ac0"
 dependencies = [
  "proc-macro2",
- "quick-xml",
+ "quick-xml 0.41.0",
  "quote",
 ]
 
