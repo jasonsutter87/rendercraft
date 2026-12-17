@@ -1,7 +1,7 @@
 //! Where to put the sun when nobody says: indoors, where it comes in through a window and falls in view; outdoors, to the
 //! camera's side, so that the model has a bright side and a dark one.
 
-use crate::trace::{Camera, Kind, Scene};
+use crate::trace::{Camera, Kind, Light, Scene};
 use glam::{Mat3, Vec3};
 
 pub struct Place {
@@ -14,6 +14,30 @@ pub struct Place {
 pub fn toward(direction: f32, height: f32) -> Vec3 {
     let (d, h) = (direction.to_radians(), height.to_radians());
     Vec3::new(d.sin() * h.cos(), d.cos() * h.cos(), h.sin())
+}
+
+/// And back: degrees from north, and above the horizon.
+pub fn where_is(to: Vec3) -> [f32; 2] {
+    [to.x.atan2(to.y).to_degrees().rem_euclid(360.0), to.z.clamp(-1.0, 1.0).asin().to_degrees()]
+}
+
+/// How low the sun goes: there it's night.
+pub const NIGHT: f32 = -14.0;
+
+/// What there is to see by, with the sun there: whiter the higher it is, the sky's own light for a while once it has set,
+/// and then the moon, which stands where the sun went down.
+pub fn light(direction: f32, height: f32) -> Light {
+    let part = |from: f32, to: f32| {
+        let t = ((height - from) / (to - from)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let (up, dark) = (part(-1.0, 20.0), part(-1.0, NIGHT));
+    let day = Light::default();
+    let moon = dark > 0.5;
+    let sun_strength = if moon { Vec3::new(0.62, 0.78, 1.0) * 0.008 * (dark * 2.0 - 1.0) } else { day.sun_strength * up.max(0.12 * part(-1.0, 2.0)) * Vec3::new(1.0, 0.55, 0.25).lerp(Vec3::ONE, up) };
+    // (by day as it was; a fiftieth at dusk; next to nothing at night)
+    let stops = if height >= 0.0 { -1.2 * (1.0 - part(0.0, 20.0)) } else { (-1.2 + height * 1.15).max(-9.6) };
+    Light { sun: toward(direction, if moon { 38.0 } else { height }), sun_strength, sky: day.sky * stops.exp2(), dark, ..day }
 }
 
 /// Does light from direction `to` reach `p`? Glass lets it.

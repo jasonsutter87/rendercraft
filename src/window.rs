@@ -15,6 +15,8 @@ const SIZES: [(&str, [u32; 2]); 4] = [("1280 × 720", [1280, 720]), ("1920 × 10
 const EDGE: f32 = 20.0;
 /// To try it out with.
 const EXAMPLE: &[u8] = include_bytes!("../scene/room.sketchcraft");
+/// Times to see it at, and how high the sun is then; by day, wherever is good.
+const TIMES: [(&str, f32); 3] = [("Day", 0.0), ("Dusk", -5.0), ("Night", sun::NIGHT)];
 const QUALITIES: [(&str, u32, &str); 3] = [("Draft", 8, "Quick, with a little grain"), ("Good", 32, "Right for most pictures"), ("Best", 128, "The cleanest, and the slowest")];
 
 enum Note {
@@ -60,7 +62,7 @@ struct App {
 }
 
 pub fn open(model: Option<PathBuf>) -> anyhow::Result<()> {
-    let options = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_inner_size([1280.0, 800.0]).with_min_inner_size([760.0, 480.0]).with_drag_and_drop(true).with_icon(icon()), ..Default::default() };
+    let options = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_inner_size([1280.0, 840.0]).with_min_inner_size([760.0, 480.0]).with_drag_and_drop(true).with_icon(icon()), ..Default::default() };
     eframe::run_native("RenderCraft", options, Box::new(|cc| {
         style::dress(&cc.egui_ctx);
         let (tx, told) = std::sync::mpsc::channel();
@@ -105,7 +107,7 @@ impl App {
     }
 
     fn light(&self) -> Light {
-        Light { sun: sun::toward(self.sun[0], self.sun[1]), lamps: self.lamps, ..Default::default() }
+        Light { lamps: self.lamps, ..sun::light(self.sun[0], self.sun[1]) }
     }
 
     fn touch(&mut self, moving: bool) {
@@ -125,7 +127,7 @@ impl App {
                 }
                 Tell::Sun(to) => {
                     self.waiting = false;
-                    self.sun = [to.x.atan2(to.y).to_degrees().rem_euclid(360.0).round(), to.z.asin().to_degrees().round()];
+                    self.sun = sun::where_is(to).map(f32::round);
                     self.touch(false);
                 }
                 Tell::Small(i, p) => {
@@ -181,6 +183,11 @@ impl App {
         });
     }
 
+    /// Which of `TIMES` it is.
+    fn time(&self) -> usize {
+        if self.sun[1] >= 0.0 { 0 } else if self.sun[1] > -9.0 { 1 } else { 2 }
+    }
+
     fn find_sun(&self) {
         let _ = self.ask.send(Ask::Sun { from: self.camera.clone(), ceiling: self.ceiling });
     }
@@ -202,7 +209,12 @@ impl App {
         });
         if let Some(i) = to {
             (self.camera, self.view) = (self.views[i].1.clone(), Some(i));
-            self.find_sun();
+            // (it stays the time of day it is)
+            if self.time() == 0 {
+                self.find_sun();
+            } else {
+                self.touch(false);
+            }
         }
         if slider(ui, "How much you see", &mut self.camera.fov, 15.0..=90.0, "°", 0) {
             self.touch(true);
@@ -210,13 +222,25 @@ impl App {
 
         ui.add_space(10.0);
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Sun").font(strong(15.0)));
+            // (as tall without the button, so nothing moves under the pointer)
+            ui.set_min_height(34.0);
+            ui.label(RichText::new("Time of day").font(strong(15.0)));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if button(ui, Some(&self.art.sun), "Find a good spot", false, None).clicked() {
+                if self.time() == 0 && button(ui, Some(&self.art.sun), "Find a good spot", false, None).clicked() {
                     self.find_sun();
                 }
             });
         });
+        let mut time = self.time();
+        if style::choose(ui, &mut time, &TIMES.map(|t| t.0)) {
+            self.brighter = 0.0;
+            if time == 0 {
+                self.find_sun();
+            } else {
+                (self.sun[1], self.lamps) = (TIMES[time].1, true);
+                self.touch(false);
+            }
+        }
         if style::sky(ui, &mut self.sun) {
             self.touch(true);
         }
@@ -230,8 +254,8 @@ impl App {
             self.touch(false);
         }
 
-        heading(ui, "Picture");
-        style::row(ui, &self.art.size, "Size", |ui| egui::ComboBox::from_id_salt("size").width(124.0).selected_text(SIZES[self.size].0).show_index(ui, &mut self.size, SIZES.len(), |i| SIZES[i].0));
+        ui.add_space(4.0);
+        style::row(ui, &self.art.size, "Picture size", |ui| egui::ComboBox::from_id_salt("size").width(124.0).selected_text(SIZES[self.size].0).show_index(ui, &mut self.size, SIZES.len(), |i| SIZES[i].0));
         style::choose(ui, &mut self.quality, &QUALITIES.map(|q| q.0));
         hint(ui, QUALITIES[self.quality].2);
         ui.add_space(12.0);
@@ -573,6 +597,19 @@ mod tests {
         assert_eq!((f, taller), (egui::vec2(800.0, 450.0), 2.0));
         let (f, taller) = framed(egui::vec2(3200.0, 900.0), 16.0 / 9.0);
         assert_eq!((f, taller), (egui::vec2(1600.0, 900.0), 1.0));
+    }
+
+    #[test]
+    fn night_is_dark_and_day_is_as_it_was() {
+        let by = |h| sun::light(250.0, h);
+        let (day, dusk, night) = (by(35.0), by(TIMES[1].1), by(TIMES[2].1));
+        assert!(day.sky == Light::default().sky && day.sun_strength == Light::default().sun_strength && day.dark == 0.0);
+        assert!(dusk.sky < day.sky * 0.05 && dusk.sun_strength == Vec3::ZERO && night.sky < dusk.sky && night.dark == 1.0);
+        // it only ever gets darker on the way down
+        let all: Vec<f32> = (-14..=85).map(|h| by(h as f32).sky).collect();
+        assert!(all.windows(2).all(|w| w[0] <= w[1]));
+        // the moon is up
+        assert!(night.sun.z > 0.5);
     }
 
     #[test]

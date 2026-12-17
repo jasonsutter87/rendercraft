@@ -186,7 +186,7 @@ impl Card {
             [light.air, 0.0, 0.0, 0.0],
         ];
         let lens = [camera.lens, camera.focus.unwrap_or(camera.eye.distance(camera.target)).max(0.01), 0.0, bits(up.triangles)];
-        let fixed = [fixed, vec![lens, [bits(if light.lamps { up.lamps[0] } else { 0 }), bits(up.lamps[1]), 0.0, 0.0]]].concat();
+        let fixed = [fixed, vec![lens, [bits(if light.lamps { up.lamps[0] } else { 0 }), bits(up.lamps[1]), light.dark, 0.0]]].concat();
         self.fine()?;
         Ok(Job { card: self, group, params, sums, back, fixed, shot: shot.clone(), samples: 0, pace: 20_000.0 })
     }

@@ -116,11 +116,13 @@ pub struct Light {
     /// how far one sees through the air (metres; 0: for ever)
     pub air: f32,
     pub lamps: bool,
+    /// 0 by day, 1 at night
+    pub dark: f32,
 }
 
 impl Default for Light {
     fn default() -> Self {
-        Light { sun: Vec3::new(0.4, -0.6, 0.7).normalize(), sun_strength: Vec3::new(1.0, 0.92, 0.82) * 6.0, sun_size: 1.0, sky: 1.0, air: 600.0, lamps: true }
+        Light { sun: Vec3::new(0.4, -0.6, 0.7).normalize(), sun_strength: Vec3::new(1.0, 0.92, 0.82) * 6.0, sun_size: 1.0, sky: 1.0, air: 600.0, lamps: true, dark: 0.0 }
     }
 }
 

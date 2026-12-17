@@ -26,6 +26,14 @@ pub fn exposure(light: &[Vec3], sky: &[f32]) -> f32 {
     (aim - mean + keep * (mean - aim)).clamp(-12.0, 14.0).exp2()
 }
 
+/// The most a camera opens up: by day as far as it must, but a night that comes out bright isn't one.
+pub fn most(dark: f32) -> f32 {
+    // (already by dusk)
+    (14.0 + (LAMPLIT - 14.0) * (dark * 8.0).min(1.0)).exp2()
+}
+/// A little under what a room with two lamps on would like.
+const LAMPLIT: f32 = 6.6;
+
 /// What to multiply by so the light looks white, most of the way, as an eye or a camera gets used to it. `light` and `albedo`
 /// are of the same pixels: one over the other is the light itself, whatever colour it falls on.
 pub fn balance(light: &[Vec3], albedo: &[Vec3], sky: &[f32]) -> Vec3 {

@@ -195,19 +195,30 @@ pub fn switch(ui: &mut Ui, on: &mut bool, name: &str) -> Response {
     r.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// The lowest and highest the sun goes, in degrees.
-const HEIGHTS: [f32; 2] = [3.0, 85.0];
+/// The lowest and highest the sun goes, in degrees, and how far up the picture of the sky the horizon is.
+const HEIGHTS: [f32; 2] = [crate::sun::NIGHT, 85.0];
+const HORIZON: f32 = 0.3;
+
+/// A height as a part of the way up the picture of the sky, and back: there's as much room to drag in from dusk to night
+/// as a few degrees would never have.
+fn up(height: f32) -> f32 {
+    if height < 0.0 { egui::remap(height, HEIGHTS[0]..=0.0, 0.0..=HORIZON) } else { egui::remap(height, 0.0..=HEIGHTS[1], HORIZON..=1.0) }
+}
+
+fn height(up: f32) -> f32 {
+    if up < HORIZON { egui::remap(up, 0.0..=HORIZON, HEIGHTS[0]..=0.0) } else { egui::remap(up, HORIZON..=1.0, 0.0..=HEIGHTS[1]) }
+}
 
 /// The sky all round, north to north, and the sun to drag about in it. `sun`: degrees from north, and above the horizon.
 pub fn sky(ui: &mut Ui, sun: &mut [f32; 2]) -> bool {
     let c = colours(ui);
-    let (rect, r) = ui.allocate_exact_size(egui::vec2(WIDE, 96.0), Sense::click_and_drag());
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(WIDE, 106.0), Sense::click_and_drag());
     let field = rect.shrink2(egui::vec2(13.0, 13.0));
-    let at = |[d, h]: [f32; 2]| egui::pos2(egui::lerp(field.x_range(), d / 360.0), egui::remap(h, HEIGHTS[0]..=HEIGHTS[1], field.bottom()..=field.top()));
+    let at = |[d, h]: [f32; 2]| egui::pos2(egui::lerp(field.x_range(), d / 360.0), egui::lerp(field.bottom()..=field.top(), up(h)));
     let before = *sun;
     if let Some(p) = r.interact_pointer_pos().filter(|_| r.is_pointer_button_down_on() || r.dragged()) {
         let p = field.clamp(p);
-        *sun = [egui::remap(p.x, field.x_range(), 0.0..=360.0).round(), egui::remap(p.y, field.bottom()..=field.top(), HEIGHTS[0]..=HEIGHTS[1]).round()];
+        *sun = [egui::remap(p.x, field.x_range(), 0.0..=360.0).round(), height(egui::remap(p.y, field.bottom()..=field.top(), 0.0..=1.0)).round()];
     }
     if r.has_focus() {
         ui.memory_mut(|m| m.set_focus_lock_filter(r.id, egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() }));
@@ -225,11 +236,15 @@ pub fn sky(ui: &mut Ui, sun: &mut [f32; 2]) -> bool {
     m.add_triangle(0, 1, 2);
     m.add_triangle(0, 2, 3);
     ui.painter().add(m);
+    // under the horizon: the ground, and the sun on its way to night
+    let horizon = at([0.0, 0.0]).y;
+    ui.painter().rect_filled(rect.with_min_y(horizon), 0.0, NIGHT);
+    ui.painter().text(egui::pos2(rect.left() + 8.0, horizon + 6.0), egui::Align2::LEFT_TOP, "night", FontId::proportional(12.0), hex(0xB9C4D0));
     // a summer's day, to have something to go by
-    let day: Vec<_> = (0..=40).map(|i| i as f32 / 40.0).map(|t| at([70.0 + 220.0 * t, HEIGHTS[0] + 58.0 * (t * std::f32::consts::PI).sin()])).collect();
+    let day: Vec<_> = (0..=40).map(|i| i as f32 / 40.0).map(|t| at([70.0 + 220.0 * t, 60.0 * (t * std::f32::consts::PI).sin()])).collect();
     ui.painter().extend(egui::Shape::dashed_line(&day, Stroke::new(1.5, c.muted.gamma_multiply(0.7)), 4.0, 5.0));
     let p = at(*sun);
-    ui.painter().circle(p, if r.hovered() || r.dragged() { 12.0 } else { 10.5 }, SUN, Stroke::new(1.5, NIGHT));
+    ui.painter().circle(p, if r.hovered() || r.dragged() { 12.0 } else { 10.5 }, SUN, Stroke::new(1.5, if sun[1] < 0.0 { hex(0xFFE7B0) } else { NIGHT }));
     r.widget_info(|| WidgetInfo::labeled(Role::Slider, ui.is_enabled(), format!("Sun: {} degrees from north, {} high", sun[0], sun[1])));
     focus(ui, &r);
     r.on_hover_cursor(egui::CursorIcon::Grab);
@@ -295,9 +310,12 @@ mod tests {
     fn the_sun_goes_where_it_is_dragged_and_stays_in_the_sky() {
         let mut sun = [135.0, 35.0];
         drag(pos2(60.0, 60.0), pos2(WIDE * 0.5, 48.0), |ui| _ = sky(ui, &mut sun));
-        assert_eq!(sun, [180.0, 44.0]);
+        assert_eq!(sun, [180.0, 32.0]);
         drag(pos2(60.0, 60.0), pos2(390.0, 290.0), |ui| _ = sky(ui, &mut sun));
-        assert_eq!(sun, [360.0, 3.0]);
+        assert_eq!(sun, [360.0, HEIGHTS[0]]);
+        for h in [-14.0, -5.0, 0.0, 30.0, 85.0] {
+            assert!((height(up(h)) - h).abs() < 1e-3);
+        }
     }
 
     #[test]

@@ -82,10 +82,11 @@ impl Stage {
 }
 
 /// The picture so far. `gain`: 2 is twice as bright as it would be.
-pub fn develop(sums: &Sums, gain: f32, exposure: Option<f32>) -> RgbImage {
+pub fn develop(sums: &Sums, gain: f32, dark: f32, exposure: Option<f32>) -> RgbImage {
     let (clean, sky) = (sums.clean(), sums.open_sky());
-    let exposure = exposure.unwrap_or_else(|| look::exposure(&clean, &sky));
-    let by: Vec3 = look::balance(&clean, &sums.colours(), &sky) * exposure * gain;
+    let exposure = exposure.unwrap_or_else(|| look::exposure(&clean, &sky).min(look::most(dark)));
+    // (an eye never quite gets used to lamplight, or to the moon's)
+    let by: Vec3 = look::balance(&clean, &sums.colours(), &sky).lerp(Vec3::ONE, dark * 0.45) * exposure * gain;
     look::picture(&clean, sums.width, sums.height, by)
 }
 
@@ -94,7 +95,7 @@ pub fn meter(card: &Card, up: &Uploaded, camera: &Camera, light: &Light, size: [
     let mut quick = card.start(up, camera, light, &Shot { width: size[0].div_ceil(5), height: size[1].div_ceil(5), bounces: BOUNCES, cap: f32::MAX })?;
     quick.add(48)?;
     let sums = quick.sums()?;
-    Ok(look::exposure(&sums.clean(), &sums.open_sky()))
+    Ok(look::exposure(&sums.clean(), &sums.open_sky()).min(look::most(light.dark)))
 }
 
 pub fn shot(size: [u32; 2], exposure: f32) -> Shot {
@@ -147,7 +148,7 @@ fn small(card: &Card, stage: &Stage, view: usize) -> Result<RgbImage> {
     let exposure = meter(card, up, camera, &light, size)?;
     let mut job = card.start(up, camera, &light, &shot(size, exposure))?;
     job.add(16)?;
-    Ok(develop(&job.sums()?, 1.0, Some(exposure)))
+    Ok(develop(&job.sums()?, 1.0, light.dark, Some(exposure)))
 }
 
 /// The next of those, if there is one; a view that can't be drawn just goes without.
@@ -260,7 +261,7 @@ fn draw(card: &Card, stage: &Stage, w: &Wish, seen: &mut usize, asks: &Receiver<
                 continue;
             }
         }
-        let picture = develop(&job.sums()?, w.gain, (!last).then_some(exposure));
+        let picture = develop(&job.sums()?, w.gain, w.light.dark, (!last).then_some(exposure));
         if let (true, Some(to)) = (last, &w.save) {
             picture.save(to)?;
         }

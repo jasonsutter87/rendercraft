@@ -33,7 +33,7 @@ rendercraft <model> [options]       draws a picture without one (.sketchcraft, .
   --size 1280x720
   --samples 32          more is slower and has less grain
   --sun DIRECTION,HEIGHT    degrees from north, and above the horizon (if you don't say, it finds a good
-                        place: through a window, indoors)
+                        place: through a window, indoors). Below it, -4 is dusk and -14 night
   --exposure 1          2 is twice as bright as it would be, 0.5 half
   --no-lamps            by daylight only
   --no-ceiling          leave a room open if it was drawn without a ceiling";
@@ -103,22 +103,19 @@ fn draw(a: Args) -> Result<()> {
     camera.fov = a.fov.unwrap_or(camera.fov);
 
     let (scene, up) = stage.seen(&camera, !a.bare);
-    let mut light = Light { lamps: !a.dark, ..Default::default() };
-    light.sun = match a.sun {
-        Some([direction, height]) => sun::toward(direction, height),
-        None => {
-            let p = sun::place(scene, &camera, a.size[0] as f32 / a.size[1] as f32);
-            let direction = p.sun.x.atan2(p.sun.y).to_degrees().rem_euclid(360.0);
-            println!("{}: --sun {direction:.0},{:.0}", if p.indoors { "indoors, with the sun coming in" } else { "outdoors" }, p.sun.z.asin().to_degrees());
-            p.sun
-        }
-    };
+    let [direction, height] = a.sun.unwrap_or_else(|| {
+        let p = sun::place(scene, &camera, a.size[0] as f32 / a.size[1] as f32);
+        let at = sun::where_is(p.sun);
+        println!("{}: --sun {:.0},{:.0}", if p.indoors { "indoors, with the sun coming in" } else { "outdoors" }, at[0], at[1]);
+        at
+    });
+    let light = Light { lamps: !a.dark, ..sun::light(direction, height) };
     let t = Instant::now();
     let exposure = studio::meter(&card, up, &camera, &light, a.size)?;
     let mut job = card.start(up, &camera, &light, &studio::shot(a.size, exposure))?;
     job.add(a.samples.max(1))?;
     let out = a.out.unwrap_or_else(|| a.model.with_extension("png"));
-    studio::develop(&job.sums()?, a.exposure, None).save(&out).with_context(|| format!("couldn't write {}", out.display()))?;
+    studio::develop(&job.sums()?, a.exposure, light.dark, None).save(&out).with_context(|| format!("couldn't write {}", out.display()))?;
     println!("{} in {:.0} s", out.display(), t.elapsed().as_secs_f32());
     Ok(())
 }

@@ -255,10 +255,15 @@ fn sky(d: vec3f) -> vec3f {
   // pale at the horizon, where there is most air to look through, and deep blue overhead
   let z = max(d.z, 0.0);
   let base = mix(vec3f(0.10, 0.22, 0.56), vec3f(0.80, 0.88, 1.0), exp(-4.2 * z));
+  let dark = bitcast<f32>(P.lamps.z);
+  let night = mix(vec3f(0.09, 0.14, 0.40), vec3f(0.34, 0.42, 0.70), exp(-3.0 * z));
   let g = max(dot(d, P.sun.xyz), 0.0);
   let low = 1.0 - clamp(P.sun.z * 1.6, 0.0, 1.0);
   let glow = pow(g, 6.0) * 0.28 + pow(g, 90.0) * 1.1;
-  return (base + mix(vec3f(1.0, 0.95, 0.85), vec3f(1.0, 0.75, 0.45), low) * glow) * 0.75 * P.up.w;
+  // the last of the sun lies along the horizon, on the side where it went
+  let dusk = clamp(-P.sun.z * 14.0, 0.0, 1.0);
+  let ember = vec3f(1.0, 0.42, 0.16) * (dusk * (0.35 + 1.4 * pow(g, 3.0)) * exp(-9.0 * z));
+  return (mix(base, night, max(dark, dusk * 0.75)) + ember + mix(vec3f(1.0, 0.95, 0.85), vec3f(1.0, 0.75, 0.45), low) * glow * (1.0 - 0.9 * dark)) * 0.75 * P.up.w;
 }
 
 // ---- lamps: 4 entries each in `mats`

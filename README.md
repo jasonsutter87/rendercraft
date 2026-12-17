@@ -43,6 +43,7 @@ packaging/mac.sh                                     # the Mac app, in dist/
 - [x] curtains that let light through
 - [x] bring the sun in through the windows
 - [x] light the lamps
+- [x] day, dusk and night
 - [x] softer edges and plumper cushions
 - [x] a better sky and ground outdoors
 - [x] a window to do it all in
