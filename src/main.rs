@@ -11,6 +11,7 @@ mod mcp;
 mod model;
 mod rooms;
 mod setup;
+mod sketch;
 mod soften;
 mod studio;
 mod style;

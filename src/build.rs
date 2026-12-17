@@ -384,7 +384,8 @@ pub fn scene(from: &model::Scene) -> Scene {
     }
 
     let curves = Curves::of(from);
-    for ((((s, (kind, thin, floor)), drawn), thing), part) in from.surfaces.iter().zip(&kinds).zip(drawn).zip(which).zip(&parts) {
+    let sketch = std::sync::Arc::new(crate::sketch::Mesh::of(from, |i| if kinds[i].0 == surfaces::Kind::Glow || from.surfaces[i].names.last().is_some_and(|n| surfaces::says_light(n) || surfaces::words(n).iter().any(|w| w == "shade")) { parts[i] } else { u32::MAX }, &which, |i| kinds[i].0 == surfaces::Kind::Glass, |s, p| curves.normal(s, p)));
+    for ((((s, (kind, thin, floor)), drawn), thing), part) in from.surfaces.iter().zip(&kinds).zip(drawn).zip(which.iter().copied()).zip(&parts) {
         let (kind, thin, floor) = (*kind, *thin, *floor);
         let name = s.material.as_deref().unwrap_or_default();
         // (each light has a glow of its own, to be changed by itself)
@@ -443,5 +444,5 @@ pub fn scene(from: &model::Scene) -> Scene {
             lamp_of.push(m.fixture.unwrap_or(u32::MAX));
         }
     }
-    Scene { lamps, lamp_of, fixtures, part_of, bvh: Bvh::build(tris), things, corners, mats, pictures: pics.list }
+    Scene { lamps, lamp_of, fixtures, part_of, bvh: Bvh::build(tris), things, corners, mats, pictures: pics.list, sketch }
 }

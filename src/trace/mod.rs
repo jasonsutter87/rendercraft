@@ -8,7 +8,7 @@ pub use bvh::{Bvh, Tri};
 pub use gpu::{Card, Uploaded};
 #[cfg(test)]
 pub use lights::Within;
-pub use lights::{is_mouth, opaque, shade, Dial, Dials, Fixture, Own, white, BULB, MOST_OWN, WARM};
+pub use lights::{lamp_toward, is_mouth, opaque, shade, Dial, Dials, Fixture, Own, white, BULB, MOST_OWN, WARM};
 
 use glam::{Vec2, Vec3};
 
@@ -109,6 +109,8 @@ pub struct Scene {
     pub things: Vec<u32>,
     pub mats: Vec<Mat>,
     pub pictures: Vec<Picture>,
+    /// the same as a drawing
+    pub sketch: std::sync::Arc<crate::sketch::Mesh>,
 }
 
 #[derive(Clone, PartialEq, Debug, serde::Serialize, serde::Deserialize)]

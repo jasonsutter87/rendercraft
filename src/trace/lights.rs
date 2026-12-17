@@ -323,6 +323,13 @@ pub fn glowing(m: &Mat, s: &Scene, d: &Dials) -> Option<Mat> {
     Some(Mat { kind: Kind::Solid, color: Vec3::splat(0.6), rough: 0.3, ..m.clone() })
 }
 
+/// For a drawing: what a light at `at` gives there, beside an ordinary bulb, and which way: all round, or in a beam.
+pub fn lamp_toward(at: Vec3, d: &Dial) -> [[f32; 4]; 3] {
+    let c = d.on(Vec3::new(1.0, 0.86, 0.68)).min(Vec3::splat(6.0)) * 0.55;
+    let way = d.aim.map_or(-Vec3::Z, |to| (to - at).normalize_or(-Vec3::Z));
+    [at.extend(1.0).to_array(), c.extend(1.0).to_array(), way.extend(d.beam.map_or(-1.0, |b| (b.to_radians() * 0.5).cos())).to_array()]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -362,7 +369,7 @@ mod tests {
                     }
                 }
             }
-            Scene { bvh: Bvh::build(tris), lamps: vec![], things: vec![0; 12], lamp_of: vec![], fixtures: vec![], part_of: vec![u32::MAX; 12], corners, mats: vec![Mat { color, ..Default::default() }], pictures: vec![] }
+            Scene { bvh: Bvh::build(tris), lamps: vec![], things: vec![0; 12], lamp_of: vec![], sketch: Default::default(), fixtures: vec![], part_of: vec![u32::MAX; 12], corners, mats: vec![Mat { color, ..Default::default() }], pictures: vec![] }
         };
         let ray = [Vec3::new(0.11, -1.0, 1.09), Vec3::Y];
         let (tris, paper) = shade(&boxed(Vec3::splat(0.8)), ray).unwrap();

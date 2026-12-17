@@ -161,11 +161,15 @@ pub fn dots(ui: &mut Ui, name: &str) -> Response {
 
 /// A few choices side by side.
 pub fn choose(ui: &mut Ui, at: &mut usize, names: &[&str]) -> bool {
+    choose_in(ui, at, names, WIDE)
+}
+
+pub fn choose_in(ui: &mut Ui, at: &mut usize, names: &[&str], wide: f32) -> bool {
     let c = colours(ui);
     let before = *at;
-    let (all, _) = ui.allocate_exact_size(egui::vec2(WIDE, 34.0), Sense::hover());
+    let (all, _) = ui.allocate_exact_size(egui::vec2(wide, 34.0), Sense::hover());
     ui.painter().rect_filled(all, ROUND, c.surface);
-    let w = WIDE / names.len() as f32;
+    let w = wide / names.len() as f32;
     for (i, name) in names.iter().enumerate() {
         let rect = Rect::from_min_size(all.min + egui::vec2(w * i as f32, 0.0), egui::vec2(w, all.height()));
         let r = ui.interact(rect, ui.scope_id().with(("choose", *name)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);

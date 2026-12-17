@@ -319,19 +319,29 @@ impl Move {
             Move::PushIn => both(c.clone(), near),
             Move::PullBack => both(near, c.clone()),
             Move::GoRound => {
-                let steps = 24;
-                // in a room it keeps off the walls; a house seen from outside is what's in the way, and that's no reason to
+                const STEPS: usize = 24;
+                let around = |part: f32| Quat::from_rotation_z(part * std::f32::consts::TAU) * (c.eye - c.target).with_z(0.0).normalize_or(Vec3::Y);
                 let middle = c.target.with_z(c.eye.z);
                 let out = (c.eye - middle).length();
-                let inside = open(middle, (c.eye - middle).normalize_or(Vec3::Y)) > out;
-                (0..=steps).map(|i| {
-                    let part = i as f32 / steps as f32;
-                    let back = -(Quat::from_rotation_z(part * std::f32::consts::TAU) * way);
-                    let flat = back.with_z(0.0);
-                    // (the nearest of what's about there, as high as a head is: a lamp is easily missed)
-                    let near = (-8..=8).flat_map(|k| [-0.15, 0.0, 0.15].map(|z| (k, z))).map(|(k, z)| open(middle + Vec3::Z * z, Quat::from_rotation_z(k as f32 / 8.0 * std::f32::consts::TAU / steps as f32) * flat.normalize_or(Vec3::Y)));
-                    let all = if inside { ((near.fold(f32::MAX, f32::min) - OFF_WALLS) / out.max(1e-3)).clamp(0.2, 1.0) } else { 1.0 };
-                    (part * length, Camera { eye: c.target + flat * all + Vec3::Z * back.z, ..c.clone() })
+                // a house seen from outside is itself what's in the way, or there's nothing about: then it's simply a circle
+                if !(out..500.0).contains(&open(middle, around(0.0))) {
+                    return (0..=STEPS).map(|i| {
+                        let part = i as f32 / STEPS as f32;
+                        (part * length, Camera { eye: c.target + around(part) * out + Vec3::Z * (c.eye.z - c.target.z), ..c.clone() })
+                    }).collect();
+                }
+                // in a room it goes round the open middle of it, along the walls, looking in
+                let far_from = |m: Vec3, part: f32| [-0.15, 0.0, 0.15].iter().map(|z| open(m + Vec3::Z * z, around(part))).fold(30.0, f32::min);
+                let mut m = c.eye;
+                for _ in 0..4 {
+                    m = (0..96).map(|i| i as f32 / 96.0).map(|p| m + around(p) * far_from(m, p) * 0.98).sum::<Vec3>() / 96.0;
+                }
+                let target = m.with_z(c.target.z);
+                (0..=STEPS).map(|i| {
+                    let part = i as f32 / STEPS as f32;
+                    // (the nearest of what's about there: a lamp is easily missed)
+                    let near = (-8..=8).map(|k| far_from(m, part + k as f32 / 8.0 / STEPS as f32)).fold(f32::MAX, f32::min);
+                    (part * length, Camera { eye: m + around(part) * (near - OFF_WALLS).clamp(0.1, out.max(1.0)), target, ..c.clone() })
                 }).collect()
             }
         }
@@ -385,7 +395,7 @@ mod tests {
         assert!((a.x + 0.2).abs() < 1e-4 && (b.x - a.x - c.eye.distance(c.target) * 0.28).abs() < 1e-3);
         let square = |p: Vec3, d: Vec3| [((5.0 - p.x * d.x.signum()) / d.x.abs()), ((4.5 - p.y * d.y.signum()) / d.y.abs())].into_iter().fold(f32::MAX, f32::min);
         f.go(c.clone(), Move::GoRound, |p, d| square(p + Vec3::X * 3.0, d));
-        assert!((0..=100).all(|i| f.camera_at(i as f32 * 0.05).unwrap().eye.x < 1.9));
+        assert!((0..=100).all(|i| { let e = f.camera_at(i as f32 * 0.05).unwrap().eye; e.x < 1.9 && e.x > -7.9 && e.y.abs() < 4.4 }));
         let push = go(Move::PushIn);
         assert!(push[20].eye.distance(c.target) < push[0].eye.distance(c.target) * 0.7 && push.iter().all(|p| p.target.distance(c.target) < 1e-3));
     }

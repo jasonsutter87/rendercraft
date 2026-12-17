@@ -5,15 +5,17 @@ use crate::studio::{self, Ask, Plain, Take, Tell, Wish};
 use crate::video;
 use crate::style::{self, button, colours, heading, hint, strong, Art, WIDE};
 use crate::setup::{self, Setup};
+use crate::sketch::{self, Look, Pen};
 use crate::sun;
 use crate::update::{self, Newer};
-use crate::trace::{shade, Camera, Dial, Dials, Fixture, Lamp, Light, Own, Scene, MOST_OWN};
+use crate::trace::{lamp_toward, shade, Camera, Dial, Dials, Fixture, Lamp, Light, Own, Scene, MOST_OWN};
 use eframe::egui::{self, Align, Color32, Layout, RichText, Sense, Stroke, TextureHandle, TextureOptions};
 use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const SIZES: [(&str, [u32; 2]); 4] = [("1280 × 720", [1280, 720]), ("1920 × 1080", [1920, 1080]), ("2560 × 1440", [2560, 1440]), ("3840 × 2160", [3840, 2160])];
@@ -201,6 +203,12 @@ struct App {
     moving: bool,
     asked_for: [u32; 2],
     reel: Filming,
+    /// draws the sketch, and whether that's all that's wanted
+    pen: Arc<Pen>,
+    sketch: bool,
+    /// where the picture on the screen is seen from, and the one that's being drawn
+    shown: Option<Camera>,
+    asked: Option<Camera>,
     desk: Desk,
     /// as it was last kept, and where the windows were when they opened
     desk_kept: Desk,
@@ -249,7 +257,7 @@ impl App {
             art: Art::load(ctx), ask, told, name: None, opening: false, waiting: false, views: vec![], small: vec![], view: None,
             camera: Camera { eye: Vec3::ZERO, target: Vec3::Y, fov: 45.0, lens: 0.0, focus: None },
             sun: [135.0, 35.0], brighter: 0.0, lamps: true, dials: Dials::default(), pick: None, under: None, pointed: None, names: HashMap::new(), naming: None, keep: None, kept: Setup::default(), came: Setup::default(), find: String::new(), click: Click::Look, reveal: false, grab: None, update: Update::None, news, tell_news, tab: 0, haze: 0.0, model: None, roofless: false, ceiling: true, size: 1, quality: 1,
-            picture: None, progress: None, stopping: false, note: None, knows: false, changed: None, moving: false, asked_for: [0, 0], reel: Filming { quality: 1, ..Default::default() }, desk: Desk::default(), desk_kept: Desk::default(), opened: [None; 2],
+            picture: None, progress: None, stopping: false, note: None, knows: false, changed: None, moving: false, asked_for: [0, 0], reel: Filming { quality: 1, ..Default::default() }, pen: Arc::default(), sketch: false, shown: None, asked: None, desk: Desk::default(), desk_kept: Desk::default(), opened: [None; 2],
         }
     }
 
@@ -262,6 +270,7 @@ impl App {
         (self.dials, self.pick, self.click, self.haze) = (Dials::default(), None, Click::Look, 0.0);
         self.find.clear();
         self.lamps = true;
+        (self.shown, self.asked, self.model) = (None, None, None);
         self.reel = Filming { gif: self.reel.gif, size: self.reel.size, quality: self.reel.quality, ..Default::default() };
         let _ = self.ask.send(Ask::Open(path));
     }
@@ -404,10 +413,8 @@ impl App {
                         *s = Some(ctx.load_texture(format!("view {i}"), pixels(&p), TextureOptions::LINEAR));
                     }
                 }
-                Tell::Drawn(picture) => {
-                    if self.reel.playing.is_some() && !self.saving() {
-                        self.play_on();
-                    }
+                Tell::Drawn(picture, from) => {
+                    self.shown = Some(from);
                     let img = pixels(&picture);
                     match &mut self.picture {
                         Some(t) => t.set(img, TextureOptions::LINEAR),
@@ -561,7 +568,7 @@ impl App {
         }
     }
 
-    /// The next picture, as late as it is: it plays at the right speed, with as many pictures as there's time for.
+    /// The next picture: as many as the screen shows.
     fn play_on(&mut self) {
         let Some((since, from)) = self.reel.playing else { return };
         let t = from + since.elapsed().as_secs_f32();
@@ -675,7 +682,7 @@ impl App {
         let fill = egui::Frame::NONE.fill(colours(ui).panel);
         let inside = |app: &mut App, ui: &mut egui::Ui| match which {
             CONTROLS => app.side(ui),
-            _ => _ = egui::Frame::NONE.inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| ui.add_enabled_ui(!app.saving() && app.picture.is_some(), |ui| app.timeline(ui))),
+            _ => _ = egui::Frame::NONE.inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| ui.add_enabled_ui(!app.saving(), |ui| app.timeline(ui))),
         };
         match place {
             Place::Hidden => {}
@@ -879,7 +886,7 @@ impl App {
         let name = self.name.clone().unwrap_or_default();
         if let Some(to) = rfd::FileDialog::new().set_file_name(format!("{name}.png")).add_filter("PNG picture", &["png"]).save_file() {
             let samples = QUALITIES[self.quality].1;
-            let w = Wish { camera: self.camera.clone(), light: self.light(), lamps: self.dials.clone(), plain: Dials::default(), ceiling: self.ceiling, gain: self.brighter.exp2(), size: SIZES[self.size].1, samples, moving: false, playing: false, save: Some(to) };
+            let w = Wish { camera: self.camera.clone(), light: self.light(), lamps: self.dials.clone(), plain: Dials::default(), ceiling: self.ceiling, gain: self.brighter.exp2(), size: SIZES[self.size].1, samples, moving: false, save: Some(to) };
             (self.progress, self.note, self.changed) = (Some((0, samples, Instant::now())), None, None);
             let _ = self.ask.send(Ask::Draw(Box::new(w)));
         }
@@ -1134,7 +1141,7 @@ impl App {
                 self.stopping = true;
                 let _ = self.ask.send(Ask::Stop);
             }
-        } else if ui.add_enabled_ui(self.picture.is_some(), |ui| button(ui, Some(&self.art.save), if self.reel.on { "Save video" } else { "Save picture" }, true, Some(WIDE))).inner.clicked() {
+        } else if ui.add_enabled_ui(!self.waiting, |ui| button(ui, Some(&self.art.save), if self.reel.on { "Save video" } else { "Save picture" }, true, Some(WIDE))).inner.clicked() {
             if self.reel.on { self.save_film() } else { self.save() }
         }
     }
@@ -1616,6 +1623,79 @@ impl App {
         ui.add_space(12.0);
     }
 
+    /// The camera as the picture on the screen is drawn: it shows a little more than will be saved.
+    fn screen_camera(&self, space: egui::Rect) -> Camera {
+        let mut camera = self.camera.clone();
+        camera.fov = (((camera.fov.to_radians() * 0.5).tan() * self.taller(space)).atan() * 2.0).to_degrees();
+        camera
+    }
+
+    /// Is the sketch what's shown now? When it's wanted, and while there's no real picture of what one looks at.
+    fn sketched(&self, space: egui::Rect) -> bool {
+        if !self.pen.works() || self.seen().is_none() {
+            return false;
+        }
+        if self.saving() {
+            return self.picture.is_none();
+        }
+        self.sketch || self.reel.playing.is_some() || self.picture.is_none() || self.shown.as_ref() != Some(&self.screen_camera(space))
+    }
+
+    fn draw_sketch(&self, ui: &egui::Ui, space: egui::Rect) {
+        let Some(s) = self.seen() else { return };
+        let lens = Lens::of(&self.camera, space, self.taller(space));
+        // how light it is outside, near enough
+        let up = ((self.sun[1] + 12.0) / 22.0).clamp(0.0, 1.0);
+        let day = Vec3::new(0.2, 0.25, 0.4).lerp(Vec3::ONE, up * up * (3.0 - 2.0 * up)) * (self.brighter * 0.5).exp2();
+        let dial = |key: u64| self.dials.set.get(&key).copied().unwrap_or_default();
+        let shines = |d: &Dial| self.lamps && d.on;
+        let lit = s.fixtures.iter().map(|f| {
+            let d = dial(f.key);
+            let c = trace_colour(&d);
+            [c.x, c.y, c.z, f32::from(shines(&d))]
+        });
+        let found = s.fixtures.iter().filter(|f| !is_flame(&f.name)).map(|f| ((f.lo + f.hi) * 0.5, dial(f.key)));
+        let own = self.dials.own.iter().map(|o| (o.at, o.dial));
+        let lamps = own.chain(found).filter(|l| shines(&l.1)).map(|(at, d)| lamp_toward(at, &d)).take(sketch::LAMPS).collect();
+        let look = Look { eye: lens.eye, fwd: lens.fwd, right: lens.right, up: lens.up, day, lamps, lit: lit.take(sketch::LIT).collect() };
+        let (pen, mesh, thick) = (self.pen.clone(), s.sketch.clone(), ui.ctx().pixels_per_point() * 1.3);
+        let draw = eframe::egui_glow::CallbackFn::new(move |info, painter| {
+            use eframe::glow::HasContext;
+            let v = info.viewport_in_pixels();
+            let gl = painter.gl();
+            // SAFETY: only asks what's being drawn into, on the window's own thread.
+            let into = unsafe { gl.get_parameter_framebuffer(eframe::glow::DRAW_FRAMEBUFFER_BINDING) };
+            pen.draw(gl, into, [v.left_px, v.from_bottom_px, v.width_px, v.height_px], &mesh, &look, thick);
+        });
+        ui.painter().add(egui::PaintCallback { rect: space, callback: Arc::new(draw) });
+        // the panels that shine aren't in the model
+        for o in self.dials.own.iter().filter(|o| shines(&o.dial)) {
+            let corners = o.corners().and_then(|c| c.iter().map(|c| lens.shows(*c)).collect::<Option<Vec<_>>>());
+            if let Some(p) = corners {
+                ui.painter().add(egui::Shape::convex_polygon(p, gel(&o.dial).gamma_multiply(0.85), Stroke::new(1.5, style::NIGHT)));
+            }
+        }
+    }
+
+    /// Over the picture: what one looks at.
+    fn look_switch(&mut self, ui: &mut egui::Ui, space: egui::Rect) {
+        if !self.pen.works() || self.saving() {
+            return;
+        }
+        let at = egui::Rect::from_min_size(space.min + egui::vec2(14.0, 14.0), egui::vec2(170.0, 34.0));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(at), |ui| {
+            let mut which = usize::from(self.sketch);
+            if style::choose_in(ui, &mut which, &["Realistic", "Sketch"], 170.0) {
+                self.sketch = which == 1;
+                if self.sketch {
+                    let _ = self.ask.send(Ask::Stop);
+                    self.asked = None;
+                }
+                self.touch(false);
+            }
+        });
+    }
+
     /// How many times taller than what will be saved the picture on the screen is.
     fn taller(&self, space: egui::Rect) -> f32 {
         let [w, h] = self.out();
@@ -1642,13 +1722,23 @@ impl App {
     fn stage(&mut self, ui: &mut egui::Ui) {
         let space = ui.available_rect_before_wrap();
         let r = ui.allocate_rect(space, Sense::click_and_drag());
-        let Some(t) = self.picture.clone() else {
+        let sketched = self.pen.works() && self.seen().is_some();
+        // the picture, if it's of what one looks at now; until then, the sketch
+        let real = !self.sketched(space);
+        let shown = ui.ctx().animate_bool_with_time(egui::Id::unique("the real picture"), real, if real { 0.3 } else { 0.0 });
+        if sketched && shown < 1.0 {
+            self.draw_sketch(ui, space);
+        }
+        let t = self.picture.clone();
+        if t.is_none() && !sketched {
             ui.painter().text(space.center(), egui::Align2::CENTER_CENTER, "Letting the light in…", strong(20.0), Color32::from_rgb(185, 196, 208));
             return;
-        };
-        let size = t.resolution_vec2();
+        }
+        let size = t.as_ref().map_or(space.size(), TextureHandle::resolution_vec2);
         let fit = size * (space.width() / size.x).min(space.height() / size.y);
-        ui.painter().image(t.id(), egui::Rect::from_center_size(space.center(), fit), egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+        if let Some(t) = t.filter(|_| real) {
+            ui.painter().image(t.id(), egui::Rect::from_center_size(space.center(), fit), egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE.gamma_multiply(if sketched { shown } else { 1.0 }));
+        }
         // what will be saved, when there's more than that to see
         let [w, h] = self.out();
         let frame = framed(space.size(), w as f32 / h as f32).0;
@@ -1689,28 +1779,34 @@ impl App {
         if self.name.is_none() || self.waiting || self.saving() {
             return;
         }
-        let [w, h] = self.out();
-        let (frame, taller) = framed(space.size(), w as f32 / h as f32);
         // (as sharp as the screen, up to what keeps up)
-        let scale = ctx.pixels_per_point().min(1280.0 / frame.x.max(1.0));
+        let [w, h] = self.out();
+        let scale = ctx.pixels_per_point().min(1280.0 / framed(space.size(), w as f32 / h as f32).0.x.max(1.0));
         let full = [space.width(), space.height()].map(|s| ((s * scale) as u32).max(64));
-        if full != self.asked_for && self.changed.is_none() {
+        let camera = self.screen_camera(space);
+        if (full != self.asked_for || !self.sketch && self.asked.as_ref() != Some(&camera)) && self.changed.is_none() {
             self.touch(false);
         }
         let Some(since) = self.changed else { return };
         let playing = self.reel.playing.is_some();
+        // while the camera goes about there's the sketch, and nothing to wait for
+        let about = self.pen.works() && (self.sketch || playing || self.moving && self.asked.as_ref() != Some(&camera));
         let settled = !playing && (!self.moving || since.elapsed() > Duration::from_millis(180));
-        let size = if settled { full } else { full.map(|s| s.div_ceil(if playing { 4 } else { 3 })) };
-        let mut camera = self.camera.clone();
-        camera.fov = (((camera.fov.to_radians() * 0.5).tan() * taller).atan() * 2.0).to_degrees();
-        let plain = if self.reel.on { self.reel.film.plain_at(self.reel.at, &self.fixtures()).map(|s| s.dials) } else { None }.unwrap_or_default();
-        let w = Wish { camera, light: self.light(), lamps: self.dials.clone(), plain, ceiling: self.ceiling, gain: self.brighter.exp2(), size, samples: if settled { 192 } else { 2 }, moving: !settled, playing, save: None };
-        let _ = self.ask.send(Ask::Draw(Box::new(w)));
+        if about && self.asked.take().is_some() {
+            let _ = self.ask.send(Ask::Stop);
+        }
+        if !(about && (!settled || self.sketch)) {
+            let size = if settled { full } else { full.map(|s| s.div_ceil(3)) };
+            let plain = if self.reel.on { self.reel.film.plain_at(self.reel.at, &self.fixtures()).map(|s| s.dials) } else { None }.unwrap_or_default();
+            let w = Wish { camera: camera.clone(), light: self.light(), lamps: self.dials.clone(), plain, ceiling: self.ceiling, gain: self.brighter.exp2(), size, samples: if settled { 192 } else { 2 }, moving: !settled, save: None };
+            let _ = self.ask.send(Ask::Draw(Box::new(w)));
+            self.asked = Some(camera);
+        }
         self.asked_for = full;
         if playing {
-            // (the next one when this has come)
-            self.changed = None;
-        } else if settled {
+            return;
+        }
+        if settled {
             (self.changed, self.moving) = (None, false);
             self.settle();
             self.keep_setup();
@@ -1896,6 +1992,12 @@ fn gel(d: &Dial) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
+/// What a lamp that's on looks like, as bright as a screen is.
+fn trace_colour(d: &Dial) -> Vec3 {
+    let [r, g, b, _] = gel(d).to_normalized_gamma_f32();
+    Vec3::new(r, g, b).lerp(Vec3::ONE, 0.45)
+}
+
 /// A candle doesn't turn blue with the lamps.
 fn is_flame(name: &str) -> bool {
     let n = name.to_lowercase();
@@ -2025,8 +2127,13 @@ impl eframe::App for App {
         let space = egui::CentralPanel::default().frame(frame).show(ui, |ui| {
             let space = ui.available_rect_before_wrap();
             self.stage(ui);
+            self.look_switch(ui, space);
             space
         });
+        if self.reel.playing.is_some() && !self.saving() {
+            self.play_on();
+            ctx.request_repaint();
+        }
         self.keep_drawing(&ctx, space.inner);
     }
 }
