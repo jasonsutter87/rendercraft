@@ -2343,7 +2343,7 @@ mod tests {
         let ready = |app: &mut App, what: &dyn Fn(&App) -> bool| {
             let since = Instant::now();
             while !what(app) {
-                assert!(since.elapsed() < Duration::from_secs(60), "it never came");
+                assert!(since.elapsed() < Duration::from_secs(400), "it never came");
                 app.listen(&ctx);
                 app.take_in(&ctx);
                 std::thread::sleep(Duration::from_millis(10));

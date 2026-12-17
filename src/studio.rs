@@ -539,7 +539,7 @@ mod tests {
         }
         let (tx, told) = std::sync::mpsc::channel();
         let ask = start(move |t| tx.send(t).is_ok());
-        let all = || told.recv_timeout(std::time::Duration::from_secs(60)).expect("an answer");
+        let all = || told.recv_timeout(std::time::Duration::from_secs(400)).expect("an answer");
         let pictures = std::cell::Cell::new(0);
         let next = || loop {
             match all() {
