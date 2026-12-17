@@ -5,7 +5,7 @@ use crate::film::{self, Film, MOVES};
 use crate::studio::{self, Ask, Plain, Take, Tell, Wish};
 use crate::video;
 use crate::style::{self, button, colours, heading, hint, strong, Art, WIDE};
-use crate::setup::{self, Setup};
+use crate::setup::{self, usual, Sane, Setup};
 use crate::sketch::{self, Look, Pen};
 use crate::sun;
 use crate::update::{self, Newer};
@@ -48,6 +48,40 @@ fn written(at: &Path) -> Option<(std::time::SystemTime, u64)> {
     Some((m.modified().ok()?, m.len()))
 }
 
+/// How often a file that's followed is looked at.
+const LOOK_AGAIN: Duration = Duration::from_millis(300);
+/// One that never stops changing is taken in this often all the same.
+const LONGEST_WAIT: Duration = Duration::from_secs(5);
+
+/// Tells when a file that changed is done changing, so that it isn't read half way, or over and over.
+struct Settled<T> {
+    taken: T,
+    last: T,
+    since: Option<Instant>,
+}
+
+impl<T: PartialEq + Clone> Settled<Option<T>> {
+    fn new(now: Option<T>) -> Self {
+        Settled { taken: now.clone(), last: now, since: None }
+    }
+
+    /// Is there something new to take in? (None: it isn't there, for now.)
+    fn changed(&mut self, now: Option<T>, at: Instant) -> bool {
+        let still = now == self.last;
+        self.last = now.clone();
+        if now.is_none() || now == self.taken {
+            self.since = None;
+            return false;
+        }
+        let since = *self.since.get_or_insert(at);
+        if !still && at - since < LONGEST_WAIT {
+            return false;
+        }
+        (self.taken, self.since) = (now, None);
+        true
+    }
+}
+
 /// Where a panel is.
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 enum Place {
@@ -70,6 +104,12 @@ struct Panel {
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 struct Desk {
     panels: [Panel; 2],
+}
+
+impl Sane for Desk {
+    fn sane(&self) -> bool {
+        self.panels.iter().all(|p| p.at.is_none_or(|a| a.into_iter().all(usual)))
+    }
 }
 
 impl Default for Desk {
@@ -293,12 +333,10 @@ impl App {
     fn follow(&mut self, path: PathBuf, ctx: &egui::Context) {
         let (tell, told) = std::sync::mpsc::channel();
         let (ctx, at) = (ctx.clone(), path.clone());
-        let mut last = written(&at);
+        let mut settled = Settled::new(written(&at));
         std::thread::spawn(move || loop {
-            std::thread::sleep(Duration::from_millis(300));
-            let now = written(&at);
-            if now.is_some() && now != last {
-                last = now;
+            std::thread::sleep(LOOK_AGAIN);
+            if settled.changed(written(&at), Instant::now()) {
                 if tell.send(()).is_err() {
                     return;
                 }
@@ -353,11 +391,13 @@ impl App {
     fn look_for_newer(&self, ctx: &egui::Context) {
         let (tell, ctx) = (self.tell_news.clone(), ctx.clone());
         std::thread::spawn(move || {
-            update::tidy();
             if let Some(n) = update::look() {
                 let _ = tell.send(Update::Ready(n));
                 ctx.request_repaint();
             }
+            // (by then it has shown that it starts)
+            std::thread::sleep(Duration::from_secs(10));
+            update::tidy();
         });
     }
 
@@ -437,8 +477,9 @@ impl App {
     }
 
     fn example(&mut self) {
-        // its own private folder, so a planted symlink on a shared /tmp can't redirect the write (BURN1T-008)
-        let to = std::env::temp_dir().join(format!("rendercraft-{}", std::process::id())).join(format!("{EXAMPLE_NAME}.sketchcraft"));
+        // (with what else is kept here, and not where everyone's temporary files are; always the same place, so that its
+        // lights are remembered too)
+        let Some(to) = setup::place().map(|p| p.join(format!("{EXAMPLE_NAME}.sketchcraft"))) else { return };
         match crate::safe::write(&to, EXAMPLE) {
             Ok(()) => self.load(to),
             Err(e) => self.note = Some(Note::Trouble(format!("The example couldn't be opened: {e}"))),
@@ -561,7 +602,7 @@ impl App {
     }
 
     fn take_of(&self, to: PathBuf) -> Take {
-        Take { film: self.reel.film.clone(), camera: self.camera.clone(), setup: self.setup(), ceiling: self.ceiling, size: self.out(), samples: FILM_QUALITIES[self.reel.quality].1, to }
+        Take { film: self.reel.film.clone(), camera: self.camera.clone(), setup: self.setup(), ceiling: self.ceiling, size: self.out(), samples: FILM_QUALITIES[self.reel.quality].1, to, replace: true }
     }
 
     /// Between making a picture and making a film.
@@ -2719,5 +2760,19 @@ mod tests {
         let mut c = camera(3.0);
         step(&mut c, [0.5, 0.0]);
         assert!(c.eye.x < 0.0 && c.eye.x == c.target.x);
+    }
+
+    #[test]
+    fn a_file_is_taken_in_when_it_has_settled() {
+        let start = Instant::now();
+        let mut f = Settled::new(Some(1));
+        let mut look = |now, seconds| f.changed(now, start + Duration::from_secs(seconds));
+        assert!(!look(Some(1), 0));
+        // changed, and done with it; away for a moment
+        assert!(!look(Some(2), 1) && look(Some(2), 1) && !look(Some(2), 1));
+        assert!(!look(None, 2) && !look(Some(2), 2));
+        // never done: now and then all the same
+        let taken = (0..20).filter(|i| look(Some(10 + i), 3 + *i as u64)).count();
+        assert!((2..=4).contains(&taken), "{taken}");
     }
 }

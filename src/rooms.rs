@@ -6,6 +6,7 @@ use crate::trace::{self, Camera};
 use crate::{build, sun};
 use glam::{DVec2, DVec3, Vec3};
 use sketchcraft::components::WFace;
+use sketchcraft::deadline;
 
 pub struct Room {
     /// seen from above, in order about it
@@ -20,13 +21,11 @@ const CEILING: [f32; 3] = [0.95, 0.945, 0.93];
 
 /// The floors with walls round them and nothing overhead.
 pub fn roofless(from: &model::Scene, scene: &trace::Scene) -> Vec<Room> {
-    let kind = |s: &Surface| {
-        let name = s.material.as_deref().unwrap_or_default();
-        surfaces::kind_of(name, from.materials.get(name), s.color, &s.names)
-    };
-    let walls: Vec<(DVec3, DVec3)> = from.surfaces.iter().filter(|s| kind(s) == Kind::Plaster && s.normal.normalize_or_zero().z.abs() < 0.1).map(|s| span(&s.outer)).collect();
+    let mut kinds = surfaces::Kinds::of(from);
+    let walls: Vec<(DVec3, DVec3)> = from.surfaces.iter().filter(|s| kinds.kind(s) == Kind::Plaster && s.normal.normalize_or_zero().z.abs() < 0.1).map(|s| span(&s.outer)).collect();
     let floors = from.surfaces.iter().filter(|s| s.normal.z > 0.0 && build::is_floor(s));
     let rooms = floors.filter_map(|s| {
+        deadline::poll();
         let (lo, hi) = span(&s.outer);
         let floor = hi.z;
         // a wall of this floor: beside it, standing on it or near it, and as high as walls are

@@ -24,6 +24,11 @@ jobs:
         if: github.ref_type == 'tag'
         shell: bash
         run: test "$GITHUB_REF_NAME" = "v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+      - name: It can check the versions after it
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: |
+          [ "$(grep -vc '^untrusted comment' packaging/update.pub)" = 1 ] || { echo "there's no key in packaging/update.pub: see packaging/sign.sh"; exit 1; }
       - uses: dtolnay/rust-toolchain@263313d2989f864a2b8613f97277288638e7d8f8 # rust 1.99.1 (its version branch)
         with: { targets: "${{ matrix.targets }}" }
       - name: A stand-in for a graphics card

@@ -1,12 +1,16 @@
 //! A SketchCraft model as plain surfaces: where each one is, what it's painted with, and what it's called.
 
-use anyhow::{anyhow, ensure, Context, Result};
+use anyhow::{anyhow, bail, ensure, Context, Result};
 use glam::DVec3;
 use sketchcraft::components::WFace;
+use sketchcraft::deadline;
 use sketchcraft::model::{Id, Material, Model};
+use sketchcraft::nesting::MAX_EXPANDED;
 use std::collections::HashMap;
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// Between a material's name and the groups its face is in, while the engine lays the model out (see `label`).
 const MARK: char = '\u{1}';
@@ -31,8 +35,29 @@ pub struct Scene {
     pub soft: Vec<DVec3>,
 }
 
-/// The biggest model file RenderCraft opens. A real model is far smaller; this only stops a file made to exhaust memory.
+/// The biggest file that's opened, the most triangles in one, and how long it may take. Real models are well below them; a
+/// small file can be made to need all the memory there is, or to keep on for days.
 const MAX_FILE: u64 = 512 << 20;
+const MOST_TRIANGLES: usize = 1_000_000;
+const LONGEST: Duration = Duration::from_secs(120);
+
+/// Gives up on `work` when it takes too long. The engine looks at the clock as it goes; loops of ours that could be long do too,
+/// with `deadline::poll`.
+pub fn in_time<T>(work: impl FnOnce() -> Result<T>) -> Result<T> {
+    within(LONGEST, work)
+}
+
+fn within<T>(longest: Duration, work: impl FnOnce() -> Result<T>) -> Result<T> {
+    let before = deadline::current();
+    deadline::adopt(Some(Instant::now() + longest));
+    let done = catch_unwind(AssertUnwindSafe(work));
+    deadline::adopt(before);
+    match done {
+        Ok(r) => r,
+        Err(e) if e.is::<deadline::Exceeded>() => bail!("this model takes too long to open: make it lighter in the program it was made in"),
+        Err(e) => resume_unwind(e),
+    }
+}
 
 const UNPAINTED: [f32; 3] = [0.95, 0.94, 0.91];
 
@@ -42,15 +67,17 @@ pub fn open(path: &Path) -> Result<Model> {
     let meta = path.metadata().with_context(|| format!("couldn't read {name}"))?;
     ensure!(meta.is_file(), "{name} isn't a file");
     ensure!(meta.len() <= MAX_FILE, "{name} is too big: RenderCraft opens models up to {} MB", MAX_FILE >> 20);
-    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("sketchcraft")) {
+    let m = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("sketchcraft")) {
         let text = std::fs::read_to_string(path).with_context(|| format!("couldn't read {name}"))?;
-        let m = sketchcraft::library::parse_model(&text, name).map_err(|e| anyhow!(short(&format!("{e:#}"), 400)))?.0;
-        // load_file (below) checks this for .skp/.fbx/.obj; the .sketchcraft path skipped it, so a component that
-        // referenced itself or exploded into billions of faces could hang the renderer
-        m.check_nesting(sketchcraft::nesting::MAX_EXPANDED).map_err(|why| anyhow!("{name} can't be opened: {}", short(&why, 400)))?;
-        return Ok(m);
-    }
-    sketchcraft::library::load_file(name).with_context(|| format!("couldn't open {name}"))
+        sketchcraft::library::parse_model(&text, name).map_err(|e| anyhow!(short(&format!("{e:#}"), 400)))?.0
+    } else {
+        sketchcraft::library::load_file(name).with_context(|| format!("couldn't open {name}"))?
+    };
+    // a component that holds itself, or copies of copies of copies
+    m.check_nesting(MAX_EXPANDED).map_err(|why| anyhow!("{name} can't be opened: {}", short(&why, 400)))?;
+    let n = m.expanded_triangles().unwrap_or(usize::MAX);
+    ensure!(n <= MOST_TRIANGLES, "{name} has {:.1} million triangles, and RenderCraft draws up to {} million: make it lighter in the program it was made in", n as f64 / 1e6, MOST_TRIANGLES / 1_000_000);
+    Ok(m)
 }
 
 /// What's in a file can be any length, and it's put on every face, or in front of someone.
@@ -129,6 +156,45 @@ mod tests {
         let shade = s.surfaces.iter().find(|f| f.names.first().is_some_and(|n| n == "Floor lamp") && f.names.last().is_some_and(|n| n == "Shade"));
         assert_eq!(shade.unwrap().material.as_deref(), Some("linen"));
         assert!(s.surfaces.iter().any(|f| f.material.as_deref() == Some("glass") && f.names[0] == "Picture window"));
+    }
+
+    /// A model with components (by number) that hold others: (which, how many times).
+    fn nested(parts: &[(u64, u64, usize)], top: (u64, usize)) -> String {
+        let place = |(def, n): (u64, usize)| -> serde_json::Map<String, serde_json::Value> { (0..n).map(|i| ((100 + i).to_string(), serde_json::json!({ "def": def, "name": "", "transform": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, i, 0, 0, 1] }))).collect() };
+        let triangle = serde_json::json!({ "next_id": 9, "vertices": { "1": { "p": [0, 0, 0] }, "2": { "p": [1, 0, 0] }, "3": { "p": [0, 1, 0] } }, "edges": {}, "faces": { "4": { "outer": [1, 2, 3] } }, "groups": {}, "materials": {} });
+        let holding = |i| serde_json::json!({ "next_id": 9999, "vertices": {}, "edges": {}, "faces": {}, "groups": {}, "materials": {}, "instances": i });
+        let mut defs = serde_json::Map::from_iter([("1".into(), serde_json::json!({ "name": "Leaf", "model": triangle }))]);
+        defs.extend(parts.iter().map(|(id, def, n)| (id.to_string(), serde_json::json!({ "name": format!("Part {id}"), "model": holding(place((*def, *n))) }))));
+        let mut m = holding(place(top));
+        m["definitions"] = defs.into();
+        m.to_string()
+    }
+
+    #[test]
+    fn a_small_file_that_is_an_enormous_model_is_refused() {
+        let dir = std::env::temp_dir().join(format!("rendercraft-model-{}", crate::safe::fresh()));
+        let open = |text: String| {
+            crate::safe::write(&dir.join("a.sketchcraft"), text.as_bytes()).unwrap();
+            super::open(&dir.join("a.sketchcraft"))
+        };
+        assert!(open(nested(&[(2, 1, 10)], (2, 10))).is_ok());
+        let says = |text| format!("{:#}", open(text).err().unwrap());
+        assert!(says(nested(&[(2, 2, 1)], (2, 1))).contains("contains itself"));
+        assert!(says(nested(&[(2, 1, 1000), (3, 2, 1000)], (3, 1000))).contains("can't be opened"));
+        assert!(says(nested(&[(2, 1, 150), (3, 2, 150)], (3, 60))).contains("1.4 million triangles"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn what_takes_too_long_is_given_up() {
+        let e = within(Duration::ZERO, || -> Result<()> {
+            loop {
+                deadline::poll();
+            }
+        });
+        assert!(e.unwrap_err().to_string().contains("too long"));
+        assert!(deadline::current().is_none());
+        assert_eq!(in_time(|| Ok(1)).unwrap(), 1);
     }
 
     #[test]

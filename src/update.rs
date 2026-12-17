@@ -1,7 +1,8 @@
 //! Newer versions of this app: is there one, and putting it in place of this one. It asks GitHub, where the releases are, and
 //! sends nothing but the question.
 
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{anyhow, bail, ensure, Context, Result};
+use minisign_verify::{PublicKey, Signature};
 use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -14,6 +15,10 @@ const FROM: &str = "https://github.com/jasonsutter87/rendercraft/releases/downlo
 const BIGGEST: u64 = 300 << 20;
 /// Which of a release's files is for this computer.
 const MINE: &str = if cfg!(target_os = "macos") { "-mac.dmg" } else if cfg!(windows) { "-windows.zip" } else { "-linux-x86_64.tar.gz" };
+
+/// What new versions are signed with (minisign). The other half isn't on GitHub or on any build machine: whoever gets hold of
+/// the account can put up a release, but not one that this takes. See packaging/sign.sh.
+const KEY: &str = include_str!("../packaging/update.pub");
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Newer {
@@ -38,6 +43,16 @@ fn newer(answer: &serde_json::Value, than: &str) -> Option<Newer> {
     let file = answer["assets"].as_array()?.iter().find(|a| a["name"].as_str().is_some_and(|n| n.ends_with(MINE)))?;
     let (url, digest) = (file["browser_download_url"].as_str()?, file["digest"].as_str()?.strip_prefix("sha256:")?);
     (url.starts_with(FROM) && !url.contains("..") && digest.len() == 64).then(|| Newer { version, url: url.into(), digest: digest.to_lowercase() })
+}
+
+/// Is `body` the file that was signed as `name`? (That says which version it is, and for what kind of computer: another one
+/// won't do, even one that was signed too.)
+fn signed(key: &str, body: &[u8], signature: &str, name: &str) -> Result<()> {
+    let key = PublicKey::decode(key.trim()).map_err(|_| anyhow!("this copy has no key to check new versions with"))?;
+    let s = Signature::decode(signature).map_err(|_| anyhow!("the new version isn't signed as it should be, so it wasn't used"))?;
+    key.verify(body, &s, false).map_err(|_| anyhow!("the new version isn't signed by RenderCraft's maker, so it wasn't used"))?;
+    ensure!(s.trusted_comment() == name, "what was signed is another version, so it wasn't used");
+    Ok(())
 }
 
 pub fn get(url: &str, most: u64, time: u64) -> Result<Vec<u8>> {
@@ -115,39 +130,67 @@ fn put(new: &Newer, exe: &Path) -> Result<PathBuf> {
     let body = get(&new.url, BIGGEST, 900).context("the download stopped")?;
     let got: String = Sha256::digest(&body).iter().map(|b| format!("{b:02x}")).collect();
     ensure!(got == new.digest, "what was downloaded isn't what was released, so it wasn't used");
+    let signature = get(&format!("{}.minisig", new.url), 4 << 10, 30).context("the new version isn't signed, so it wasn't used")?;
+    signed(KEY, &body, &String::from_utf8_lossy(&signature), &format!("RenderCraft-{}{MINE}", new.version))?;
 
-    // Our own folder, with an unguessable name, that only we can enter (BURN1T-004/MBK-003). `create_dir`
-    // fails if someone made it first, and 0700 keeps others out, so no one can swap the archive for theirs
-    // after we've checked it.
-    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    let work = std::env::temp_dir().join(format!("rendercraft-update-{}-{stamp:x}", std::process::id()));
-    remove(&work);
-    std::fs::create_dir(&work).context("couldn't make a private folder to unpack the update in")?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&work, std::fs::Permissions::from_mode(0o700))?;
-    }
+    let work = private_folder()?;
     let file = work.join(format!("new{MINE}"));
-    let unpacked = std::fs::write(&file, &body).map_err(anyhow::Error::from).and_then(|()| {
-        // the bytes we're about to unpack are the bytes we checked, not something swapped in behind us
-        let back = std::fs::read(&file)?;
-        let same: String = Sha256::digest(&back).iter().map(|b| format!("{b:02x}")).collect();
-        ensure!(same == new.digest, "the update changed on disk before it could be used, so it wasn't");
-        unpack(&file, &work, &next)
-    });
+    let unpacked = std::fs::write(&file, &body).map_err(Into::into).and_then(|()| unpack(&file, &work, &next));
     remove(&work);
     if let Err(e) = unpacked {
         remove(&next);
         return Err(e);
     }
-    std::fs::rename(&app, &old).context("this version couldn't be moved aside")?;
-    if let Err(e) = std::fs::rename(&next, &app) {
-        std::fs::rename(&old, &app).with_context(|| format!("the old version is now at {}", old.display()))?;
+    swap(&app, &next, &old)?;
+    Ok(app)
+}
+
+/// A new folder that only this person can get into. The temporary folder can be everyone's (Linux): in one that somebody
+/// made there beforehand, they could change the download after it was checked.
+fn private_folder() -> Result<PathBuf> {
+    let at = std::env::temp_dir().join(format!("rendercraft-update-{}", crate::safe::fresh()));
+    #[allow(unused_mut)]
+    let mut how = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut how, 0o700);
+    // (it fails when there is something of that name)
+    how.create(&at).with_context(|| format!("couldn't make {}", at.display()))?;
+    Ok(at)
+}
+
+/// Puts `next` where `app` is, which is kept as `old`: until the new one has shown that it starts (`tidy`).
+fn swap(app: &Path, next: &Path, old: &Path) -> Result<()> {
+    // in one step where that can be done: whatever happens then, there is always one of them in place
+    if exchange(app, next).is_ok() {
+        let _ = std::fs::rename(next, old);
+        return Ok(());
+    }
+    std::fs::rename(app, old).context("this version couldn't be moved aside")?;
+    if let Err(e) = std::fs::rename(next, app) {
+        remove(next);
+        std::fs::rename(old, app).with_context(|| format!("the new version couldn't be put in place ({e}), and the one you had is now {}", old.display()))?;
         bail!("the new version couldn't be put in place: {e}");
     }
-    remove(&old);
-    Ok(app)
+    Ok(())
+}
+
+/// Two files, or folders, each get the other's name at once.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn exchange(a: &Path, b: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let name = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(std::io::Error::other);
+    let (a, b) = (name(a)?, name(b)?);
+    // SAFETY: both are strings that end in a zero, and live until it's done
+    #[cfg(target_os = "macos")]
+    let done = unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_SWAP) };
+    #[cfg(target_os = "linux")]
+    let done = unsafe { libc::renameat2(libc::AT_FDCWD, a.as_ptr(), libc::AT_FDCWD, b.as_ptr(), libc::RENAME_EXCHANGE) };
+    if done == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn exchange(_: &Path, _: &Path) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
 }
 
 /// Puts the new version in place of this one; `open` starts it.
@@ -163,9 +206,23 @@ pub fn open(app: &Path) -> Result<()> {
     Ok(())
 }
 
-/// What an update left because it was still running.
+/// Once this version has shown that it starts: the one before it goes.
 pub fn tidy() {
-    if let Some(old) = std::env::current_exe().ok().and_then(|e| this(&e).ok()).and_then(|a| beside(&a, "old").ok()) {
+    if let Some(app) = std::env::current_exe().ok().and_then(|e| this(&e).ok()) {
+        tidy_up(&app);
+    }
+}
+
+fn tidy_up(app: &Path) {
+    let name = app.file_name().unwrap_or_default().to_string_lossy();
+    // this is the one that was put aside, started by hand because an update broke off: it goes back to its place
+    if let Some(home) = name.strip_prefix(".old-").map(|n| app.with_file_name(n)) {
+        if home.symlink_metadata().is_err() {
+            let _ = std::fs::rename(app, home);
+        }
+        return;
+    }
+    if let Ok(old) = beside(app, "old") {
         remove(&old);
     }
 }
@@ -196,6 +253,21 @@ mod tests {
         assert!(newer(&draft, "0.9.3").is_none());
     }
 
+    /// (signed with a key that was made for this and thrown away)
+    #[test]
+    fn only_what_was_signed_will_do() {
+        let (key, ours, theirs) = (include_str!("testdata/key.pub"), include_str!("testdata/ours.minisig"), include_str!("testdata/theirs.minisig"));
+        let (body, name) = (b"the new version", "RenderCraft-9.0.0-mac.dmg");
+        signed(key, body, ours, name).unwrap();
+        let says = |r: Result<()>| r.unwrap_err().to_string();
+        assert!(says(signed(key, b"another version", ours, name)).contains("isn't signed by"));
+        assert!(says(signed(key, body, theirs, name)).contains("isn't signed by"));
+        assert!(says(signed(key, body, ours, "RenderCraft-9.1.0-mac.dmg")).contains("another version"));
+        assert!(says(signed(key, body, &ours.replace("9.0.0", "9.1.0"), "RenderCraft-9.1.0-mac.dmg")).contains("isn't signed by"));
+        assert!(says(signed(key, body, "", name)).contains("isn't signed as"));
+        assert!(says(signed("untrusted comment: none\n", body, ours, name)).contains("no key"));
+    }
+
     /// The real thing, over the network: `RENDERCRAFT_TRY_UPDATE` is the program in a copy of the app, which is replaced by
     /// the latest release.
     #[test]
@@ -209,7 +281,36 @@ mod tests {
         assert!(std::fs::read(&exe).unwrap() == before);
         let app = put(&n, &exe).unwrap();
         assert!(std::fs::read(&exe).unwrap() != before);
-        let left: Vec<_> = std::fs::read_dir(app.parent().unwrap()).unwrap().flatten().map(|f| f.file_name()).collect();
-        assert_eq!(left.len(), 1, "{left:?}");
+        let left = || std::fs::read_dir(app.parent().unwrap()).unwrap().count();
+        assert_eq!(left(), 2);
+        tidy_up(&app);
+        assert_eq!(left(), 1);
+    }
+
+    #[test]
+    fn one_version_is_always_in_place() {
+        let dir = private_folder().unwrap();
+        #[cfg(unix)]
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&dir.metadata().unwrap().permissions()) & 0o777, 0o700);
+        let (app, next, old) = (dir.join("App"), dir.join(".new-App"), dir.join(".old-App"));
+        let is = |p: &Path, what: &str| std::fs::read_to_string(p.join("version")).is_ok_and(|v| v == what);
+        for (p, v) in [(&app, "1"), (&next, "2")] {
+            std::fs::create_dir(p).unwrap();
+            std::fs::write(p.join("version"), v).unwrap();
+        }
+        swap(&app, &next, &old).unwrap();
+        assert!(is(&app, "2") && is(&old, "1") && !next.exists());
+        // nothing to put there: what was there stays
+        assert!(swap(&app, &next, &dir.join("aside")).is_err());
+        assert!(is(&app, "2"));
+        // broken off half way, and the old one started by hand
+        remove(&app);
+        tidy_up(&old);
+        assert!(is(&app, "1") && !old.exists());
+        // and only a version that starts throws away the one before
+        std::fs::create_dir(&old).unwrap();
+        tidy_up(&app);
+        assert!(is(&app, "1") && !old.exists());
+        remove(&dir);
     }
 }

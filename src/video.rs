@@ -5,6 +5,7 @@
 //! in something you make money from without looking into that first. If you do use it, the risk, and any fees, are yours.
 //! See "H.264 and patents" in the README. The .gif part has nothing to do with it.
 
+use crate::safe;
 use anyhow::{bail, ensure, Context, Result};
 use image::RgbImage;
 use openh264::encoder::{BitRate, Encoder, EncoderConfig, FrameRate, IntraFramePeriod, RateControlMode, SpsPpsStrategy, VuiConfig};
@@ -41,16 +42,17 @@ pub struct Film {
     size: [u32; 2],
     part: PathBuf,
     to: PathBuf,
+    /// over what's there by then
+    replace: bool,
 }
 
 impl Film {
-    pub fn new(to: &Path, size: [u32; 2]) -> Result<Film> {
-        // a fresh, unguessable file beside the target (never a predictable <name>.part that a planted
-        // symlink could redirect onto a file of the user's -- BURN1T-002)
-        let (file, part) = crate::safe::scratch_beside(to)?;
+    pub fn new(to: &Path, size: [u32; 2], replace: bool) -> Result<Film> {
+        safe::sweep(to);
+        let (file, part) = safe::scratch(to)?;
         let file = BufWriter::new(file);
         // (from here on, what goes wrong takes the file with it)
-        let mut film = Film { kind: None, size, part, to: to.to_path_buf() };
+        let mut film = Film { kind: None, size, part, to: to.to_path_buf(), replace };
         film.kind = Some(if is_gif(to) {
             let mut g = gif::Encoder::new(file, u16::try_from(size[0])?, u16::try_from(size[1])?, &[])?;
             g.set_repeat(gif::Repeat::Infinite)?;
@@ -82,7 +84,7 @@ impl Film {
             Some(Kind::Gif(g)) => g.into_inner()?.flush()?,
             None => {}
         }
-        std::fs::rename(&self.part, &self.to).with_context(|| format!("couldn't write {}", self.to.display()))
+        safe::put(&self.part, &self.to, self.replace)
     }
 }
 
@@ -255,7 +257,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let (mp4, gif) = (dir.join("a.mp4"), dir.join("a.gif"));
         for to in [&mp4, &gif] {
-            let mut f = Film::new(to, [320, 180]).unwrap();
+            let mut f = Film::new(to, [320, 180], true).unwrap();
             for i in 0..30 {
                 f.add(&picture(i)).unwrap();
             }
@@ -288,7 +290,7 @@ mod tests {
         assert!(n == 30 && red > 190, "{n} {red}");
         // one that's given up leaves nothing
         let gone = dir.join("gone.mp4");
-        let mut f = Film::new(&gone, [320, 180]).unwrap();
+        let mut f = Film::new(&gone, [320, 180], true).unwrap();
         f.add(&picture(0)).unwrap();
         drop(f);
         assert!(!gone.exists() && !dir.join("gone.mp4.part").exists());

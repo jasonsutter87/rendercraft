@@ -4,6 +4,7 @@ use crate::soften::{soften, Edge, Face};
 use crate::{materials, model, surfaces, trace};
 use crate::trace::{Bvh, Corners, Fixture, Kind, Lamp, Mat, Picture, Scene, Tri, BULB, WARM};
 use glam::{DVec3, Vec2, Vec3};
+use sketchcraft::deadline;
 use sketchcraft::model::Id;
 use sketchcraft::texmap::{decode_capped, FaceMap};
 use std::collections::{HashMap, HashSet};
@@ -231,6 +232,7 @@ fn fixtures(from: &model::Scene, glows: impl Fn(usize) -> bool) -> (Vec<Fixture>
         shades.entry(above(names)).or_default().push(((f.lo + f.hi) * 0.5, i as u32));
     }
     let parts = from.surfaces.iter().map(|s| {
+        deadline::poll();
         if let Some(i) = at.get(&piece(s)) {
             return *i;
         }
@@ -265,7 +267,7 @@ fn bulbs(from: &model::Scene, parts: &[u32], mouths: &HashSet<usize>) -> Vec<(La
 
 /// Called a floor, or wide and level enough to be one.
 pub fn is_floor(s: &model::Surface) -> bool {
-    let said = s.names.iter().chain(&s.material).flat_map(|n| surfaces::words(n)).any(|w| w.starts_with("floor") && w != "floorlamp");
+    let said = surfaces::says_floor(&s.names) || surfaces::says_floor(s.material.as_slice());
     let (lo, hi) = s.outer.iter().fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
     said && s.normal.z.abs() > 0.9 && (hi - lo).truncate().min_element() > 1.0
 }
@@ -318,6 +320,8 @@ impl<'a> Curves<'a> {
     }
 
     fn normal(&self, s: &'a model::Surface, p: DVec3) -> Vec3 {
+        // (as many faces can meet in one corner as there are)
+        deadline::poll();
         let n = s.normal.normalize_or_zero();
         let at = spot(p);
         let within: f64 = if self.soft.contains(&at) { 0.5 } else { 0.85 };
@@ -336,9 +340,9 @@ pub fn scene(from: &model::Scene) -> Scene {
     let (mut tris, mut corners, mut things) = (Vec::new(), Vec::new(), Vec::new());
 
     let mouths = mouths(from);
+    let mut known = surfaces::Kinds::of(from);
     let kinds: Vec<(surfaces::Kind, bool, bool)> = from.surfaces.iter().enumerate().map(|(i, s)| {
-        let name = s.material.as_deref().unwrap_or_default();
-        let kind = surfaces::kind_of(name, from.materials.get(name), s.color, &s.names);
+        let kind = known.kind(s);
         // a light let into the ceiling shines, whatever it's painted
         let kind = if mouths.contains(&i) || surfaces::lamp(&s.names) == Some(surfaces::Fitting::Ceiling) { surfaces::Kind::Glow } else { kind };
         (kind, surfaces::thin(kind, &s.names), kind == surfaces::Kind::Wood && is_floor(s))

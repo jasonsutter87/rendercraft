@@ -2,9 +2,11 @@
 //! file is never touched.
 
 use crate::sun;
-use crate::trace::{Dials, Light};
+use crate::trace::{Dial, Dials, Light, Own, MOST_OWN};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use sha2::{Digest, Sha256};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
@@ -47,7 +49,9 @@ pub fn place() -> Option<PathBuf> {
 /// The file for a model's setup.
 pub fn file(model: &Path) -> Option<PathBuf> {
     let whole = model.canonicalize().unwrap_or_else(|_| model.to_path_buf());
-    Some(place()?.join("setups").join(format!("{:016x}.json", number(whole.to_string_lossy().as_bytes()))))
+    // (not `number`: it's easy to find two paths with the same one, and they would share their lights)
+    let name: String = Sha256::digest(whole.to_string_lossy().as_bytes()).iter().take(16).map(|b| format!("{b:02x}")).collect();
+    Some(place()?.join("setups").join(format!("{name}.json")))
 }
 
 /// Where it's remembered how the window is laid out.
@@ -55,9 +59,38 @@ pub fn layout() -> Option<PathBuf> {
     Some(place()?.join("layout.json"))
 }
 
+/// The most that's read of a file kept here, and the most there can be in one of anything that's listed.
+const MOST: u64 = 16 << 20;
+pub const MOST_LISTED: usize = 10_000;
+
+/// Is it something that could have been kept? A file can be damaged, or changed by hand, and one enormous number is enough
+/// to make a film of a million pictures, or a window nobody can find.
+pub trait Sane {
+    fn sane(&self) -> bool;
+}
+
+/// A number that a person could have meant.
+pub fn usual(x: f32) -> bool {
+    x.abs() < 1e7
+}
+
+impl Sane for Setup {
+    fn sane(&self) -> bool {
+        let dial = |d: &Dial| usual(d.kelvin) && usual(d.stops) && d.beam.is_none_or(usual) && [d.colour, d.aim].into_iter().flatten().all(|v| v.to_array().into_iter().all(usual));
+        let own = |o: &Own| dial(&o.dial) && usual(o.radius) && std::iter::once(o.at).chain(o.panel.into_iter().flatten()).all(|v| v.to_array().into_iter().all(usual));
+        [self.sun[0], self.sun[1], self.brighter, self.haze].into_iter().all(usual)
+            && self.dials.set.len().max(self.names.len()) <= MOST_LISTED
+            && self.dials.own.len() <= MOST_OWN
+            && self.dials.set.values().all(dial)
+            && self.dials.own.iter().all(own)
+    }
+}
+
 /// None when there isn't one, or it can't be read: then the model is lit as it came.
-pub fn read<T: serde::de::DeserializeOwned>(at: &Path) -> Option<T> {
-    serde_json::from_slice(&std::fs::read(at).ok()?).ok()
+pub fn read<T: serde::de::DeserializeOwned + Sane>(at: &Path) -> Option<T> {
+    let mut all = Vec::new();
+    std::fs::File::open(at).ok()?.take(MOST).read_to_end(&mut all).ok()?;
+    serde_json::from_slice(&all).ok().filter(T::sane)
 }
 
 /// All of it or nothing: half a file would lose what was there.
@@ -85,5 +118,23 @@ mod tests {
         std::fs::write(&at, b"{\"sun\":").unwrap();
         assert!(read::<Setup>(&at).is_none());
         let _ = std::fs::remove_dir_all(at.parent().unwrap());
+    }
+
+    #[test]
+    fn what_nobody_could_have_kept_is_left_alone() {
+        use crate::film::Film;
+        let at = std::env::temp_dir().join(format!("rendercraft-sane-{}.json", crate::safe::fresh()));
+        let film = |length: &str| {
+            std::fs::write(&at, format!("{{\"length\":{length},\"camera\":[],\"light\":[]}}")).unwrap();
+            read::<Film>(&at).is_some()
+        };
+        assert!(film("5") && !film("1e30") && !film("1e300") && !film("-1"));
+        let mut s = Setup::default();
+        for (n, ok) in [(MOST_OWN, true), (MOST_OWN + 1, false)] {
+            s.dials.own = vec![Own { at: Vec3::ZERO, dial: Dial::default(), shade: None, name: String::new(), radius: 0.1, panel: None, id: 0 }; n];
+            write(&at, &s).unwrap();
+            assert_eq!(read::<Setup>(&at).is_some(), ok);
+        }
+        std::fs::remove_file(at).unwrap();
     }
 }

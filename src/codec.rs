@@ -70,7 +70,7 @@ pub fn allow(yes: bool) -> Result<()> {
     }
     if let Some(dir) = off.parent() {
         std::fs::create_dir_all(dir)?;
-        std::fs::write(&off, CREDIT)?;
+        crate::safe::write(&off, CREDIT.as_bytes())?;
         if let Some((name, _)) = MINE {
             // (Windows keeps it while it's in use: it's off all the same)
             let _ = std::fs::remove_file(dir.join(name));

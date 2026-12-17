@@ -44,6 +44,10 @@ fn from_the_corner(model: &sketchcraft::Model) -> CameraSpec {
 impl Stage {
     /// The first of `views` is how the model is first seen. `eye`: flat people and trees turn to face it, if it isn't from there.
     pub fn open(card: &Card, path: &Path, eye: Option<[f64; 3]>) -> Result<Stage> {
+        model::in_time(|| Stage::set(card, path, eye))
+    }
+
+    fn set(card: &Card, path: &Path, eye: Option<[f64; 3]>) -> Result<Stage> {
         let m = model::open(path)?;
         let mut views: Vec<(String, Camera)> = m.views.iter().map(|v| (v.name.clone(), camera_for(&m, &RenderOpts { view: v.name.clone(), ..Default::default() }).into())).collect();
         let saved = !views.is_empty();
@@ -51,6 +55,8 @@ impl Stage {
             views.push(("From the corner".into(), from_the_corner(&m).into()));
         }
         let mut from = model::read(&m, eye.map_or(views[0].1.eye.as_dvec3(), DVec3::from));
+        // (a big one takes as much memory again as what's made of it)
+        drop(m);
         let mut scene = build::scene(&from);
         if scene.corners.is_empty() {
             bail!("there is nothing to see in this model");
@@ -184,6 +190,8 @@ pub struct Take {
     pub size: [u32; 2],
     pub samples: u32,
     pub to: PathBuf,
+    /// over a file that's there
+    pub replace: bool,
 }
 
 /// One picture of it.
@@ -215,7 +223,7 @@ pub fn shoot(card: &Card, stage: &Stage, take: &Take, mut say: impl FnMut(u32, u
     let all: Vec<u64> = stage.scene.fixtures.iter().chain(stage.closed.iter().flat_map(|c| &c.0.fixtures)).map(|f| f.key).collect();
     let n = take.frames();
     let of = n * take.samples;
-    let mut file = video::Film::new(&take.to, take.size)?;
+    let mut file = video::Film::new(&take.to, take.size, take.replace)?;
     // exposed for what's coming as well as for what was, or it would flicker
     let still = take.film.camera.len() < 2 && take.film.light.len() < 2;
     let looks = if still { 1 } else { (take.film.length / LOOKS).ceil() as usize + 1 };
@@ -489,7 +497,8 @@ fn draw(card: &Card, stage: &Stage, w: &Wish, seen: &mut usize, asks: &Receiver<
         }
         let picture = develop(&job.sums()?, w.gain, w.light.dark, (!last || changed).then_some(by));
         if let (true, Some(to)) = (last, &w.save) {
-            picture.save(to)?;
+            // (the window has asked, if there was one)
+            crate::safe::picture(&picture, to, true)?;
         }
         if !tell(Tell::Drawn(picture, w.camera.clone())) {
             return Ok(None);
@@ -601,7 +610,7 @@ mod tests {
         film.day(&setup);
         let dir = std::env::temp_dir().join(format!("rendercraft-shoot-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let take = Take { film, camera, setup, ceiling: true, size: [160, 90], samples: 8, to: dir.join("day.gif") };
+        let take = Take { film, camera, setup, ceiling: true, size: [160, 90], samples: 8, to: dir.join("day.gif"), replace: false };
         let (mut shown, mut last) = (vec![], 0);
         assert!(shoot(&card, &stage, &take, |done, of, p| {
             assert!(done >= last && of == take.frames() * 8);

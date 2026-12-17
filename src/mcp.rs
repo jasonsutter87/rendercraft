@@ -5,12 +5,13 @@ use crate::film::{self, Film, MOVES};
 use crate::setup::Setup;
 use crate::studio::{self, Stage, Take};
 use crate::trace::{Camera, Card, Dial, Dials, Own, Scene, MOST_OWN};
-use crate::{sun, window};
+use crate::{safe, sun, window};
 use anyhow::{bail, ensure, Context, Result};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::io::{BufRead, Write};
+use std::collections::HashSet;
+use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
@@ -214,36 +215,37 @@ fn setup(stage: &Stage, camera: &Camera, ceiling: bool, a: &LightArgs) -> Result
     Ok(Setup { sun: [at[0].rem_euclid(360.0), at[1].clamp(sun::NIGHT, 90.0)], brighter: a.brighter.clamp(-8.0, 8.0), haze: a.haze.clamp(0.0, 100.0), lamps: a.lamps.unwrap_or(true), dials, ..Default::default() })
 }
 
-/// Only what it makes, and nothing that's there already unless that's meant.
-fn may_write(to: &Path, kinds: &[&str], replace: bool) -> Result<()> {
-    let kind = to.extension().unwrap_or_default().to_string_lossy().to_lowercase();
-    ensure!(kinds.contains(&kind.as_str()), "save_to has to end in .{}", kinds.join(" or ."));
-    ensure!(replace || to.symlink_metadata().is_err(), "{} is there already; say replace: true to write over it", to.display());
-    ensure!(to.parent().is_none_or(|p| p.as_os_str().is_empty() || p.is_dir()), "there is no folder {}", to.parent().unwrap_or(to).display());
-    Ok(())
+/// A path that's the same however it's written.
+fn plain(to: &Path) -> PathBuf {
+    let folder = to.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    folder.canonicalize().unwrap_or_else(|_| folder.into()).join(to.file_name().unwrap_or_default())
 }
 
-/// Save a picture without following or truncating through a planted link, and without leaving a half-written
-/// file if it's interrupted: write a fresh file beside the target, then rename it into place (BURN1T-005/MBK-005).
-fn save_safely(p: &image::RgbImage, to: &Path, replace: bool) -> Result<()> {
-    let ext = to.extension().and_then(|e| e.to_str()).context("a picture name needs an ending like .png")?;
-    let fmt = image::ImageFormat::from_extension(ext).with_context(|| format!(".{ext} isn't a picture kind we write"))?;
-    let dir = to.parent().filter(|d| !d.as_os_str().is_empty()).map_or_else(|| std::path::PathBuf::from("."), |d| d.to_path_buf());
-    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    let tmp = dir.join(format!(".rendercraft-{}-{stamp:x}.{ext}", std::process::id()));
-    let done = p.save_with_format(&tmp, fmt).map_err(anyhow::Error::from).and_then(|()| {
-        // nothing crept in beside us while we rendered that we'd be overwriting against the client's wish
-        ensure!(replace || to.symlink_metadata().is_err(), "{} appeared while the picture was being made; not writing over it", to.display());
-        std::fs::rename(&tmp, to).map_err(anyhow::Error::from)
-    });
-    if done.is_err() {
-        let _ = std::fs::remove_file(&tmp);
+/// Only what it makes, and over nothing but what was made here before (`made`): the names in a model
+/// from a stranger are read to the assistant too, and could talk it into anything.
+fn may_write(to: &Path, kinds: &[&str], replace: bool, made: &HashSet<PathBuf>) -> Result<()> {
+    let kind = to.extension().unwrap_or_default().to_string_lossy().to_lowercase();
+    ensure!(kinds.contains(&kind.as_str()), "save_to has to end in .{}", kinds.join(" or ."));
+    let at = plain(to);
+    ensure!(at.parent().is_some_and(Path::is_dir), "there is no folder {}", to.parent().unwrap_or(to).display());
+    if to.symlink_metadata().is_ok() {
+        ensure!(made.contains(&at), "{} is there already, and wasn't made here just now, so it can't be written over: give another name", to.display());
+        ensure!(replace, "{} is there already; say replace: true to write over it", to.display());
     }
-    done.with_context(|| format!("couldn't write {}", to.display()))
+    Ok(())
 }
 
 fn size(of: Option<[u32; 2]>, usual: [u32; 2]) -> [u32; 2] {
     of.unwrap_or(usual).map(|s| s.clamp(64, 4096) & !1)
+}
+
+/// What's inside, even if a thread that had it came to grief.
+fn held<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn wrong(id: Value, code: i32, what: &str) -> Option<Value> {
+    Some(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": what } }))
 }
 
 /// The film being made, or the last one.
@@ -289,6 +291,8 @@ pub struct Server {
     jobs: Sender<Job>,
     film: Arc<Mutex<Option<Progress>>>,
     stop: Arc<AtomicBool>,
+    /// the files made here: only those may be written over
+    made: Arc<Mutex<HashSet<PathBuf>>>,
 }
 
 impl Server {
@@ -306,7 +310,7 @@ impl Server {
                 }
             }
         });
-        Server { jobs, film: Arc::default(), stop: Arc::default() }
+        Server { jobs, film: Arc::default(), stop: Arc::default(), made: Arc::default() }
     }
 
     /// Does something with the model and waits for it.
@@ -334,7 +338,7 @@ impl Server {
                     let stage = s.now()?;
                     let c = &stage.views[0].1;
                     let scene = seen(stage, c, true);
-                    let (lo, hi) = scene.bvh.tris.iter().filter(|t| scene.part_of.get(t.id as usize).is_none_or(|p| *p != crate::trace::GROUND)).fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(lo, hi), t| (lo.min(t.a).min(t.a + t.e1).min(t.a + t.e2), hi.max(t.a).max(t.a + t.e1).max(t.a + t.e2)));
+                    let (lo, hi) = scene.bvh.tris.iter().filter(|t| scene.things[t.id as usize] != crate::trace::GROUND).fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(lo, hi), t| (lo.min(t.a).min(t.a + t.e1).min(t.a + t.e2), hi.max(t.a).max(t.a + t.e1).max(t.a + t.e2)));
                     let place = sun::place(scene, c, studio::ASPECT);
                     Ok(json!({
                         "views": stage.views.iter().map(|(n, c)| json!({ "name": n, "eye": c.eye, "target": c.target, "fov": c.fov })).collect::<Vec<_>>(),
@@ -350,8 +354,9 @@ impl Server {
             "render_picture" => {
                 let a: PictureArgs = serde_json::from_value(args)?;
                 if let Some(to) = &a.save_to {
-                    may_write(to, &["png", "jpg"], a.replace)?;
+                    may_write(to, &["png", "jpg"], a.replace, &held(&self.made))?;
                 }
+                let made = self.made.clone();
                 let (p, sun) = self.with(move |s| {
                     s.stage(&a.model)?;
                     let (stage, ceiling) = (s.now()?, a.ceiling.unwrap_or(true));
@@ -359,7 +364,8 @@ impl Server {
                     let setup = setup(stage, &camera, ceiling, &a.light)?;
                     let p = studio::still(&s.card, stage, &camera, &setup, ceiling, size(a.size, [1280, 720]), a.samples.unwrap_or(16).clamp(1, 1024))?;
                     if let Some(to) = &a.save_to {
-                        save_safely(&p, to, a.replace)?;
+                        safe::picture(&p, to, a.replace)?;
+                        held(&made).insert(plain(to));
                     }
                     Ok((p, (setup.sun, a.save_to)))
                 })?;
@@ -372,8 +378,8 @@ impl Server {
             "make_film" => {
                 let a: FilmArgs = serde_json::from_value(args)?;
                 let to = a.shot.save_to.clone().context("a film needs save_to: where to put it, ending in .mp4 or .gif")?;
-                may_write(&to, &["mp4", "gif"], a.shot.replace)?;
-                let (film, stop) = (self.film.clone(), self.stop.clone());
+                may_write(&to, &["mp4", "gif"], a.shot.replace, &held(&self.made))?;
+                let (film, stop, made) = (self.film.clone(), self.stop.clone(), self.made.clone());
                 let (tell, told) = std::sync::mpsc::channel();
                 ensure!(!self.busy(), "a film is being made already: wait for it (film_status) or stop it (stop_film)");
                 stop.store(false, Ordering::Relaxed);
@@ -402,6 +408,9 @@ impl Server {
                         set(p.clone());
                         !stop.load(Ordering::Relaxed)
                     }));
+                    if matches!(done, Ok(true)) {
+                        held(&made).insert(plain(&take.to));
+                    }
                     (p.state, p.seconds_left) = (match done { Ok(true) => "done", Ok(false) => "stopped", Err(_) => "failed" }, None);
                     p.seconds_so_far = since.elapsed().as_secs() as u32;
                     (p.trouble, p.since) = (done.err().map(|e| format!("{e:#}")), None);
@@ -428,7 +437,6 @@ impl Server {
 
     /// The answer to one message, if it wants one.
     fn answer(&self, line: &str) -> Option<Value> {
-        let wrong = |id: Value, code: i32, what: &str| Some(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": what } }));
         let Ok(m) = serde_json::from_str::<Value>(line) else { return wrong(Value::Null, -32700, "that isn't JSON") };
         let id = m.get("id").filter(|i| !i.is_null())?.clone();
         // (an answer, to something never asked)
@@ -454,6 +462,9 @@ impl Server {
         Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
     }
 }
+
+/// The most a film may be: samples of dots, in all its pictures. (10 s at 1920 x 1080 with 512 samples is a third of it.)
+const MOST_WORK: u64 = 1_000_000_000_000;
 
 /// A film from what was asked for.
 fn take(s: &mut Studio, a: FilmArgs, to: PathBuf) -> Result<Take> {
@@ -484,12 +495,10 @@ fn take(s: &mut Studio, a: FilmArgs, to: PathBuf) -> Result<Take> {
     let gif = crate::video::is_gif(&to);
     let size = size(a.shot.size, if gif { crate::video::GIF_SIZE } else { [1280, 720] });
     let samples = a.shot.samples.unwrap_or(32).clamp(1, 1024);
-    // Cap the total work so a client can't ask for, say, 4096x4096 at 1024 samples for 60 s and tie up the one
-    // render thread indefinitely (BURN1T-006). This leaves plenty of room for real films (1080p, 512 samples, 10 s).
-    let frames = (f.length * crate::video::rate(gif)).round().max(2.0) as u64;
-    const FILM_BUDGET: u64 = 1_000_000_000_000;
-    ensure!(size[0] as u64 * size[1] as u64 * samples as u64 * frames <= FILM_BUDGET, "that film would take far too long to make -- make it smaller (size), shorter (seconds), or with fewer samples");
-    Ok(Take { film: f, camera: from, setup: lit, ceiling, size, samples, to })
+    let take = Take { film: f, camera: from, setup: lit, ceiling, size, samples, to, replace: a.shot.replace };
+    let work = [take.size[0], take.size[1], take.samples, take.frames()].map(u64::from).iter().product::<u64>();
+    ensure!(work <= MOST_WORK, "that film would take far too long: make it smaller, shorter, or with fewer samples");
+    Ok(take)
 }
 
 fn text(t: &str) -> Value {
@@ -549,7 +558,7 @@ fn tools() -> Value {
         "ceiling": { "type": "boolean", "description": "false leaves a room open that was drawn without a ceiling" },
         "size": { "type": "array", "items": { "type": "integer" }, "minItems": 2, "maxItems": 2, "description": "width and height, 1280 x 720 if not said" },
         "samples": { "type": "integer", "description": "more is slower and cleaner: 4 to try out, 16 usually (32 for a film), 128 the best" },
-        "replace": { "type": "boolean", "description": "write over a file that's there" },
+        "replace": { "type": "boolean", "description": "write over a file that was made here before" },
     });
     let film = json!({
         "seconds": number("how long it is, 1 to 60 (5 if not said)"),
@@ -570,15 +579,33 @@ fn tools() -> Value {
 }
 
 /// Until whoever started it is gone.
+/// The longest message that's read. What can be asked for takes a few thousand letters.
+const LONGEST_LINE: u64 = 4 << 20;
+
+/// The next message; Some(None) for one that's too long, which is passed over without being kept.
+fn line(from: &mut impl BufRead) -> Result<Option<Option<String>>> {
+    let mut l = Vec::new();
+    if from.by_ref().take(LONGEST_LINE).read_until(b'\n', &mut l)? == 0 {
+        return Ok(None);
+    }
+    if l.len() as u64 == LONGEST_LINE && !l.ends_with(b"\n") {
+        from.skip_until(b'\n')?;
+        return Ok(Some(None));
+    }
+    Ok(Some(Some(String::from_utf8_lossy(&l).into_owned())))
+}
+
 pub fn run() -> Result<()> {
     let server = Server::new();
     let mut out = std::io::stdout().lock();
-    for line in std::io::stdin().lock().lines() {
-        let line = line?;
-        if line.trim().is_empty() {
-            continue;
-        }
-        if let Some(a) = server.answer(&line) {
+    let mut input = std::io::stdin().lock();
+    while let Some(line) = line(&mut input)? {
+        let answer = match &line {
+            Some(l) if l.trim().is_empty() => None,
+            Some(l) => server.answer(l),
+            None => wrong(Value::Null, -32600, "that message is too long"),
+        };
+        if let Some(a) = answer {
             writeln!(out, "{a}")?;
             out.flush()?;
         }
@@ -636,6 +663,9 @@ mod tests {
         let (bad, said) = call(&s, "open_model", json!({ "model": room }));
         let about: Value = serde_json::from_str(said[0]["text"].as_str().unwrap()).unwrap();
         assert!(!bad && about["views"][0]["name"] == "Sofa" && about["lights"].as_array().unwrap().iter().any(|l| l["name"] == "Table lamp"), "{about}");
+        // (the whole room, and neither its lamps nor the ground around it)
+        let wide = about["to"][0].as_f64().unwrap() - about["from"][0].as_f64().unwrap();
+        assert!((4.0..20.0).contains(&wide), "{about}");
         let small = json!({ "model": room, "size": [160, 90], "samples": 4, "time": "night" });
         let with = |more: Value| Value::Object(small.as_object().unwrap().clone().into_iter().chain(more.as_object().unwrap().clone()).collect());
         let (bad, said) = call(&s, "render_picture", with(json!({ "save_to": at("a.png"), "lights": [{ "name": "table lamp", "on": false }], "add_lights": [{ "kind": "panel", "at": [3.2, 4.2, 1.5], "aim": [3.2, 0.0, 1.5], "colour": "#2050ff" }, { "kind": "spotlight", "at": [2.4, 2.5, 2.3] }] })));
@@ -661,5 +691,31 @@ mod tests {
         assert!(!Path::new(&at("c.mp4")).exists() && std::fs::read_dir(&dir).unwrap().count() == 2);
         assert!(call(&s, "make_film", with(json!({ "save_to": at("d.mp4"), "move": "fly" }))).1[0]["text"].as_str().unwrap().contains("go-round"));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn only_what_was_made_here_is_written_over() {
+        let dir = std::env::temp_dir().join(format!("rendercraft-mcp-{}", safe::fresh()));
+        let (theirs, ours) = (dir.join("holiday.png"), dir.join("ours.png"));
+        safe::write(&theirs, b"").unwrap();
+        safe::write(&ours, b"").unwrap();
+        // (however it's written)
+        let made = HashSet::from([plain(&dir.join(".").join("ours.png"))]);
+        let may = |to: &Path, replace| may_write(to, &["png"], replace, &made).map_err(|e| e.to_string());
+        assert!(may(&theirs, true).unwrap_err().contains("wasn't made here"));
+        assert!(may(&ours, false).unwrap_err().contains("replace: true"));
+        assert!(may(&ours, true).is_ok() && may(&dir.join("new.png"), false).is_ok());
+        assert!(may(&dir.join("no/new.png"), false).unwrap_err().contains("no folder"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_message_without_end_is_passed_over() {
+        let long = vec![b'x'; 2 * LONGEST_LINE as usize];
+        let mut all = &[b"one\n", &long[..], b"\ntwo"].concat()[..];
+        assert_eq!(line(&mut all).unwrap(), Some(Some("one\n".into())));
+        assert_eq!(line(&mut all).unwrap(), Some(None));
+        assert_eq!(line(&mut all).unwrap(), Some(Some("two".into())));
+        assert_eq!(line(&mut all).unwrap(), None);
     }
 }
