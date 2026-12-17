@@ -31,7 +31,7 @@ use studio::Stage;
 use trace::{Card, Light};
 
 const HELP: &str = "rendercraft                         opens the window
-rendercraft <model> --window        with a model in it
+rendercraft <model> --window        with a model in it; with --follow, it's taken in again when the file changes
 rendercraft mcp                     for an assistant to work with, over MCP
 rendercraft <model> [options]       draws a picture without one (.sketchcraft, .skp, .fbx, .obj)
 
@@ -67,6 +67,8 @@ struct Args {
     dark: bool,
     bare: bool,
     window: bool,
+    /// take the model in again whenever its file changes
+    follow: bool,
 }
 
 fn numbers<T: std::str::FromStr + Copy + Default, const N: usize>(flag: &str, text: &str) -> Result<[T; N]> {
@@ -75,7 +77,7 @@ fn numbers<T: std::str::FromStr + Copy + Default, const N: usize>(flag: &str, te
 }
 
 fn args() -> Result<Args> {
-    let mut a = Args { model: PathBuf::new(), out: None, view: None, eye: None, target: None, fov: None, size: [1280, 720], samples: 32, sun: None, exposure: 1.0, how: None, day: false, seconds: 5.0, dark: false, bare: false, window: false };
+    let mut a = Args { model: PathBuf::new(), out: None, view: None, eye: None, target: None, fov: None, size: [1280, 720], samples: 32, sun: None, exposure: 1.0, how: None, day: false, seconds: 5.0, dark: false, bare: false, window: false, follow: false };
     let mut given = std::env::args().skip(1);
     while let Some(arg) = given.next() {
         let mut value = || given.next().with_context(|| format!("{arg} needs a value"));
@@ -98,6 +100,7 @@ fn args() -> Result<Args> {
             "--no-lamps" => a.dark = true,
             "--no-ceiling" => a.bare = true,
             "--window" => a.window = true,
+            "--follow" => a.follow = true,
             "-h" | "--help" => bail!("{HELP}"),
             _ if arg.starts_with('-') => bail!("there is no {arg}\n\n{HELP}"),
             _ => a.model = arg.into(),
@@ -162,7 +165,7 @@ fn run() -> Result<()> {
     }
     let a = args()?;
     if a.window || a.model.as_os_str().is_empty() {
-        return window::open((!a.model.as_os_str().is_empty()).then_some(a.model));
+        return window::open((!a.model.as_os_str().is_empty()).then_some(a.model), a.follow);
     }
     draw(a)
 }

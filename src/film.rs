@@ -210,10 +210,6 @@ impl Film {
         put(&mut self.light, t, s);
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.camera.is_empty() && self.light.is_empty()
-    }
-
     /// A light belongs to the whole film: one that's new is there all along, and can be off for a while.
     pub fn know(&mut self, o: &Own) {
         for (_, s) in &mut self.light {

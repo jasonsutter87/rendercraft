@@ -31,6 +31,22 @@ const QUALITIES: [(&str, u32, &str); 3] = [("Draft", 8, "Quick, with a little gr
 /// Of a film every picture is cleaned up too, and there are many.
 const FILM_QUALITIES: [(&str, u32, &str); 3] = [("Draft", 8, "To see how it moves"), ("Good", 32, "Right for most films"), ("Best", 128, "The cleanest. It can take hours")];
 
+/// What stays when a model that changed is taken in again.
+struct Again {
+    camera: Camera,
+    view: Option<String>,
+    /// what the model's first view was: if it's another now, that's what they want to see
+    first: Option<Camera>,
+    /// where in the film, if that was open
+    film: Option<f32>,
+}
+
+/// When a file was last written, and how big it is.
+fn written(at: &Path) -> Option<(std::time::SystemTime, u64)> {
+    let m = std::fs::metadata(at).ok()?;
+    Some((m.modified().ok()?, m.len()))
+}
+
 /// Where a panel is.
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 enum Place {
@@ -203,6 +219,11 @@ struct App {
     moving: bool,
     asked_for: [u32; 2],
     reel: Filming,
+    /// the file that's followed, and word that it changed
+    followed: Option<(PathBuf, Receiver<()>)>,
+    changed_there: bool,
+    /// how it was looked at before the model was taken in again
+    again: Option<Again>,
     /// draws the sketch, and whether that's all that's wanted
     pen: Arc<Pen>,
     sketch: bool,
@@ -215,7 +236,8 @@ struct App {
     opened: [Option<[f32; 4]>; 2],
 }
 
-pub fn open(model: Option<PathBuf>) -> anyhow::Result<()> {
+/// `follow`: the model is another program's, and is taken in again whenever its file changes.
+pub fn open(model: Option<PathBuf>, follow: bool) -> anyhow::Result<()> {
     let options = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_inner_size([1280.0, 840.0]).with_min_inner_size([760.0, 480.0]).with_drag_and_drop(true).with_icon(icon()), ..Default::default() };
     eframe::run_native("RenderCraft", options, Box::new(|cc| {
         style::dress(&cc.egui_ctx);
@@ -232,7 +254,10 @@ pub fn open(model: Option<PathBuf>) -> anyhow::Result<()> {
             (app.desk, app.desk_kept, app.opened) = (d, d, d.panels.map(|p| p.at));
         }
         if let Some(m) = model {
-            app.load(m);
+            app.load(m.clone());
+            if follow {
+                app.follow(m, &cc.egui_ctx);
+            }
         }
         Ok(Box::new(app))
     }))
@@ -257,11 +282,57 @@ impl App {
             art: Art::load(ctx), ask, told, name: None, opening: false, waiting: false, views: vec![], small: vec![], view: None,
             camera: Camera { eye: Vec3::ZERO, target: Vec3::Y, fov: 45.0, lens: 0.0, focus: None },
             sun: [135.0, 35.0], brighter: 0.0, lamps: true, dials: Dials::default(), pick: None, under: None, pointed: None, names: HashMap::new(), naming: None, keep: None, kept: Setup::default(), came: Setup::default(), find: String::new(), click: Click::Look, reveal: false, grab: None, update: Update::None, news, tell_news, tab: 0, haze: 0.0, model: None, roofless: false, ceiling: true, size: 1, quality: 1,
-            picture: None, progress: None, stopping: false, note: None, knows: false, changed: None, moving: false, asked_for: [0, 0], reel: Filming { quality: 1, ..Default::default() }, pen: Arc::default(), sketch: false, shown: None, asked: None, desk: Desk::default(), desk_kept: Desk::default(), opened: [None; 2],
+            picture: None, progress: None, stopping: false, note: None, knows: false, changed: None, moving: false, asked_for: [0, 0], reel: Filming { quality: 1, ..Default::default() }, followed: None, changed_there: false, again: None, pen: Arc::default(), sketch: false, shown: None, asked: None, desk: Desk::default(), desk_kept: Desk::default(), opened: [None; 2],
         }
     }
 
+    /// Watches the file the model came from.
+    fn follow(&mut self, path: PathBuf, ctx: &egui::Context) {
+        let (tell, told) = std::sync::mpsc::channel();
+        let (ctx, at) = (ctx.clone(), path.clone());
+        let mut last = written(&at);
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_millis(300));
+            let now = written(&at);
+            if now.is_some() && now != last {
+                last = now;
+                if tell.send(()).is_err() {
+                    return;
+                }
+                ctx.request_repaint();
+            }
+        });
+        self.followed = Some((path, told));
+    }
+
+    /// Takes the model in again if its file changed, once there's nothing else going on.
+    fn take_in(&mut self, ctx: &egui::Context) {
+        let Some((path, told)) = &self.followed else { return };
+        self.changed_there |= told.try_iter().count() > 0;
+        if !self.changed_there || self.saving() || self.opening || self.waiting {
+            return;
+        }
+        let path = path.clone();
+        self.changed_there = false;
+        // (they just asked for it in the other program)
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        if self.name.is_none() {
+            let followed = self.followed.take();
+            self.load(path);
+            self.followed = followed;
+            return;
+        }
+        let film = self.reel.on.then_some(self.reel.at);
+        self.turn_film(false);
+        self.keep_setup();
+        self.again = Some(Again { camera: self.camera.clone(), view: self.view.and_then(|v| Some(self.views.get(v)?.0.clone())), first: self.views.first().map(|v| v.1.clone()), film });
+        (self.pick, self.naming, self.click, self.grab, self.opening) = (None, None, Click::Look, None, true);
+        self.note = None;
+        let _ = self.ask.send(Ask::Open(path));
+    }
+
     fn load(&mut self, path: PathBuf) {
+        (self.followed, self.changed_there, self.again) = (None, false, None);
         self.keep_setup();
         self.keep = setup::file(&path);
         self.names.clear();
@@ -391,6 +462,15 @@ impl App {
                     self.camera = views[0].1.clone();
                     self.small = vec![None; views.len()];
                     (self.name, self.views, self.view, self.opening) = (Some(name), views, Some(0), false);
+                    if let Some(a) = &self.again {
+                        // (another program writes the same place down a little differently)
+                        let near = |a: &Camera, b: &Camera| a.eye.distance(b.eye) < 1e-3 && a.target.distance(b.target) < 1e-3 && (a.fov - b.fov).abs() < 1e-2;
+                        if a.first.as_ref().is_some_and(|f| near(f, &self.views[0].1)) {
+                            self.view = a.view.as_ref().and_then(|n| self.views.iter().position(|v| v.0 == *n));
+                            self.camera = a.camera.clone();
+                        }
+                        (self.shown, self.asked) = (None, None);
+                    }
                     self.waiting = true;
                 }
                 Tell::Sun(to) => {
@@ -404,6 +484,10 @@ impl App {
                         }
                         if let Some(f) = self.keep.as_deref().and_then(|k| setup::read::<Film>(&k.with_extension("film.json"))) {
                             (self.reel.kept, self.reel.film) = (f.clone(), f);
+                        }
+                        if let Some(at) = self.again.take().and_then(|a| a.film) {
+                            self.reel.at = at;
+                            self.turn_film(true);
                         }
                     }
                     self.touch(false);
@@ -2106,6 +2190,12 @@ impl eframe::App for App {
         self.keep_setup();
     }
 
+    /// (also when the window is behind another: the model may have changed there)
+    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.listen(ctx);
+        self.take_in(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.listen(&ctx);
@@ -2200,6 +2290,64 @@ mod tests {
         }
         assert!(fixture_at(&s, c.eye, lens.ray(space.center())).is_none());
         assert!(lens.shows(c.eye - lens.fwd).is_none());
+    }
+
+    /// A model that changes in another program: it's looked at and lit as before, unless it's sent from another view.
+    #[test]
+    fn a_model_that_changes_is_taken_in_and_the_rest_stays() {
+        if crate::trace::Card::open().is_err() {
+            return println!("no graphics card here: not tested");
+        }
+        let dir = std::env::temp_dir().join(format!("rendercraft-follow-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("room.sketchcraft");
+        let mut model: serde_json::Value = serde_json::from_slice(&std::fs::read("scene/room.sketchcraft").unwrap()).unwrap();
+        let write = |m: &serde_json::Value| {
+            std::fs::write(dir.join("part"), serde_json::to_vec(m).unwrap()).unwrap();
+            std::fs::rename(dir.join("part"), &file).unwrap();
+        };
+        write(&model);
+        let ctx = egui::Context::default();
+        style::dress(&ctx);
+        let (tx, told) = std::sync::mpsc::channel();
+        let mut app = App::new(&ctx, studio::start(move |t| tx.send(t).is_ok()), told);
+        app.load(file.clone());
+        app.follow(file.clone(), &ctx);
+        let ready = |app: &mut App, what: &dyn Fn(&App) -> bool| {
+            let since = Instant::now();
+            while !what(app) {
+                assert!(since.elapsed() < Duration::from_secs(60), "it never came");
+                app.listen(&ctx);
+                app.take_in(&ctx);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        ready(&mut app, &|a| a.name.is_some() && !a.waiting);
+        let faces = app.seen().unwrap().bvh.tris.len();
+        app.sun = [200.0, 12.0];
+        app.camera.eye.z += 0.3;
+        app.view = None;
+        let camera = app.camera.clone();
+        app.reel.film.put_camera(1.0, camera.clone());
+        app.turn_film(true);
+        app.reel.at = 1.0;
+
+        // the sofa's gone
+        let gone = model["faces"].as_object().unwrap().keys().next().unwrap().clone();
+        model["faces"].as_object_mut().unwrap().remove(&gone);
+        write(&model);
+        ready(&mut app, &|a| !a.opening && !a.waiting && a.seen().is_some_and(|s| s.bvh.tris.len() < faces));
+        assert!(app.camera.eye.distance(camera.eye) < 1e-4 && app.camera.target.distance(camera.target) < 1e-4 && app.sun == [200.0, 12.0], "{:?} {:?}", app.camera, app.sun);
+        assert!(app.reel.on && app.reel.at == 1.0 && app.reel.film.camera.len() == 1);
+
+        // sent again from somewhere else: that's where it's seen from
+        app.turn_film(false);
+        model["views"][0]["eye"] = serde_json::json!([4.0, 0.5, 1.7]);
+        write(&model);
+        ready(&mut app, &|a| !a.opening && !a.waiting && a.views[0].1.eye.distance(Vec3::new(4.0, 0.5, 1.7)) < 1e-3);
+        assert!(app.camera.eye.distance(Vec3::new(4.0, 0.5, 1.7)) < 1e-3 && app.sun == [200.0, 12.0] && app.view == Some(0));
+        let keep = app.keep.clone().unwrap();
+        let _ = (std::fs::remove_file(&keep), std::fs::remove_file(keep.with_extension("film.json")), std::fs::remove_dir_all(dir));
     }
 
     /// What a person does: click a lamp, then put in a spotlight, aim it, and take it out.
