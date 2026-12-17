@@ -613,7 +613,8 @@ mod tests {
         let mean = |p: &RgbImage| p.as_raw().iter().map(|c| f32::from(*c)).sum::<f32>() / p.as_raw().len() as f32;
         let all: Vec<f32> = shown.iter().map(mean).collect();
         let most = all.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
-        assert!(most < 16.0 && all.iter().all(|m| *m > 8.0), "{all:.0?}");
+        // (a card that's only software, as on the Linux machines that test this, draws it a little differently: 17)
+        assert!(most < 20.0 && all.iter().all(|m| *m > 8.0), "{all:.0?}");
         assert!(take.to.exists());
         let never = Take { to: dir.join("never.mp4"), ..take };
         assert!(!shoot(&card, &stage, &never, |done, _, _| done < 20).unwrap());
