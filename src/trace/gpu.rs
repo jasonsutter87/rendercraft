@@ -314,7 +314,7 @@ impl Job<'_> {
         };
         self.back.unmap();
         let part = |k: usize| px.iter().skip(k).step_by(3).map(|v| v.truncate()).collect();
-        Ok(Sums { width: self.shot.width, height: self.shot.height, samples: self.samples, light: part(0), albedo: part(1), normal: part(2), sky: px.iter().step_by(3).map(|v| v.w).collect(), far: px.iter().skip(2).step_by(3).map(|v| v.w).collect() })
+        Ok(Sums { width: self.shot.width, height: self.shot.height, samples: self.samples, light: part(0), albedo: part(1), normal: part(2), sky: px.iter().step_by(3).map(|v| v.w).collect(), sunlit: px.iter().skip(1).step_by(3).map(|v| v.w).collect(), far: px.iter().skip(2).step_by(3).map(|v| v.w).collect() })
     }
 }
 

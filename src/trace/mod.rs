@@ -171,6 +171,8 @@ pub struct Sums {
     pub sky: Vec<f32>,
     /// how far off what they saw was
     pub far: Vec<f32>,
+    /// those the sun shone on
+    pub sunlit: Vec<f32>,
 }
 
 impl Sums {

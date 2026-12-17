@@ -9,7 +9,7 @@ use std::collections::VecDeque;
 /// No more memory than this for them.
 const ROOM: usize = 1 << 30;
 /// How much the same spot may differ from one picture to the next, and still be the same but for its grain.
-const ALIKE: f32 = 0.12;
+const ALIKE: f32 = 0.6;
 /// Further than this is sky.
 const FAR: f32 = 1e4;
 
@@ -27,6 +27,8 @@ pub struct Seen {
     albedo: Vec<Vec3>,
     normal: Vec<Vec3>,
     far: Vec<f32>,
+    /// how much of each the sun shines on, 0..1
+    sunlit: Vec<f32>,
 }
 
 impl Seen {
@@ -47,6 +49,7 @@ impl Seen {
             albedo: sums.albedo.iter().map(|c| *c * k).collect(),
             normal: sums.normal.iter().map(|n| n.normalize_or_zero()).collect(),
             far: sums.far.iter().map(|f| f * k).collect(),
+            sunlit: sums.sunlit.iter().map(|f| f * k).collect(),
         }
     }
 
@@ -57,7 +60,7 @@ impl Seen {
     }
 
     /// What it has at a spot that faces `n`, if it saw that: `far` is how far off it was seen from elsewhere.
-    fn at(&self, p: Vec3, n: Vec3, far: f32) -> Option<Vec3> {
+    fn at(&self, p: Vec3, n: Vec3, far: f32) -> Option<(Vec3, f32)> {
         let v = p - self.camera.eye;
         let z = v.dot(self.fwd);
         if z <= 1e-3 {
@@ -73,6 +76,7 @@ impl Seen {
         let (fx, fy) = (x - x.floor(), y - y.floor());
         let (sx, sy) = (sharp(fx), sharp(fy));
         let (mut sum, mut all, mut plain, mut part, mut whole) = (Vec3::ZERO, 0.0, Vec3::ZERO, 0.0, true);
+        let mut sun = 0.0;
         let (mut lo, mut hi) = (Vec3::INFINITY, Vec3::ZERO);
         for j in 0..4 {
             for i in 0..4 {
@@ -99,15 +103,16 @@ impl Seen {
                 if (1..3).contains(&i) && (1..3).contains(&j) {
                     let k = (if i == 1 { 1.0 - fx } else { fx }) * (if j == 1 { 1.0 - fy } else { fy });
                     plain += c * k;
+                    sun += self.sunlit[at] * k;
                     part += k;
                     (lo, hi) = (lo.min(c), hi.max(c));
                 }
             }
         }
         if whole {
-            Some((sum / all).clamp(lo, hi))
+            Some(((sum / all).clamp(lo, hi), sun / part))
         } else {
-            (part > 0.6).then(|| plain / part)
+            (part > 0.6).then(|| (plain / part, sun / part))
         }
     }
 }
@@ -119,24 +124,28 @@ fn borrow(all: &VecDeque<Seen>, of: usize, clean: bool) -> (Vec<Vec3>, Vec<Vec3>
     let others: Vec<(&Seen, bool)> = all.iter().map(|o| (o, o.camera == me.camera)).filter(|o| clean || o.1 && o.0.lit == me.lit).collect();
     let mut out = vec![(Vec3::ZERO, Vec3::ZERO); me.w * me.h];
     crate::denoise::each(out.chunks_mut(me.w).collect(), |y, row: &mut [(Vec3, Vec3)]| {
+        let mut found = vec![];
         for (x, o) in row.iter_mut().enumerate() {
             let i = y * me.w + x;
             let (n, far, p) = (me.normal[i], me.far[i], me.spot(x, y));
-            let (mut light, mut lights, mut albedo, mut albedos) = (Vec3::ZERO, 0.0, Vec3::ZERO, 0.0);
+            let mine = me.light[i];
+            let (mut albedo, mut albedos) = (Vec3::ZERO, 0.0);
+            found.clear();
             for (other, same) in &others {
                 // (from a camera that stands still, every pixel is what it was)
                 if *same {
                     albedo += other.albedo[i];
                     albedos += 1.0;
                 }
-                if let Some(l) = if *same { Some(other.light[i]) } else { other.at(p, n, far) } {
-                    // (what differs by more than grain does is another light: a shadow that moved stays where it is now)
-                    let mine = me.light[i];
-                    let off = if clean { (l - mine).abs().max_element() / ((l + mine).max_element() * 0.5).max(1e-4) } else { 0.0 };
-                    let k = (-(off / ALIKE).powi(2)).exp();
-                    light += l * k;
-                    lights += k;
-                }
+                found.extend(if *same { Some((other.light[i], other.sunlit[i])) } else { other.at(p, n, far) });
+            }
+            let (mut light, mut lights) = (Vec3::ZERO, 0.0);
+            for (l, sun) in &found {
+                // where a shadow passes it's another light, and stays where it is now; so is what's altogether different
+                let off = (l - mine).abs().max_element() / ((l + mine).max_element() * 0.5).max(1e-4);
+                let k = if clean { (-((sun - me.sunlit[i]) / 0.15).powi(2) - (off / ALIKE).powi(2)).exp() } else { 1.0 };
+                light += *l * k;
+                lights += k;
             }
             *o = (light / lights, albedo / albedos);
         }
@@ -171,7 +180,7 @@ impl Steady {
             let (light, albedo) = borrow(&self.rough, of, false);
             let me = &self.rough[of];
             let light = crate::denoise::clean(&light, &albedo, &me.normal, me.w, me.h);
-            self.clean.push_back(Seen { light, albedo, camera: me.camera.clone(), lit: me.lit.clone(), normal: me.normal.clone(), far: me.far.clone(), ..*me });
+            self.clean.push_back(Seen { light, albedo, camera: me.camera.clone(), lit: me.lit.clone(), normal: me.normal.clone(), far: me.far.clone(), sunlit: me.sunlit.clone(), ..*me });
             self.given[0] += 1;
             if of >= self.around {
                 self.rough.pop_front();
@@ -201,7 +210,7 @@ mod tests {
         let (w, h) = (64usize, 36usize);
         let x = if moving { step as f32 * 0.02 } else { 0.0 };
         let camera = Camera { eye: Vec3::new(x, -2.0, 0.0), target: Vec3::new(x, 0.0, 0.0), fov: 50.0, lens: 0.0, focus: None };
-        let mut s = Sums { width: w as u32, height: h as u32, samples: 1, light: vec![], albedo: vec![Vec3::ONE; w * h], normal: vec![-Vec3::Y; w * h], sky: vec![0.0; w * h], far: vec![1.0; w * h] };
+        let mut s = Sums { width: w as u32, height: h as u32, samples: 1, light: vec![], albedo: vec![Vec3::ONE; w * h], normal: vec![-Vec3::Y; w * h], sky: vec![0.0; w * h], far: vec![1.0; w * h], sunlit: vec![0.0; w * h] };
         s.light = vec![Vec3::ZERO; w * h];
         let rays = Seen::of(&s, &camera, &Setup::default());
         let mut seed = step as u32 * 7919 + 1;
@@ -211,7 +220,7 @@ mod tests {
             let at = camera.eye + d * s.far[i];
             seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             let grain = (seed >> 16) as f32 / 65535.0 - 0.5;
-            s.light[i] = Vec3::splat(if at.x.abs() < 0.3 { 0.9 } else { 0.4 } + 0.06 * grain);
+            s.light[i] = Vec3::splat(if at.x.abs() < 0.3 { 0.9 } else { 0.4 } + 0.3 * grain);
         }
         (s, camera)
     }
@@ -234,7 +243,8 @@ mod tests {
     fn shadows_that_move_leave_no_ghosts() {
         let all: VecDeque<Seen> = (0..13).map(|k| {
             let (mut s, c) = wall(0, false);
-            (0..64 * 36).for_each(|i| s.light[i] = Vec3::splat(if i % 64 < 8 + 4 * k { 0.9 } else { 0.3 }));
+            (0..64 * 36).for_each(|i| s.sunlit[i] = f32::from(i % 64 < 8 + 4 * k));
+            (0..64 * 36).for_each(|i| s.light[i] = Vec3::splat(0.3 + 0.2 * s.sunlit[i]));
             Seen::of(&s, &c, &Setup { brighter: k as f32, ..Default::default() })
         }).collect();
         let out = borrow(&all, 6, true).0;

@@ -319,7 +319,7 @@ fn lamp(at: u32, p: vec3f) -> Lit {
 }
 
 // ---- a path
-struct Path { light: vec3f, albedo: vec3f, normal: vec3f, missed: f32, far: f32 }
+struct Path { light: vec3f, albedo: vec3f, normal: vec3f, missed: f32, far: f32, sunlit: f32 }
 
 fn capped(l: vec3f) -> vec3f {
   let top = max(l.x, max(l.y, l.z));
@@ -390,7 +390,7 @@ const SMOKE: f32 = 30.0;
 fn trace(o0: vec3f, d0: vec3f) -> Path {
   var o = o0;
   var d = d0;
-  var out = Path(vec3f(0.0), vec3f(0.0), vec3f(0.0), 0.0, 1e4);
+  var out = Path(vec3f(0.0), vec3f(0.0), vec3f(0.0), 0.0, 1e4, 0.0);
   var beta = vec3f(1.0);
   var sees_lights = true; // false: the sun and the lamps were asked for directly, so finding one by luck doesn't count
   var first = true; // nothing but glass so far: the denoiser is told what is behind a window, not the pane
@@ -470,7 +470,9 @@ fn trace(o0: vec3f, d0: vec3f) -> Path {
       let ci = dot(s.ns, to) * side;
       if (ci > 0.0) {
         let light = P.sun_e.xyz * bsdf(dull, wo, to, p_spec).xyz * ci;
-        out.light += capped(beta * light * visible(p + s.n * (1e-3 * side), to, FAR));
+        let open = vec3f(visible(p + s.n * (1e-3 * side), to, FAR));
+        if (bounce == 0u) { out.sunlit = max(open.x, max(open.y, open.z)); }
+        out.light += capped(beta * light * open);
       }
     }
     if (P.lamps.x > 0u) {
@@ -529,6 +531,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   var albedo = vec3f(0.0);
   var normal = vec3f(0.0);
   var far = 0.0;
+  var sunlit = 0.0;
   for (var s = P.job.z; s < P.job.z + P.job.w; s++) {
     rng = mix32(i + mix32(s + mix32(P.size.w)));
     let px = (f32(x) + rnd()) / f32(P.size.x) * 2.0 - 1.0;
@@ -543,8 +546,9 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     albedo += path.albedo;
     normal += path.normal;
     far += min(path.far, 1e4);
+    sunlit += path.sunlit;
   }
   sums[3u * i] += light;
-  sums[3u * i + 1u] += vec4f(albedo, 0.0);
+  sums[3u * i + 1u] += vec4f(albedo, sunlit);
   sums[3u * i + 2u] += vec4f(normal, far);
 }
