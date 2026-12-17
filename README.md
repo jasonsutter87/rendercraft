@@ -1,84 +1,63 @@
 <p align="center"><img src="brand/logo/mark.svg" width="140" alt=""></p>
 <h1 align="center">RenderCraft</h1>
-<p align="center"><b>Your model, in good light.</b><br>Realistic pictures from plain SketchCraft and SketchUp models. Free, open source, and one program: it doesn't need SketchCraft or Blender.</p>
+<p align="center"><b>Your model, in good light.</b><br>Turn a plain SketchCraft or SketchUp model into a realistic picture or film. Free, for Mac, Windows and Linux.</p>
+<p align="center"><a href="https://github.com/jasonsutter87/rendercraft/releases/latest"><b>Download</b></a> &nbsp;·&nbsp; <a href="https://tryrendercraft.com/">Website</a> &nbsp;·&nbsp; <a href="CHANGELOG.md">What's new</a></p>
 
-![A living room with sun coming in through the curtains](docs/room.jpg)
+| You open this | You get this |
+|:---:|:---:|
+| ![A plain model of a living room, in flat colours with black outlines](docs/plain.jpg) | ![The same room as a realistic picture, with sun coming in through the curtains](docs/room.jpg) |
 
-That room is boxes and flat colours. RenderCraft works the rest out by itself: what each thing is made of (from its name),
-where the bulbs are, where the sun would come in, how bright to make it, and that a cushion is soft. About a minute on an M1.
+Nobody set up that picture. RenderCraft saw a sofa, a wooden table and two lamps, gave each one the right material, found
+where the sun would come in, and set the brightness. It took about a minute on an M1 Mac.
 
-It opens `.sketchcraft`, `.skp`, `.fbx` and `.obj` files.
+It's one app, and you don't need SketchCraft, SketchUp or Blender to use it. It opens `.sketchcraft`, `.skp`, `.fbx` and `.obj` files.
 
-![The window](docs/window.png)
+## What you can do with it
+
+![The RenderCraft window, with the living room and the controls for time of day, brightness and picture size](docs/window.png)
+
+**Find the best view.** Drag to look around and scroll to walk. While you move you see a quick sketch, and when you stop, the real picture comes in.
+
+**Pick the time of day.** Choose day, dusk or night, or drag the sun across the sky.
+
+| Day | Dusk |
+|:---:|:---:|
+| ![The living room by day, with sun on the sofa and the floor](docs/day.jpg) | ![The same room at dusk, lit by its two lamps](docs/dusk.jpg) |
+
+**Light it your way.** Click a lamp to switch it off, warm it up or give it a colour. Add bulbs, spotlights and glowing panels, and a little haze to see the beams.
+
+**Make a film.** Glide through the room, or watch a whole day go by, from sunrise to night. Save it as an MP4 or a GIF.
+
+**Work the way you like.** Use it light or dark, put the panels on either side or on another screen, and make everything bigger or smaller. You can also use it from the keyboard, and it's built to work with screen readers.
 
 ## Get it
 
-[Download the latest version](https://github.com/jasonsutter87/rendercraft/releases/latest). It's one file, with nothing else to install:
+[**Download the latest version**](https://github.com/jasonsutter87/rendercraft/releases/latest) and pick the file for your computer:
 
-- **Mac** (12 or later, Intel or Apple): open the `.dmg` and drag RenderCraft to Applications. It isn't signed with an Apple
-  certificate yet, so the first time macOS stops it: go to System Settings › Privacy & Security and press Open Anyway.
-- **Windows** (64-bit): unzip it and open `RenderCraft.exe`. Windows may warn that it doesn't know the app: More info › Run anyway.
+- **Mac** (12 or later, Intel or Apple): open the `.dmg` and drag RenderCraft to Applications. The first time, macOS will stop it,
+  because it isn't signed with an Apple certificate yet. Go to System Settings › Privacy & Security and press Open Anyway.
+- **Windows** (64-bit): unzip it and open `RenderCraft.exe`. If Windows warns you, choose More info › Run anyway. It isn't signed for
+  Windows yet either, so Windows 11 blocks it where Smart App Control is on.
 - **Linux** (x86-64): unpack it and run `./rendercraft`. It needs Vulkan, which comes with most graphics drivers.
 
-It works on the graphics card, so a faster one means less waiting.
+RenderCraft works on your graphics card, so a faster one means less waiting. From 0.2.0 on, new versions go in with a click.
 
-## Or build it
+## Good to know
 
-Needs [Rust](https://rustup.rs).
+**For the best pictures, name things.** RenderCraft goes by the names of materials and groups. "Oak table" comes out as wood, and "Group 12" just looks painted.
 
-```sh
-cargo run --release                                  # the window: open a model, look around, save a picture
-cargo run --release -- scene/room.sketchcraft        # or straight to a picture
-packaging/mac.sh                                     # the Mac app, in dist/
-```
+**Your models stay on your computer.** There's no account. RenderCraft goes online to ask GitHub if there's a newer version, to download one when you
+want it, and to fetch the MP4 encoder the first time you save an `.mp4`.
 
-`--help` lists the rest: your own camera, size, sun and brightness.
+**What you make is yours.** RenderCraft puts no terms on it. MP4s are a patented format, so if you sell your films, read [H.264 and patents](#h264-and-patents).
 
-## Without a window
+**What's next:** more detailed furniture and trees, and lighting a scene with its own sky picture.
 
-```
-rendercraft model.skp -o picture.png --sun 250,30
-rendercraft model.skp -o day.mp4 --day --move track-right --seconds 8
-rendercraft --help
-```
+Something looks wrong, or you have an idea? [Open an issue](https://github.com/jasonsutter87/rendercraft/issues).
 
-An assistant can use it too, over [MCP](https://modelcontextprotocol.io). It runs on your computer and opens no network port. In the assistant's settings:
+## For developers
 
-```json
-{ "mcpServers": { "rendercraft": { "command": "/Applications/RenderCraft.app/Contents/MacOS/rendercraft", "args": ["mcp"] } } }
-```
-
-On Windows and Linux, `command` is where you put `RenderCraft.exe` or `rendercraft`. It can open a model, draw pictures, and make films. It won't write over a file unless it's told to.
-
-## Getting there
-
-- [x] open any SketchCraft model
-- [x] draw it on the graphics card
-- [x] set the brightness from the picture
-- [x] know what each surface is made of, and give it that material
-- [x] curtains that let light through
-- [x] bring the sun in through the windows
-- [x] light the lamps
-- [x] day, dusk and night
-- [x] each lamp by itself: on or off, warm or cool, brighter, a colour
-- [x] spotlights, and haze in the air to see their beams in
-- [x] a list of every light, with names of your own; each model is lit as you left it
-- [x] bulbs and glowing panels to move, drag out and resize
-- [x] video: camera moves, a whole day going by, lights that change, as MP4 or GIF
-- [x] a sketch to look around in, as quick as SketchCraft itself; the real picture comes when you stop
-- [x] one click from SketchCraft: the model opens here, and when it changes there it's taken in, with your lights and film kept
-- [x] panels to put on either side, hide, or move to another screen
-- [x] work without a mouse, with a screen reader, and at any size of text
-- [x] work without a window, from a terminal or over MCP
-- [x] newer versions put in with a click. It asks GitHub once when it starts; set `RENDERCRAFT_NO_UPDATES=1` and it never does
-- [x] softer edges and plumper cushions
-- [x] a better sky and ground outdoors
-- [x] a window to do it all in
-- [x] a ceiling for rooms drawn without one
-- [x] an app to download (Mac, Windows, Linux)
-- [x] a window that's a pleasure to use, light or dark
-- [ ] detailed furniture and trees in place of simple ones
-- [ ] light a scene with a model's own HDRI
+RenderCraft also works from a terminal, and AI assistants can use it over MCP. [docs/developers.md](docs/developers.md) has that, and how to build it yourself.
 
 ## H.264 and patents
 
