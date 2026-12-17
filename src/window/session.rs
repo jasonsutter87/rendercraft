@@ -5,10 +5,11 @@ use crate::style;
 use crate::setup;
 use crate::sun;
 use crate::film::Film;
-use crate::studio::{Ask, Tell};
+use crate::studio::{Ask, Plain, Tell};
 use crate::setup::Setup;
 use crate::trace::{Camera, Dials, Light};
 use eframe::egui::TextureOptions;
+use glam::Vec3;
 use std::path::PathBuf;
 use super::lights::Click;
 use super::{App, EXAMPLE, EXAMPLE_NAME, Note};
@@ -81,52 +82,15 @@ impl App {
         self.setup().light()
     }
 
+    /// Takes in what the thread that makes the pictures has to say, and what the update thread has.
     pub(super) fn listen(&mut self, ctx: &egui::Context) {
         while let Ok(u) = self.news.try_recv() {
             self.update = u;
         }
         while let Ok(t) = self.told.try_recv() {
             match t {
-                Tell::Opened { name, views, roofless, plain } => {
-                    style::can_write(ctx, &name);
-                    views.iter().for_each(|v| style::can_write(ctx, &v.0));
-                    plain.seen(&views[0].1, true).fixtures.iter().for_each(|f| style::can_write(ctx, &f.name));
-                    self.model = Some(plain);
-                    self.roofless = roofless;
-                    self.camera = views[0].1.clone();
-                    self.small = vec![None; views.len()];
-                    (self.name, self.views, self.view, self.opening) = (Some(name), views, Some(0), false);
-                    if let Some(a) = &self.again {
-                        // (another program writes the same place down a little differently)
-                        let near = |a: &Camera, b: &Camera| a.eye.distance(b.eye) < 1e-3 && a.target.distance(b.target) < 1e-3 && (a.fov - b.fov).abs() < 1e-2;
-                        if a.first.as_ref().is_some_and(|f| near(f, &self.views[0].1)) {
-                            self.view = a.view.as_ref().and_then(|n| self.views.iter().position(|v| v.0 == *n));
-                            self.camera = a.camera.clone();
-                        }
-                        (self.shown, self.asked) = (None, None);
-                    }
-                    self.waiting = true;
-                }
-                Tell::Sun(to) => {
-                    self.sun = sun::where_is(to).map(f32::round);
-                    if std::mem::take(&mut self.waiting) {
-                        self.came = self.setup();
-                        self.kept = self.came.clone();
-                        if let Some(s) = self.keep.as_deref().and_then(setup::read::<Setup>) {
-                            s.names.values().for_each(|n| style::can_write(ctx, n));
-                            self.kept = s.clone();
-                            self.put(s);
-                        }
-                        if let Some(f) = self.keep.as_deref().and_then(|k| setup::read::<Film>(&k.with_extension("film.json"))) {
-                            (self.reel.kept, self.reel.film) = (f.clone(), f);
-                        }
-                        if let Some(at) = self.again.take().and_then(|a| a.film) {
-                            self.reel.at = at;
-                            self.turn_film(true);
-                        }
-                    }
-                    self.touch(false);
-                }
+                Tell::Opened { name, views, roofless, plain } => self.opened(ctx, name, views, roofless, plain),
+                Tell::Sun(to) => self.sun_found(ctx, to),
                 Tell::Small(i, p) => {
                     if let Some(s) = self.small.get_mut(i) {
                         *s = Some(ctx.load_texture(format!("view {i}"), pixels(&p), TextureOptions::LINEAR));
@@ -158,5 +122,49 @@ impl App {
                 Tell::Trouble(what) => (self.note, self.opening, self.progress, self.stopping) = (Some(Note::Trouble(what)), false, None, false),
             }
         }
+    }
+
+    /// The model is in: its first view is looked at, until the sun has been placed for it.
+    fn opened(&mut self, ctx: &egui::Context, name: String, views: Vec<(String, Camera)>, roofless: bool, plain: Plain) {
+        style::can_write(ctx, &name);
+        views.iter().for_each(|v| style::can_write(ctx, &v.0));
+        plain.seen(&views[0].1, true).fixtures.iter().for_each(|f| style::can_write(ctx, &f.name));
+        self.model = Some(plain);
+        self.roofless = roofless;
+        self.camera = views[0].1.clone();
+        self.small = vec![None; views.len()];
+        (self.name, self.views, self.view, self.opening) = (Some(name), views, Some(0), false);
+        if let Some(a) = &self.again {
+            // (another program writes the same place down a little differently)
+            let near = |a: &Camera, b: &Camera| a.eye.distance(b.eye) < 1e-3 && a.target.distance(b.target) < 1e-3 && (a.fov - b.fov).abs() < 1e-2;
+            if a.first.as_ref().is_some_and(|f| near(f, &self.views[0].1)) {
+                self.view = a.view.as_ref().and_then(|n| self.views.iter().position(|v| v.0 == *n));
+                self.camera = a.camera.clone();
+            }
+            (self.shown, self.asked) = (None, None);
+        }
+        self.waiting = true;
+    }
+
+    /// Where the sun goes is known. For a model just opened that's the moment to bring back how it was lit.
+    fn sun_found(&mut self, ctx: &egui::Context, to: Vec3) {
+        self.sun = sun::where_is(to).map(f32::round);
+        if std::mem::take(&mut self.waiting) {
+            self.came = self.setup();
+            self.kept = self.came.clone();
+            if let Some(s) = self.keep.as_deref().and_then(setup::read::<Setup>) {
+                s.names.values().for_each(|n| style::can_write(ctx, n));
+                self.kept = s.clone();
+                self.put(s);
+            }
+            if let Some(f) = self.keep.as_deref().and_then(|k| setup::read::<Film>(&k.with_extension("film.json"))) {
+                (self.reel.kept, self.reel.film) = (f.clone(), f);
+            }
+            if let Some(at) = self.again.take().and_then(|a| a.film) {
+                self.reel.at = at;
+                self.turn_film(true);
+            }
+        }
+        self.touch(false);
     }
 }

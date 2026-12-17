@@ -10,6 +10,11 @@ use super::lights::{Click, KINDS, Pick, gel, is_flame, linear};
 use super::App;
 use super::widgets::{signed, slider};
 
+/// A list of more lights than this gets a box to search it.
+const MOST_UNSEARCHED: usize = 8;
+/// How tall the list is when the settings of the light that's picked are under it.
+const LIST_WITH_SETTINGS: f32 = 172.0;
+
 impl App {
     /// Every light there is: those of the model, then those added.
     pub(super) fn all_lights(&self) -> Vec<Pick> {
@@ -25,16 +30,8 @@ impl App {
         if style::row(ui, &self.art.lamp, "All lights", |ui| style::switch(ui, &mut self.lamps, "All lights")).changed() {
             self.touch(false);
         }
-        let add = ui.add_enabled_ui(self.dials.own.len() < MOST_OWN, |ui| button(ui, None, "Add a light", false, Some(WIDE))).inner;
-        egui::Popup::menu(&add).width(WIDE).show(|ui| {
-            for (name, what, click) in KINDS {
-                if style::choice(ui, name, what).clicked() {
-                    (self.click, self.pick, self.lamps) = (click, None, true);
-                    ui.close();
-                }
-            }
-        });
-        if all.len() > 8 {
+        self.add_menu(ui);
+        if all.len() > MOST_UNSEARCHED {
             ui.add(egui::TextEdit::singleline(&mut self.find).hint_text("Search lights").desired_width(WIDE - 12.0).margin(egui::Margin::symmetric(8, 7)));
         } else {
             self.find.clear();
@@ -48,7 +45,38 @@ impl App {
         self.pointed = None;
         let before = self.pick;
         // (with one picked, room is left for its settings)
-        let most = if self.pick.is_some() { 172.0 } else { f32::INFINITY };
+        let most = if self.pick.is_some() { LIST_WITH_SETTINGS } else { f32::INFINITY };
+        self.light_rows(ui, rows, &all, most);
+        if self.pick.is_none() && !all.is_empty() {
+            ui.add_space(6.0);
+            hint(ui, "Click a light to set it, double-click to rename it.");
+            if !self.reel.on && self.setup() != self.came && button(ui, None, "Put everything back", false, Some(WIDE)).on_hover_text("The lights, the time of day and the haze, as they were when you first opened this model").clicked() {
+                self.put(self.came.clone());
+                self.touch(false);
+            }
+        }
+        if before.is_some() && self.pick.is_some() {
+            ui.add_space(6.0);
+            ui.separator();
+            self.settings(ui);
+        }
+    }
+
+    /// The button that puts a kind of light in the picture, from a list.
+    fn add_menu(&mut self, ui: &mut egui::Ui) {
+        let add = ui.add_enabled_ui(self.dials.own.len() < MOST_OWN, |ui| button(ui, None, "Add a light", false, Some(WIDE))).inner;
+        egui::Popup::menu(&add).width(WIDE).show(|ui| {
+            for (name, what, click) in KINDS {
+                if style::choice(ui, name, what).clicked() {
+                    (self.click, self.pick, self.lamps) = (click, None, true);
+                    ui.close();
+                }
+            }
+        });
+    }
+
+    /// A row for each light that's shown: a click picks it, a double click renames it, and its switch turns it on or off.
+    fn light_rows(&mut self, ui: &mut egui::Ui, rows: Vec<(Pick, String)>, all: &[Pick], most: f32) {
         egui::ScrollArea::vertical().id_salt("lights").max_height(most).auto_shrink([false, true]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for (p, name) in rows {
@@ -66,7 +94,7 @@ impl App {
                 if turned {
                     if !self.lamps {
                         // only this one, out of the dark
-                        for other in &all {
+                        for other in all {
                             if let Some(o) = self.dial(*other).filter(|_| *other != p) {
                                 self.set_dial(*other, Dial { on: false, ..o });
                             }
@@ -89,19 +117,6 @@ impl App {
                 }
             }
         });
-        if self.pick.is_none() && !all.is_empty() {
-            ui.add_space(6.0);
-            hint(ui, "Click a light to set it, double-click to rename it.");
-            if !self.reel.on && self.setup() != self.came && button(ui, None, "Put everything back", false, Some(WIDE)).on_hover_text("The lights, the time of day and the haze, as they were when you first opened this model").clicked() {
-                self.put(self.came.clone());
-                self.touch(false);
-            }
-        }
-        if before.is_some() && self.pick.is_some() {
-            ui.add_space(6.0);
-            ui.separator();
-            self.settings(ui);
-        }
     }
 
     /// Gives a light the name that was typed; nothing typed gives it its own back.
@@ -160,52 +175,7 @@ impl App {
         let was = d;
         let (mut moving, mut sized) = (false, false);
         ui.add(egui::Label::new(RichText::new(name).font(strong(15.0))).truncate());
-        ui.add_enabled_ui(d.on && self.lamps, |ui| {
-            if slider(ui, "Brightness", &mut d.stops, -4.0..=4.0, 0.1, signed) {
-                moving = true;
-            }
-            // (cooler to the right, as people say it)
-            if slider(ui, "Warm, cool", &mut d.kelvin, 1800.0..=6500.0, 100.0, |v| format!("{v:.0} K")) {
-                (moving, d.colour) = (true, None);
-            }
-            let gel = d.colour.and_then(|c| style::GELS.iter().position(|g| linear(g.1) == c)).unwrap_or(0);
-            if let Some(i) = style::gels(ui, gel) {
-                d.colour = (i > 0).then(|| linear(style::GELS[i].1));
-            }
-            if let Pick::Own(i) = pick {
-                let o = &mut self.dials.own[i];
-                if let Some([u, v]) = &mut o.panel {
-                    for (name, side) in [("Width", u), ("Height", v)] {
-                        let mut long = side.length() * 2.0;
-                        if slider(ui, name, &mut long, 0.1..=5.0, 0.05, |v| format!("{v:.2} m")) {
-                            *side = side.normalize_or(Vec3::X) * long * 0.5;
-                            sized = true;
-                        }
-                    }
-                    return;
-                }
-                if o.shade.is_none() {
-                    let mut wide = o.radius * 200.0;
-                    if slider(ui, "Size", &mut wide, 2.0..=100.0, 1.0, |v| format!("{v:.0} cm")) {
-                        (o.radius, sized) = (wide / 200.0, true);
-                    }
-                }
-            }
-            ui.add_space(4.0);
-            let mut spot = usize::from(d.beam.is_some());
-            if style::choose(ui, &mut spot, &[if self.shaded(pick) { "Fill the shade" } else { "All round" }, "Spotlight"]) {
-                d.beam = (spot == 1).then_some(40.0);
-            }
-            if let Some(b) = &mut d.beam {
-                if slider(ui, "Beam", b, 8.0..=120.0, 1.0, |v| format!("{v:.0}°")) {
-                    moving = true;
-                }
-                let aiming = self.click == Click::Aim;
-                if button(ui, None, if aiming { "Now click what to light up" } else { "Aim it" }, false, Some(WIDE)).clicked() {
-                    self.click = if aiming { Click::Look } else { Click::Aim };
-                }
-            }
-        });
+        ui.add_enabled_ui(d.on && self.lamps, |ui| (moving, sized) = self.light_sliders(ui, pick, &mut d));
         if sized {
             self.touch(true);
         }
@@ -214,6 +184,63 @@ impl App {
             self.touch(moving);
         }
         ui.add_space(2.0);
+        self.light_buttons(ui, pick, d);
+        ui.add_space(12.0);
+    }
+
+    /// Brightness, colour, size and beam of a light. Gives back whether one of them is being dragged, and whether the size changed.
+    fn light_sliders(&mut self, ui: &mut egui::Ui, pick: Pick, d: &mut Dial) -> (bool, bool) {
+        let (mut moving, mut sized) = (false, false);
+        if slider(ui, "Brightness", &mut d.stops, -4.0..=4.0, 0.1, signed) {
+            moving = true;
+        }
+        // (cooler to the right, as people say it)
+        if slider(ui, "Warm, cool", &mut d.kelvin, 1800.0..=6500.0, 100.0, |v| format!("{v:.0} K")) {
+            (moving, d.colour) = (true, None);
+        }
+        let gel = d.colour.and_then(|c| style::GELS.iter().position(|g| linear(g.1) == c)).unwrap_or(0);
+        if let Some(i) = style::gels(ui, gel) {
+            d.colour = (i > 0).then(|| linear(style::GELS[i].1));
+        }
+        if let Pick::Own(i) = pick {
+            let o = &mut self.dials.own[i];
+            if let Some([u, v]) = &mut o.panel {
+                for (name, side) in [("Width", u), ("Height", v)] {
+                    let mut long = side.length() * 2.0;
+                    if slider(ui, name, &mut long, 0.1..=5.0, 0.05, |v| format!("{v:.2} m")) {
+                        *side = side.normalize_or(Vec3::X) * long * 0.5;
+                        sized = true;
+                    }
+                }
+                // (a panel is lit all over: no beam)
+                return (moving, sized);
+            }
+            if o.shade.is_none() {
+                let mut wide = o.radius * 200.0;
+                if slider(ui, "Size", &mut wide, 2.0..=100.0, 1.0, |v| format!("{v:.0} cm")) {
+                    (o.radius, sized) = (wide / 200.0, true);
+                }
+            }
+        }
+        ui.add_space(4.0);
+        let mut spot = usize::from(d.beam.is_some());
+        if style::choose(ui, &mut spot, &[if self.shaded(pick) { "Fill the shade" } else { "All round" }, "Spotlight"]) {
+            d.beam = (spot == 1).then_some(40.0);
+        }
+        if let Some(b) = &mut d.beam {
+            if slider(ui, "Beam", b, 8.0..=120.0, 1.0, |v| format!("{v:.0}°")) {
+                moving = true;
+            }
+            let aiming = self.click == Click::Aim;
+            if button(ui, None, if aiming { "Now click what to light up" } else { "Aim it" }, false, Some(WIDE)).clicked() {
+                self.click = if aiming { Click::Look } else { Click::Aim };
+            }
+        }
+        (moving, sized)
+    }
+
+    /// Under the settings: for one of the model's, to set all the others like it; for one added, to take it away.
+    fn light_buttons(&mut self, ui: &mut egui::Ui, pick: Pick, d: Dial) {
         match pick {
             Pick::Found(_) if button(ui, None, "Set all lamps like this", false, Some(WIDE)).clicked() => {
                 // (but each still points its own way)
@@ -237,7 +264,6 @@ impl App {
             }
             _ => {}
         }
-        ui.add_space(12.0);
     }
 }
 

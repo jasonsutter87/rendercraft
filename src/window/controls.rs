@@ -50,6 +50,13 @@ impl App {
 
     fn controls(&mut self, ui: &mut egui::Ui) {
         ui.set_width(WIDE);
+        self.views_and_lens(ui);
+        self.time_of_day(ui);
+        self.output(ui);
+    }
+
+    /// The views the model came with, and how wide the lens is.
+    fn views_and_lens(&mut self, ui: &mut egui::Ui) {
         heading(ui, if self.views.len() == 1 { "View" } else { "Views" });
         ui.add_space(2.0);
         let mut to = None;
@@ -75,7 +82,10 @@ impl App {
         if slider(ui, "Width", &mut self.camera.fov, 15.0..=90.0, 1.0, |v| format!("{v:.0}°")) {
             self.touch(true);
         }
+    }
 
+    /// Day, dusk or night, where the sun is, and how bright and hazy.
+    fn time_of_day(&mut self, ui: &mut egui::Ui) {
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             // (as tall without the button, so nothing moves under the pointer)
@@ -109,7 +119,10 @@ impl App {
         if self.roofless && style::row(ui, &self.art.ceiling, "Ceiling", |ui| style::switch(ui, &mut self.ceiling, "Ceiling").on_hover_text("This room was drawn without one. From above, you always see in.")).changed() {
             self.touch(false);
         }
+    }
 
+    /// What is made: for a film, MP4 or GIF; then how big, and how well.
+    fn output(&mut self, ui: &mut egui::Ui) {
         ui.add_space(4.0);
         let film = self.reel.on;
         if film {
@@ -117,18 +130,7 @@ impl App {
             style::choose(ui, &mut kind, &["MP4 video", "GIF"]);
             self.reel.gif = kind == 1;
             if !self.reel.gif {
-                // (Cisco asks for the switch, and for these words beside it: see codec.rs)
-                let says = "It writes the MP4. It's fetched from Cisco the first time you save one, and turning this off takes it away. Its licence is in NOTICES.txt, which came with RenderCraft.";
-                let r = ui.allocate_ui_with_layout(egui::vec2(WIDE, 34.0), Layout::left_to_right(Align::Center), |ui| {
-                    ui.label("Cisco's encoder");
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| style::switch(ui, &mut self.encoder, "Cisco's encoder")).inner
-                }).inner.on_hover_text(says);
-                if r.changed() {
-                    if let Err(e) = codec::allow(self.encoder) {
-                        (self.encoder, self.note) = (codec::allowed(), Some(Note::Trouble(format!("{e:#}"))));
-                    }
-                }
-                ui.label(RichText::new(codec::CREDIT).size(12.0).color(colours(ui).muted));
+                self.encoder_switch(ui);
             }
         }
         let size = if film { &mut self.reel.size } else { &mut self.size };
@@ -140,6 +142,22 @@ impl App {
         let (quality, all) = if film { (&mut self.reel.quality, FILM_QUALITIES) } else { (&mut self.quality, QUALITIES) };
         ui.scope(|ui| style::choose(ui, quality, &all.map(|q| q.0))).response.on_hover_text(all[*quality].2);
         ui.add_space(12.0);
+    }
+
+    /// Whether the MP4 encoder may be used.
+    fn encoder_switch(&mut self, ui: &mut egui::Ui) {
+        // (Cisco asks for the switch, and for these words beside it: see codec.rs)
+        let says = "It writes the MP4. It's fetched from Cisco the first time you save one, and turning this off takes it away. Its licence is in NOTICES.txt, which came with RenderCraft.";
+        let r = ui.allocate_ui_with_layout(egui::vec2(WIDE, 34.0), Layout::left_to_right(Align::Center), |ui| {
+            ui.label("Cisco's encoder");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| style::switch(ui, &mut self.encoder, "Cisco's encoder")).inner
+        }).inner.on_hover_text(says);
+        if r.changed() {
+            if let Err(e) = codec::allow(self.encoder) {
+                (self.encoder, self.note) = (codec::allowed(), Some(Note::Trouble(format!("{e:#}"))));
+            }
+        }
+        ui.label(RichText::new(codec::CREDIT).size(12.0).color(colours(ui).muted));
     }
 }
 

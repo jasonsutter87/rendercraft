@@ -130,13 +130,30 @@ impl App {
         }
     }
 
+    /// Over the picture: the lights, the one under the pointer, and what a click there does.
     pub(super) fn lights(&mut self, ui: &egui::Ui, r: &egui::Response, space: egui::Rect) {
         let lens = Lens::of(&self.camera, space, self.taller(space));
         let over = r.hover_pos().filter(|_| !r.dragged());
         if self.naming.is_none() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             if self.click == Click::Look { self.pick = None } else { self.click = Click::Look }
         }
-        // the ones added by hand can't be seen otherwise
+        self.draw_added(ui, &lens);
+        let under = over.filter(|_| self.click == Click::Look).and_then(|p| self.light_at(&lens, p));
+        self.under = under;
+        self.draw_marked(ui, &lens, under);
+        if self.grab.is_some() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        } else if self.click != Click::Look {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+        } else if under.is_some() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        let Some(p) = r.interact_pointer_pos().filter(|_| r.clicked()) else { return };
+        self.click_at(&lens, p);
+    }
+
+    /// The lights that were added by hand can't be seen otherwise.
+    fn draw_added(&self, ui: &egui::Ui, lens: &Lens) {
         for (i, Own { at, dial: d, .. }) in self.dials.own.iter().enumerate().filter(|(_, o)| o.shade.is_none() && o.panel.is_none()) {
             if let Some(p) = lens.shows(*at) {
                 let c = if d.on && self.lamps { gel(d) } else { Color32::GRAY };
@@ -145,10 +162,12 @@ impl App {
         }
         // a panel that's off isn't in the picture
         for c in self.dials.own.iter().filter(|o| !(o.dial.on && self.lamps)).filter_map(Own::corners) {
-            outline(ui, &lens, &c, Stroke::new(1.0, Color32::GRAY));
+            outline(ui, lens, &c, Stroke::new(1.0, Color32::GRAY));
         }
-        let under = over.filter(|_| self.click == Click::Look).and_then(|p| self.light_at(&lens, p));
-        self.under = under;
+    }
+
+    /// A box round the light that's picked, and a lighter one round the one under the pointer or in the list, with its name.
+    fn draw_marked(&self, ui: &egui::Ui, lens: &Lens, under: Option<Pick>) {
         for (p, strong_) in [(self.pick, true), (under.or(self.pointed).filter(|u| Some(*u) != self.pick), false)] {
             let Some((name, [lo, hi])) = p.and_then(|p| self.about(p)) else { continue };
             let line = Stroke::new(if strong_ { 2.5 } else { 1.5 }, style::SUN);
@@ -156,15 +175,15 @@ impl App {
             let Some(mut b) = lens.covers(lo, hi) else { continue };
             b = b.expand(8.0);
             if let Some(c) = own.and_then(Own::corners) {
-                outline(ui, &lens, &c, line);
+                outline(ui, lens, &c, line);
             } else {
                 if let Some(o) = own {
-                    b = bulb_box(&lens, o).unwrap_or(b);
+                    b = bulb_box(lens, o).unwrap_or(b);
                 }
                 ui.painter().rect_stroke(b, if own.is_some() { 0.0 } else { 6.0 }, line, egui::StrokeKind::Middle);
             }
             if let Some(o) = own.filter(|_| strong_) {
-                for h in handles(&lens, o) {
+                for h in handles(lens, o) {
                     ui.painter().rect(egui::Rect::from_center_size(h, egui::Vec2::splat(9.0)), 1.0, Color32::WHITE, Stroke::new(1.5, style::NIGHT), egui::StrokeKind::Middle);
                 }
             }
@@ -175,42 +194,18 @@ impl App {
                 ui.painter().galley(at.min + egui::vec2(8.0, 4.0), words, Color32::WHITE);
             }
         }
-        if self.grab.is_some() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-        } else if self.click != Click::Look {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
-        } else if under.is_some() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
-        let Some(p) = r.interact_pointer_pos().filter(|_| r.clicked()) else { return };
+    }
+
+    /// What a click in the picture does, by what the next click is for.
+    fn click_at(&mut self, lens: &Lens, p: egui::Pos2) {
         if self.click == Click::Look {
-            self.pick = self.light_at(&lens, p);
+            self.pick = self.light_at(lens, p);
             self.show_picked();
             return;
         }
         let (eye, to) = (self.camera.eye, lens.ray(p));
-        if self.click == Click::Lamp {
-            // a lamp that has one is only switched on
-            if let Some(there) = self.light_at(&lens, p) {
-                (self.pick, self.click) = (Some(there), Click::Look);
-                if let Some(d) = self.dial(there) {
-                    self.turn_dial(Dial { on: true, ..d });
-                }
-                self.show_picked();
-                self.touch(false);
-                return;
-            }
-            let found = self.seen().and_then(|s| {
-                let (t, _) = s.bvh.hit(eye, to)?;
-                shade(s, [eye + to * (t - 0.02).max(0.0), to])
-            });
-            if let Some((_, within)) = found {
-                self.dials.own.push(Own { shade: Some(within.clone()), ..Own::new((within.lo + within.hi) * 0.5, Dial::default()) });
-                (self.pick, self.click) = (Some(Pick::Own(self.dials.own.len() - 1)), Click::Look);
-                self.show_picked();
-                self.touch(false);
-                return;
-            }
+        if self.click == Click::Lamp && self.click_lamp(lens, p, (eye, to)) {
+            return;
         }
         if self.click == Click::Panel {
             // not dragged: one of an ordinary size
@@ -243,6 +238,26 @@ impl App {
         }
         self.click = Click::Look;
         self.touch(false);
+    }
+
+    /// A click for a lamp to go in a shade: true if that was done. (A lamp that has one is only switched on.)
+    fn click_lamp(&mut self, lens: &Lens, p: egui::Pos2, (eye, to): (Vec3, Vec3)) -> bool {
+        if let Some(there) = self.light_at(lens, p) {
+            (self.pick, self.click) = (Some(there), Click::Look);
+            if let Some(d) = self.dial(there) {
+                self.turn_dial(Dial { on: true, ..d });
+            }
+            self.show_picked();
+            self.touch(false);
+            return true;
+        }
+        let found = self.seen().and_then(|s| {
+            let (t, _) = s.bvh.hit(eye, to)?;
+            shade(s, [eye + to * (t - 0.02).max(0.0), to])
+        });
+        let Some((_, within)) = found else { return false };
+        self.add_own(Own { shade: Some(within.clone()), ..Own::new((within.lo + within.hi) * 0.5, Dial::default()) });
+        true
     }
 
     pub(super) fn add_own(&mut self, o: Own) {
