@@ -10,6 +10,7 @@ use crate::update::{self, Newer};
 use crate::trace::{shade, Camera, Dial, Dials, Fixture, Lamp, Light, Own, Scene, MOST_OWN};
 use eframe::egui::{self, Align, Color32, Layout, RichText, Sense, Stroke, TextureHandle, TextureOptions};
 use glam::{Quat, Vec3};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
@@ -27,6 +28,41 @@ const QUALITIES: [(&str, u32, &str); 3] = [("Draft", 8, "Quick, with a little gr
 
 /// Of a film every picture is cleaned up too, and there are many.
 const FILM_QUALITIES: [(&str, u32, &str); 3] = [("Draft", 4, "To see how it moves"), ("Good", 16, "Right for most films"), ("Best", 64, "The cleanest. It can take hours")];
+
+/// Where a panel is.
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+enum Place {
+    /// on the left, or at the top
+    First,
+    /// on the right, or at the bottom
+    Last,
+    Window,
+    Hidden,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+struct Panel {
+    place: Place,
+    /// where its window is on the desk, and how big
+    at: Option<[f32; 4]>,
+}
+
+/// The controls, and the timeline.
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+struct Desk {
+    panels: [Panel; 2],
+}
+
+impl Default for Desk {
+    fn default() -> Desk {
+        Desk { panels: [Panel { place: Place::Last, at: None }; 2] }
+    }
+}
+
+const CONTROLS: usize = 0;
+const TIMELINE: usize = 1;
+/// What they're called, where they can be, and how big a window of their own is.
+const PANELS: [(&str, [&str; 2], [f32; 2]); 2] = [("Controls", ["On the left", "On the right"], [WIDE + 2.0 * EDGE, 760.0]), ("Timeline", ["At the top", "At the bottom"], [1000.0, 160.0])];
 
 /// What there are moments of in a film.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -165,6 +201,10 @@ struct App {
     moving: bool,
     asked_for: [u32; 2],
     reel: Filming,
+    desk: Desk,
+    /// as it was last kept, and where the windows were when they opened
+    desk_kept: Desk,
+    opened: [Option<[f32; 4]>; 2],
 }
 
 pub fn open(model: Option<PathBuf>) -> anyhow::Result<()> {
@@ -180,6 +220,9 @@ pub fn open(model: Option<PathBuf>) -> anyhow::Result<()> {
         });
         let mut app = App::new(&cc.egui_ctx, ask, told);
         app.look_for_newer(&cc.egui_ctx);
+        if let Some(d) = setup::layout().and_then(|l| setup::read::<Desk>(&l)) {
+            (app.desk, app.desk_kept, app.opened) = (d, d, d.panels.map(|p| p.at));
+        }
         if let Some(m) = model {
             app.load(m);
         }
@@ -206,7 +249,7 @@ impl App {
             art: Art::load(ctx), ask, told, name: None, opening: false, waiting: false, views: vec![], small: vec![], view: None,
             camera: Camera { eye: Vec3::ZERO, target: Vec3::Y, fov: 45.0, lens: 0.0, focus: None },
             sun: [135.0, 35.0], brighter: 0.0, lamps: true, dials: Dials::default(), pick: None, under: None, pointed: None, names: HashMap::new(), naming: None, keep: None, kept: Setup::default(), came: Setup::default(), find: String::new(), click: Click::Look, reveal: false, grab: None, update: Update::None, news, tell_news, tab: 0, haze: 0.0, model: None, roofless: false, ceiling: true, size: 1, quality: 1,
-            picture: None, progress: None, stopping: false, note: None, knows: false, changed: None, moving: false, asked_for: [0, 0], reel: Filming { quality: 1, ..Default::default() },
+            picture: None, progress: None, stopping: false, note: None, knows: false, changed: None, moving: false, asked_for: [0, 0], reel: Filming { quality: 1, ..Default::default() }, desk: Desk::default(), desk_kept: Desk::default(), opened: [None; 2],
         }
     }
 
@@ -592,6 +635,105 @@ impl App {
         self.play(true);
     }
 
+    /// Puts a panel somewhere else.
+    fn put_panel(&mut self, which: usize, place: Place) {
+        self.desk.panels[which].place = place;
+        self.opened[which] = self.desk.panels[which].at;
+    }
+
+    fn keep_desk(&mut self) {
+        if self.desk == self.desk_kept {
+            return;
+        }
+        if let Some(Err(e)) = setup::layout().map(|l| setup::write(&l, &self.desk)) {
+            eprintln!("the layout couldn't be kept: {e}");
+        }
+        self.desk_kept = self.desk;
+    }
+
+    /// Where a panel can go, for a menu.
+    fn places(&mut self, ui: &mut egui::Ui, which: usize) {
+        let now = self.desk.panels[which].place;
+        let [first, last] = PANELS[which].1;
+        for (place, name) in [(Place::First, first), (Place::Last, last), (Place::Window, "In its own window"), (Place::Hidden, "Hidden")] {
+            if ui.selectable_label(now == place, name).clicked() && now != place {
+                self.put_panel(which, place);
+            }
+        }
+    }
+
+    /// The dots on a panel.
+    fn panel_menu(&mut self, ui: &mut egui::Ui, which: usize) {
+        let dots = style::dots(ui, "Move or hide this panel");
+        egui::Popup::menu(&dots).show(|ui| self.places(ui, which));
+    }
+
+    /// A panel, if it's in its place: at a side, or in a window. (The middle comes after, and fills what's left.)
+    fn panel(&mut self, ui: &mut egui::Ui, which: usize) {
+        let Panel { place, .. } = self.desk.panels[which];
+        let (name, _, size) = PANELS[which];
+        let fill = egui::Frame::NONE.fill(colours(ui).panel);
+        let inside = |app: &mut App, ui: &mut egui::Ui| match which {
+            CONTROLS => app.side(ui),
+            _ => _ = egui::Frame::NONE.inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| ui.add_enabled_ui(!app.saving() && app.picture.is_some(), |ui| app.timeline(ui))),
+        };
+        match place {
+            Place::Hidden => {}
+            Place::First | Place::Last => {
+                let first = place == Place::First;
+                let id = (name, first);
+                let p = match (which, first) {
+                    (CONTROLS, true) => egui::Panel::left(id),
+                    (CONTROLS, false) => egui::Panel::right(id),
+                    (_, true) => egui::Panel::top(id),
+                    (_, false) => egui::Panel::bottom(id),
+                };
+                p.resizable(false).exact_size(size[usize::from(which != CONTROLS)]).frame(fill).show(ui, |ui| inside(self, ui));
+            }
+            Place::Window => {
+                let mut w = egui::ViewportBuilder::default().with_title(format!("{name} · RenderCraft")).with_icon(icon()).with_min_inner_size(if which == CONTROLS { [size[0], 420.0] } else { [640.0, size[1]] }).with_inner_size(size);
+                if let Some([x, y, wide, high]) = self.opened[which] {
+                    w = w.with_position([x, y]).with_inner_size([wide, high]);
+                }
+                let ctx = ui.ctx().clone();
+                ctx.show_viewport_immediate(egui::ViewportId::from_hash_of(name), w, |ui, _| {
+                    let (closed, outer, inner) = ui.input(|i| (i.viewport().close_requested(), i.viewport().outer_rect, i.viewport().inner_rect));
+                    if let (Some(o), Some(i)) = (outer, inner) {
+                        self.desk.panels[which].at = Some([o.left(), o.top(), i.width(), i.height()]);
+                    }
+                    if closed {
+                        self.put_panel(which, Place::Last);
+                    }
+                    egui::CentralPanel::default().frame(fill).show(ui, |ui| inside(self, ui));
+                });
+            }
+        }
+    }
+
+    /// Everything beside the picture.
+    fn side(&mut self, ui: &mut egui::Ui) {
+        let c = colours(ui);
+        let pad = |x: f32, y: f32| egui::Margin::symmetric(x as i8, y as i8);
+        egui::Panel::bottom("finish").resizable(false).frame(egui::Frame::NONE.fill(c.panel).inner_margin(pad(EDGE, 16.0))).show(ui, |ui| self.finish(ui));
+        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(c.panel)).show(ui, |ui| {
+            egui::Frame::NONE.inner_margin(egui::Margin { left: EDGE as i8, right: EDGE as i8, top: 14, bottom: 0 }).show(ui, |ui| {
+                let mut film = usize::from(self.reel.on);
+                if ui.add_enabled_ui(!self.saving(), |ui| style::choose(ui, &mut film, &["Picture", "Video"])).inner {
+                    self.turn_film(film == 1);
+                }
+                ui.horizontal(|ui| {
+                    style::tabs(ui, &mut self.tab, &["Scene", "Lights"]);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.panel_menu(ui, CONTROLS));
+                });
+            });
+            ui.add(egui::Separator::default().spacing(0.0));
+            let tab = self.tab;
+            egui::ScrollArea::vertical().id_salt(("page", tab)).auto_shrink(false).show(ui, |ui| {
+                egui::Frame::NONE.inner_margin(pad(EDGE, 4.0)).show(ui, |ui| ui.add_enabled_ui(!self.saving(), |ui| if tab == 1 { self.lights_page(ui) } else { self.controls(ui) }));
+            });
+        });
+    }
+
     /// Under the picture: the film, from its beginning to its end.
     fn timeline(&mut self, ui: &mut egui::Ui) {
         let c = colours(ui);
@@ -627,6 +769,7 @@ impl App {
                 self.give_day();
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                self.panel_menu(ui, TIMELINE);
                 let mut long = length;
                 let r = ui.add(egui::DragValue::new(&mut long).range(film::SHORTEST..=film::LONGEST).speed(0.1).max_decimals(0).suffix(" s"));
                 if r.on_hover_text("How long the film is").changed() && long != length {
@@ -736,7 +879,7 @@ impl App {
         let name = self.name.clone().unwrap_or_default();
         if let Some(to) = rfd::FileDialog::new().set_file_name(format!("{name}.png")).add_filter("PNG picture", &["png"]).save_file() {
             let samples = QUALITIES[self.quality].1;
-            let w = Wish { camera: self.camera.clone(), light: self.light(), lamps: self.dials.clone(), plain: Dials::default(), ceiling: self.ceiling, gain: self.brighter.exp2(), size: SIZES[self.size].1, samples, moving: false, save: Some(to) };
+            let w = Wish { camera: self.camera.clone(), light: self.light(), lamps: self.dials.clone(), plain: Dials::default(), ceiling: self.ceiling, gain: self.brighter.exp2(), size: SIZES[self.size].1, samples, moving: false, playing: false, save: Some(to) };
             (self.progress, self.note, self.changed) = (Some((0, samples, Instant::now())), None, None);
             let _ = self.ask.send(Ask::Draw(Box::new(w)));
         }
@@ -752,6 +895,23 @@ impl App {
                 }
                 if self.name.as_deref().is_some_and(|n| n != EXAMPLE_NAME) && ui.add_enabled_ui(!self.saving(), |ui| button(ui, None, "Example room", false, None)).inner.clicked() {
                     self.example();
+                }
+                if self.name.is_some() {
+                    let all = button(ui, None, "Panels", false, None);
+                    egui::Popup::menu(&all).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                        for (which, p) in PANELS.iter().enumerate() {
+                            if which == TIMELINE && !self.reel.on {
+                                continue;
+                            }
+                            ui.label(RichText::new(p.0).font(strong(14.0)));
+                            self.places(ui, which);
+                            ui.separator();
+                        }
+                        if ui.button("Put them all back").clicked() {
+                            (self.desk, self.opened) = (Desk::default(), [None; 2]);
+                            ui.close();
+                        }
+                    });
                 }
                 self.newer(ui);
             });
@@ -1540,11 +1700,11 @@ impl App {
         let Some(since) = self.changed else { return };
         let playing = self.reel.playing.is_some();
         let settled = !playing && (!self.moving || since.elapsed() > Duration::from_millis(180));
-        let size = if settled { full } else { full.map(|s| s.div_ceil(3)) };
+        let size = if settled { full } else { full.map(|s| s.div_ceil(if playing { 4 } else { 3 })) };
         let mut camera = self.camera.clone();
         camera.fov = (((camera.fov.to_radians() * 0.5).tan() * taller).atan() * 2.0).to_degrees();
         let plain = if self.reel.on { self.reel.film.plain_at(self.reel.at, &self.fixtures()).map(|s| s.dials) } else { None }.unwrap_or_default();
-        let w = Wish { camera, light: self.light(), lamps: self.dials.clone(), plain, ceiling: self.ceiling, gain: self.brighter.exp2(), size, samples: if settled { 192 } else { 2 }, moving: !settled, save: None };
+        let w = Wish { camera, light: self.light(), lamps: self.dials.clone(), plain, ceiling: self.ceiling, gain: self.brighter.exp2(), size, samples: if settled { 192 } else { 2 }, moving: !settled, playing, save: None };
         let _ = self.ask.send(Ask::Draw(Box::new(w)));
         self.asked_for = full;
         if playing {
@@ -1554,6 +1714,7 @@ impl App {
             (self.changed, self.moving) = (None, false);
             self.settle();
             self.keep_setup();
+            self.keep_desk();
         } else {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
@@ -1839,6 +2000,7 @@ fn show_file(at: &Path) {
 
 impl eframe::App for App {
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.keep_desk();
         self.keep_setup();
     }
 
@@ -1855,25 +2017,9 @@ impl eframe::App for App {
             egui::CentralPanel::default().frame(egui::Frame::NONE.fill(c.bg)).show(ui, |ui| self.welcome(ui));
             return;
         }
-        egui::Panel::right("controls").resizable(false).exact_size(WIDE + 2.0 * EDGE).frame(egui::Frame::NONE.fill(c.panel)).show(ui, |ui| {
-            egui::Panel::bottom("finish").resizable(false).frame(egui::Frame::NONE.fill(c.panel).inner_margin(pad(EDGE, 16.0))).show(ui, |ui| self.finish(ui));
-            egui::CentralPanel::default().frame(egui::Frame::NONE.fill(c.panel)).show(ui, |ui| {
-                egui::Frame::NONE.inner_margin(egui::Margin { left: EDGE as i8, right: EDGE as i8, top: 14, bottom: 0 }).show(ui, |ui| {
-                    let mut film = usize::from(self.reel.on);
-                    if ui.add_enabled_ui(!self.saving(), |ui| style::choose(ui, &mut film, &["Picture", "Video"])).inner {
-                        self.turn_film(film == 1);
-                    }
-                    style::tabs(ui, &mut self.tab, &["Scene", "Lights"]);
-                });
-                ui.add(egui::Separator::default().spacing(0.0));
-                let tab = self.tab;
-                egui::ScrollArea::vertical().id_salt(("page", tab)).auto_shrink(false).show(ui, |ui| {
-                    egui::Frame::NONE.inner_margin(pad(EDGE, 4.0)).show(ui, |ui| ui.add_enabled_ui(!self.saving(), |ui| if tab == 1 { self.lights_page(ui) } else { self.controls(ui) }));
-                });
-            });
-        });
+        self.panel(ui, CONTROLS);
         if self.reel.on {
-            egui::Panel::bottom("film").resizable(false).exact_size(156.0).frame(egui::Frame::NONE.fill(c.panel).inner_margin(pad(16.0, 12.0))).show(ui, |ui| ui.add_enabled_ui(!self.saving() && self.picture.is_some(), |ui| self.timeline(ui)));
+            self.panel(ui, TIMELINE);
         }
         let frame = egui::Frame::NONE.fill(style::NIGHT);
         let space = egui::CentralPanel::default().frame(frame).show(ui, |ui| {

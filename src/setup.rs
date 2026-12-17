@@ -50,6 +50,11 @@ pub fn file(model: &Path) -> Option<PathBuf> {
     Some(home()?.join(format!("{:016x}.json", number(whole.to_string_lossy().as_bytes()))))
 }
 
+/// Where it's remembered how the window is laid out.
+pub fn layout() -> Option<PathBuf> {
+    Some(home()?.parent()?.join("layout.json"))
+}
+
 /// None when there isn't one, or it can't be read: then the model is lit as it came.
 pub fn read<T: serde::de::DeserializeOwned>(at: &Path) -> Option<T> {
     serde_json::from_slice(&std::fs::read(at).ok()?).ok()

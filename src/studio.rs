@@ -8,6 +8,7 @@ use anyhow::{bail, Result};
 use glam::{DVec3, Vec3};
 use image::RgbImage;
 use sketchcraft::render::{camera_for, CameraSpec, RenderOpts};
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::sync::Arc;
@@ -23,6 +24,8 @@ pub struct Stage {
     /// the same with a ceiling on, when it has a room without one, and how high that is
     pub closed: Option<(Arc<Scene>, Uploaded, f32)>,
     pub views: Vec<(String, Camera)>,
+    /// while a film plays: how it was last exposed, and how many pictures ago
+    played: Cell<Option<(Metered, u32)>>,
 }
 
 impl From<CameraSpec> for Camera {
@@ -70,7 +73,7 @@ impl Stage {
             closed = Some((Arc::new(whole), up, rooms.iter().map(|r| r.top).fold(f64::NEG_INFINITY, f64::max) as f32));
         }
         let up = card.upload(&scene)?;
-        Ok(Stage { scene: Arc::new(scene), up, closed, views })
+        Ok(Stage { scene: Arc::new(scene), up, closed, views, played: Cell::new(None) })
     }
 }
 
@@ -156,6 +159,8 @@ pub struct Wish {
     pub samples: u32,
     /// still being dragged about: quick pictures, please
     pub moving: bool,
+    /// one of a film that plays: the next is wanted soon
+    pub playing: bool,
     /// the one to keep, and where
     pub save: Option<PathBuf>,
 }
@@ -401,8 +406,20 @@ fn draw(card: &Card, stage: &Stage, w: &Wish, seen: &mut usize, asks: &Receiver<
     let (scene, up) = stage.seen(&w.camera, w.ceiling);
     // it is exposed for the lights as they came: otherwise turning one down would only turn up all the rest
     let changed = w.lamps != w.plain || w.light.haze > 0.0;
-    card.relight(up, scene, &w.plain)?;
-    let by = meter(card, up, &w.camera, &Light { haze: 0.0, ..w.light.clone() }, if w.moving { [400, 240] } else { w.size })?;
+    let by = match stage.played.take().filter(|_| w.playing) {
+        // (it changes slowly, and looking takes as long as drawing)
+        Some((by, n)) if n < 3 => {
+            stage.played.set(Some((by, n + 1)));
+            by
+        }
+        before => {
+            card.relight(up, scene, &w.plain)?;
+            let now = meter(card, up, &w.camera, &Light { haze: 0.0, ..w.light.clone() }, if w.moving { [400, 240] } else { w.size })?;
+            let by = before.map_or(now, |(b, _)| Metered { exposure: (b.exposure * now.exposure).sqrt(), white: (b.white + now.white) * 0.5 });
+            stage.played.set(w.playing.then_some((by, 0)));
+            by
+        }
+    };
     card.relight(up, scene, &w.lamps)?;
     // (a lamp turned up may bring more than one as it came)
     let mut job = card.start(up, &w.camera, &w.light, &shot(w.size, by.exposure / w.lamps.loudest()))?;
@@ -499,7 +516,7 @@ mod tests {
         assert_eq!((name.as_str(), views[0].0.as_str()), ("room", "Sofa"));
         let Tell::Sun(sun) = next() else { panic!("no sun") };
         let to = std::env::temp_dir().join(format!("rendercraft-test-{}.png", std::process::id()));
-        let wish = |samples, moving, save| Ask::Draw(Box::new(Wish { camera: views[0].1.clone(), light: Light { sun, ..Default::default() }, lamps: Dials::default(), plain: Dials::default(), ceiling: true, gain: 1.0, size: [160, 90], samples, moving, save }));
+        let wish = |samples, moving, save| Ask::Draw(Box::new(Wish { camera: views[0].1.clone(), light: Light { sun, ..Default::default() }, lamps: Dials::default(), plain: Dials::default(), ceiling: true, gain: 1.0, size: [160, 90], samples, moving, playing: false, save }));
         for _ in 0..5 {
             ask.send(wish(2, true, None)).unwrap();
         }
@@ -586,7 +603,7 @@ mod tests {
         let camera = &stage.views[0].1;
         let shown = |name: &str, dials: Dials, haze: f32, height: f32| {
             let light = Light { haze, ..sun::light(250.0, height) };
-            let w = Wish { camera: camera.clone(), light, lamps: dials, plain: Dials::default(), ceiling: true, gain: 1.0, size, samples: if keep.is_some() { 64 } else { 16 }, moving: false, save: None };
+            let w = Wish { camera: camera.clone(), light, lamps: dials, plain: Dials::default(), ceiling: true, gain: 1.0, size, samples: if keep.is_some() { 64 } else { 16 }, moving: false, playing: false, save: None };
             let (_tx, asks) = std::sync::mpsc::channel();
             let last = std::cell::RefCell::new(None);
             let mut seen = usize::MAX;

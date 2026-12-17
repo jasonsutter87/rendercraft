@@ -144,6 +144,21 @@ pub fn button(ui: &mut Ui, icon: Option<&TextureHandle>, text: &str, main: bool,
     r.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// Three dots, for what can be done with a panel.
+pub fn dots(ui: &mut Ui, name: &str) -> Response {
+    let c = colours(ui);
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(26.0, 30.0), Sense::click());
+    r.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), name));
+    if r.hovered() || r.has_focus() {
+        ui.painter().rect_filled(rect, ROUND, c.border);
+    }
+    for x in [-6.0, 0.0, 6.0] {
+        ui.painter().circle_filled(rect.center() + egui::vec2(x, 0.0), 1.8, c.text);
+    }
+    focus(ui, &r);
+    r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(name)
+}
+
 /// A few choices side by side.
 pub fn choose(ui: &mut Ui, at: &mut usize, names: &[&str]) -> bool {
     let c = colours(ui);
