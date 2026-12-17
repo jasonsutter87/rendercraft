@@ -457,6 +457,9 @@ impl App {
         while let Ok(t) = self.told.try_recv() {
             match t {
                 Tell::Opened { name, views, roofless, plain } => {
+                    style::can_write(ctx, &name);
+                    views.iter().for_each(|v| style::can_write(ctx, &v.0));
+                    plain.seen(&views[0].1, true).fixtures.iter().for_each(|f| style::can_write(ctx, &f.name));
                     self.model = Some(plain);
                     self.roofless = roofless;
                     self.camera = views[0].1.clone();
@@ -479,6 +482,7 @@ impl App {
                         self.came = self.setup();
                         self.kept = self.came.clone();
                         if let Some(s) = self.keep.as_deref().and_then(setup::read::<Setup>) {
+                            s.names.values().for_each(|n| style::can_write(ctx, n));
                             self.kept = s.clone();
                             self.put(s);
                         }
@@ -2194,6 +2198,12 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.listen(ctx);
         self.take_in(ctx);
+        for e in ctx.input(|i| i.events.clone()) {
+            match e {
+                egui::Event::Text(t) | egui::Event::Paste(t) | egui::Event::Ime(egui::ImeEvent::Commit(t)) => style::can_write(ctx, &t),
+                _ => {}
+            }
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {

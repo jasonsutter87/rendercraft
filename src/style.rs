@@ -40,18 +40,54 @@ pub fn strong(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("strong".into()))
 }
 
-/// Follows the computer's light or dark look.
-pub fn dress(ctx: &egui::Context) {
+fn fonts(more: Vec<FontData>) -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
     for (name, bytes) in [("regular", include_bytes!("../assets/HankenGrotesk-Regular.ttf").as_slice()), ("strong", include_bytes!("../assets/HankenGrotesk-SemiBold.ttf").as_slice())] {
         fonts.font_data.insert(name.into(), Arc::new(FontData::from_static(bytes)));
     }
     // (names of models can be in any script: what Hanken Grotesk hasn't got comes from the others)
-    let rest = fonts.families[&FontFamily::Proportional].clone();
+    let mut rest = fonts.families[&FontFamily::Proportional].clone();
+    for (i, f) in more.into_iter().enumerate() {
+        fonts.font_data.insert(format!("more {i}"), Arc::new(f));
+        rest.push(format!("more {i}"));
+    }
     let with = |first: &str| std::iter::once(first.to_owned()).chain(rest.iter().cloned()).collect::<Vec<_>>();
     fonts.families.insert(FontFamily::Name("strong".into()), with("strong"));
     fonts.families.insert(FontFamily::Proportional, with("regular"));
-    ctx.set_fonts(fonts);
+    fonts
+}
+
+/// Fonts this computer has for what ours can't write (Chinese, Japanese, Korean, Thai, Lao and more): the first of each
+/// line that's there.
+fn of_this_computer() -> Vec<FontData> {
+    let at: &[&[&str]] = if cfg!(target_os = "macos") {
+        &[&["/System/Library/Fonts/Supplemental/Arial Unicode.ttf", "/System/Library/Fonts/Hiragino Sans GB.ttc"], &["/System/Library/Fonts/Supplemental/Lao Sangam MN.ttf"]]
+    } else if cfg!(windows) {
+        &[&["msyh.ttc", "simsun.ttc"], &["YuGothR.ttc", "msgothic.ttc"], &["malgun.ttf"], &["LeelawUI.ttf", "tahoma.ttf"], &["segoeui.ttf"]]
+    } else {
+        &[
+            &["/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc", "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc", "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf"],
+            &["/usr/share/fonts/truetype/noto/NotoSansThai-Regular.ttf", "/usr/share/fonts/noto/NotoSansThai-Regular.ttf", "/usr/share/fonts/truetype/tlwg/Loma.ttf"],
+            &["/usr/share/fonts/truetype/noto/NotoSansLao-Regular.ttf", "/usr/share/fonts/noto/NotoSansLao-Regular.ttf"],
+        ]
+    };
+    let folder = std::env::var_os("SystemRoot").map(|r| std::path::PathBuf::from(r).join("Fonts")).unwrap_or_default();
+    at.iter().filter_map(|any| any.iter().find_map(|f| std::fs::read(folder.join(f)).ok())).map(FontData::from_owned).collect()
+}
+
+/// Makes sure this can be written. The fonts for it are big, so they're only read once something needs them.
+pub fn can_write(ctx: &egui::Context, text: &str) {
+    let read = egui::Id::unique("more fonts");
+    // (ours have Latin, Greek and Cyrillic, and the signs up to the first of the Asian scripts)
+    if text.chars().any(|c| ('\u{0530}'..'\u{1E00}').contains(&c) || ('\u{2E80}'..'\u{E000}').contains(&c) || ('\u{F900}'..'\u{FE00}').contains(&c) || ('\u{FF00}'..'\u{FFF0}').contains(&c)) && !ctx.data(|d| d.get_temp::<bool>(read).unwrap_or(false)) {
+        ctx.data_mut(|d| d.insert_temp(read, true));
+        ctx.set_fonts(fonts(of_this_computer()));
+    }
+}
+
+/// Follows the computer's light or dark look.
+pub fn dress(ctx: &egui::Context) {
+    ctx.set_fonts(fonts(vec![]));
     ctx.set_theme(egui::ThemePreference::System);
     for (theme, c) in [(Theme::Light, LIGHT), (Theme::Dark, DARK)] {
         ctx.style_mut_of(theme, |s| {
