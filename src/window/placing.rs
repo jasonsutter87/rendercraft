@@ -25,8 +25,7 @@ pub(super) fn fixture_at(s: &Scene, mut o: Vec3, d: Vec3) -> Option<&Fixture> {
 /// The same place, if it's at the model or near it; otherwise as near to that as there is. The ground goes on for ever, and a
 /// light that far off does nothing for what the picture is of.
 pub(super) fn beside(s: &Scene, p: Vec3) -> Vec3 {
-    let of = s.bvh.tris.iter().filter(|t| s.things[t.id as usize] != crate::trace::GROUND).flat_map(|t| [t.a, t.a + t.e1, t.a + t.e2]);
-    let (lo, hi) = of.fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(lo, hi), p| (lo.min(p), hi.max(p)));
+    let (lo, hi) = s.extent();
     if !lo.is_finite() {
         return p;
     }

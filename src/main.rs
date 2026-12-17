@@ -82,7 +82,7 @@ fn numbers<T: std::str::FromStr + Copy + Default, const N: usize>(flag: &str, te
 }
 
 fn args() -> Result<Args> {
-    let mut a = Args { model: PathBuf::new(), out: None, view: None, eye: None, target: None, fov: None, size: [1280, 720], samples: 32, sun: None, exposure: 1.0, how: None, day: false, seconds: 5.0, dark: false, bare: false, window: false, follow: false, replace: false };
+    let mut a = Args { model: PathBuf::new(), out: None, view: None, eye: None, target: None, fov: None, size: studio::DEFAULT_SIZE, samples: 32, sun: None, exposure: 1.0, how: None, day: false, seconds: 5.0, dark: false, bare: false, window: false, follow: false, replace: false };
     let mut given = std::env::args().skip(1);
     while let Some(arg) = given.next() {
         let mut value = || given.next().with_context(|| format!("{arg} needs a value"));
@@ -119,8 +119,7 @@ fn args() -> Result<Args> {
 /// What -o names has to be of a kind that's made here, and isn't written over unless that's meant: "-o notes.txt" is a slip.
 /// Said before the work, which can take a while.
 fn may_write(to: &Path, kinds: &[&str], replace: bool) -> Result<()> {
-    let kind = to.extension().unwrap_or_default().to_string_lossy().to_lowercase();
-    ensure!(kinds.contains(&kind.as_str()), "{} should end in .{}", to.display(), kinds.join(" or ."));
+    ensure!(studio::is_kind(to, kinds), "{} should end in .{}", to.display(), kinds.join(" or ."));
     ensure!(replace || to.symlink_metadata().is_err(), "{} is there already; add --replace to write over it", to.display());
     Ok(())
 }

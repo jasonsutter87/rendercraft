@@ -16,6 +16,14 @@ use std::sync::Arc;
 pub const BOUNCES: u32 = 12;
 /// Of the pictures it's made for.
 pub const ASPECT: f32 = 16.0 / 9.0;
+/// How big a picture or film is when nobody says.
+pub const DEFAULT_SIZE: [u32; 2] = [1280, 720];
+
+/// Does the name of a file end in one of these kinds, whatever the case?
+pub fn is_kind(to: &Path, kinds: &[&str]) -> bool {
+    let kind = to.extension().unwrap_or_default().to_string_lossy().to_lowercase();
+    kinds.contains(&kind.as_str())
+}
 
 /// A model on the graphics card.
 pub struct Stage {
@@ -203,8 +211,13 @@ struct Frame {
 }
 
 impl Take {
+    /// Pictures a second: that of the kind of file it is.
+    fn rate(&self) -> f32 {
+        video::rate(video::is_gif(&self.to))
+    }
+
     pub fn frames(&self) -> u32 {
-        ((self.film.length * video::rate(video::is_gif(&self.to))).round() as u32).max(2)
+        ((self.film.length * self.rate()).round() as u32).max(2)
     }
 
     fn at(&self, t: f32, all: &[u64]) -> Frame {
@@ -217,6 +230,40 @@ impl Take {
 /// How often a film's exposure is looked at (seconds), and over how long it changes, as an eye does.
 const LOOKS: f32 = 0.25;
 const SLOWLY: f32 = 0.4;
+/// How much of a film (seconds), on each side, a picture borrows from to be steadied.
+const STEADIED_BY: f32 = 0.25;
+
+/// How a film is exposed at a moment: what it was metered at around then, the nearer the more.
+fn exposed_at(seen: &[Metered], t: f32) -> Metered {
+    let (mut stops, mut white, mut sum) = (0.0, Vec3::ZERO, 0.0);
+    for (i, m) in seen.iter().enumerate() {
+        let w = (-0.5 * ((i as f32 * LOOKS - t) / SLOWLY).powi(2)).exp();
+        (stops, white, sum) = (stops + m.exposure.log2() * w, white + m.white * w, sum + w);
+    }
+    if sum > 0.0 { Metered { exposure: (stops / sum).exp2(), white: white / sum } } else { seen[seen.len() - 1] }
+}
+
+/// Cleans and steadies the pictures as they come, and sends them on (with the gain each is developed by).
+fn steady_pictures(take: &Take, drawn: Receiver<Option<(Seen, Vec3)>>, ready: Sender<RgbImage>) {
+    let around = (take.rate() * STEADIED_BY).round() as usize;
+    let (mut steady, mut gains) = (Steady::new(take.size, around), std::collections::VecDeque::new());
+    while let Ok(next) = drawn.recv() {
+        let last = next.is_none();
+        let next = next.map(|(seen, gain)| {
+            gains.push_back(gain);
+            seen
+        });
+        for p in steady.take(next) {
+            let gain = gains.pop_front().unwrap_or(Vec3::ONE);
+            if ready.send(look::picture(&p, take.size[0], take.size[1], gain)).is_err() {
+                return;
+            }
+        }
+        if last {
+            return;
+        }
+    }
+}
 
 /// Makes a film. `say`: samples done, of how many, and each picture as it's finished; false stops it, and leaves nothing.
 pub fn shoot(card: &Card, stage: &Stage, take: &Take, mut say: impl FnMut(u32, u32, Option<RgbImage>) -> bool) -> Result<bool> {
@@ -237,44 +284,17 @@ pub fn shoot(card: &Card, stage: &Stage, take: &Take, mut say: impl FnMut(u32, u
             return Ok(false);
         }
     }
-    let exposed = |t: f32| {
-        let (mut stops, mut white, mut sum) = (0.0, Vec3::ZERO, 0.0);
-        for (i, m) in seen.iter().enumerate() {
-            let w = (-0.5 * ((i as f32 * LOOKS - t) / SLOWLY).powi(2)).exp();
-            (stops, white, sum) = (stops + m.exposure.log2() * w, white + m.white * w, sum + w);
-        }
-        if sum > 0.0 { Metered { exposure: (stops / sum).exp2(), white: white / sum } } else { seen[seen.len() - 1] }
-    };
     // they're cleaned and steadied while the next are drawn
-    let around = (video::rate(video::is_gif(&take.to)) * 0.25).round() as usize;
     let whole = std::thread::scope(|threads| -> Result<bool> {
         let (give, drawn) = std::sync::mpsc::sync_channel::<Option<(Seen, Vec3)>>(1);
         let (ready, pictures) = std::sync::mpsc::channel();
-        threads.spawn(move || {
-            let (mut steady, mut gains) = (Steady::new(take.size, around), std::collections::VecDeque::new());
-            while let Ok(next) = drawn.recv() {
-                let last = next.is_none();
-                let next = next.map(|(seen, gain)| {
-                    gains.push_back(gain);
-                    seen
-                });
-                for p in steady.take(next) {
-                    let gain = gains.pop_front().unwrap_or(Vec3::ONE);
-                    if ready.send(look::picture(&p, take.size[0], take.size[1], gain)).is_err() {
-                        return;
-                    }
-                }
-                if last {
-                    return;
-                }
-            }
-        });
+        threads.spawn(move || steady_pictures(take, drawn, ready));
         for i in 0..n {
             let t = i as f32 / (n - 1) as f32 * take.film.length;
             let f = take.at(t, &all);
             let (scene, up) = stage.seen(&f.camera, take.ceiling);
             card.relight(up, scene, &f.setup.dials)?;
-            let (by, light) = (exposed(t), f.setup.light());
+            let (by, light) = (exposed_at(&seen, t), f.setup.light());
             let mut job = card.start(up, &f.camera, &light, &Shot { seed: i + 1, ..shot(take.size, by.exposure / f.setup.dials.loudest()) })?;
             for s in 0..take.samples {
                 job.add(1)?;

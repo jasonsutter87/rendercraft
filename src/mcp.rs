@@ -181,7 +181,7 @@ fn setup(stage: &Stage, camera: &Camera, ceiling: bool, a: &LightArgs) -> Result
     let scene = seen(stage, camera, ceiling);
     let mut at = sun::where_is(sun::place(scene, camera, studio::ASPECT).sun);
     at[1] = match a.time {
-        Some(Time::Dusk) => -5.0,
+        Some(Time::Dusk) => sun::DUSK,
         Some(Time::Night) => sun::NIGHT,
         _ => at[1],
     };
@@ -224,8 +224,7 @@ fn plain(to: &Path) -> PathBuf {
 /// Only what it makes, and over nothing but what was made here before (`made`): the names in a model
 /// from a stranger are read to the assistant too, and could talk it into anything.
 fn may_write(to: &Path, kinds: &[&str], replace: bool, made: &HashSet<PathBuf>) -> Result<()> {
-    let kind = to.extension().unwrap_or_default().to_string_lossy().to_lowercase();
-    ensure!(kinds.contains(&kind.as_str()), "save_to has to end in .{}", kinds.join(" or ."));
+    ensure!(studio::is_kind(to, kinds), "save_to has to end in .{}", kinds.join(" or ."));
     let at = plain(to);
     ensure!(at.parent().is_some_and(Path::is_dir), "there is no folder {}", to.parent().unwrap_or(to).display());
     if to.symlink_metadata().is_ok() {
@@ -327,112 +326,122 @@ impl Server {
 
     fn call(&self, name: &str, args: Value) -> Result<Vec<Value>> {
         match name {
-            "open_model" => {
-                #[derive(Deserialize)]
-                struct Args {
-                    model: PathBuf,
-                }
-                let a: Args = serde_json::from_value(args)?;
-                let said = self.with(move |s| {
-                    s.stage(&a.model)?;
-                    let stage = s.now()?;
-                    let c = &stage.views[0].1;
-                    let scene = seen(stage, c, true);
-                    let (lo, hi) = scene.bvh.tris.iter().filter(|t| scene.things[t.id as usize] != crate::trace::GROUND).fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(lo, hi), t| (lo.min(t.a).min(t.a + t.e1).min(t.a + t.e2), hi.max(t.a).max(t.a + t.e1).max(t.a + t.e2)));
-                    let place = sun::place(scene, c, studio::ASPECT);
-                    Ok(json!({
-                        "views": stage.views.iter().map(|(n, c)| json!({ "name": n, "eye": c.eye, "target": c.target, "fov": c.fov })).collect::<Vec<_>>(),
-                        "lights": scene.fixtures.iter().map(|f| json!({ "name": f.name, "middle": (f.lo + f.hi) * 0.5 })).collect::<Vec<_>>(),
-                        "from": lo, "to": hi,
-                        "indoors": place.indoors,
-                        "good_sun": sun::where_is(place.sun),
-                        "triangles": scene.bvh.tris.len(),
-                    }))
-                })?;
-                Ok(vec![text(&serde_json::to_string_pretty(&said)?)])
-            }
-            "render_picture" => {
-                let a: PictureArgs = serde_json::from_value(args)?;
-                if let Some(to) = &a.save_to {
-                    may_write(to, &["png", "jpg"], a.replace, &held(&self.made))?;
-                }
-                let made = self.made.clone();
-                let (p, sun) = self.with(move |s| {
-                    s.stage(&a.model)?;
-                    let (stage, ceiling) = (s.now()?, a.ceiling.unwrap_or(true));
-                    let camera = camera(stage, &a.camera)?;
-                    let setup = setup(stage, &camera, ceiling, &a.light)?;
-                    let p = studio::still(&s.card, stage, &camera, &setup, ceiling, size(a.size, [1280, 720]), a.samples.unwrap_or(16).clamp(1, 1024))?;
-                    if let Some(to) = &a.save_to {
-                        safe::picture(&p, to, a.replace)?;
-                        held(&made).insert(plain(to));
-                    }
-                    Ok((p, (setup.sun, a.save_to)))
-                })?;
-                let mut said = format!("The sun is at {:.0}, {:.0}.", sun.0[0], sun.0[1]);
-                if let Some(to) = sun.1 {
-                    said = format!("Saved {}. {said}", to.display());
-                }
-                Ok(vec![text(&said), picture(&p)?])
-            }
-            "make_film" => {
-                let a: FilmArgs = serde_json::from_value(args)?;
-                let to = a.shot.save_to.clone().context("a film needs save_to: where to put it, ending in .mp4 or .gif")?;
-                may_write(&to, &["mp4", "gif"], a.shot.replace, &held(&self.made))?;
-                let (film, stop, made) = (self.film.clone(), self.stop.clone(), self.made.clone());
-                let (tell, told) = std::sync::mpsc::channel();
-                ensure!(!self.busy(), "a film is being made already: wait for it (film_status) or stop it (stop_film)");
-                stop.store(false, Ordering::Relaxed);
-                // (it's checked before it says yes; then it works on by itself)
-                let work = move |s: &mut Studio| {
-                    let take = match take(s, a, to) {
-                        Ok(t) => t,
-                        Err(e) => {
-                            let _ = tell.send(Err(e));
-                            return;
-                        }
-                    };
-                    let set = |p: Progress| {
-                        if let Ok(mut f) = film.lock() {
-                            *f = Some(p);
-                        }
-                    };
-                    let since = Instant::now();
-                    let mut p = Progress { file: take.to.clone(), state: "working", percent: 0, seconds_so_far: 0, seconds_left: None, trouble: None, since: Some(since) };
-                    set(p.clone());
-                    let _ = tell.send(Ok(format!("Making {}: {} pictures of {} x {}. Ask film_status how far it is.", take.to.display(), take.frames(), take.size[0], take.size[1])));
-                    let done = s.now().and_then(|stage| studio::shoot(&s.card, stage, &take, |done, of, _| {
-                        let part = f64::from(done) / f64::from(of.max(1));
-                        p.percent = (part * 100.0) as u32;
-                        p.seconds_left = (done > 0).then(|| (since.elapsed().as_secs_f64() * (1.0 - part) / part) as u32);
-                        set(p.clone());
-                        !stop.load(Ordering::Relaxed)
-                    }));
-                    if matches!(done, Ok(true)) {
-                        held(&made).insert(plain(&take.to));
-                    }
-                    (p.state, p.seconds_left) = (match done { Ok(true) => "done", Ok(false) => "stopped", Err(_) => "failed" }, None);
-                    p.seconds_so_far = since.elapsed().as_secs() as u32;
-                    (p.trouble, p.since) = (done.err().map(|e| format!("{e:#}")), None);
-                    set(p);
-                };
-                self.jobs.send(Box::new(work)).ok().context("the part that draws has stopped; start this again")?;
-                Ok(vec![text(&told.recv().ok().context("there's no graphics card here that RenderCraft can use")??)])
-            }
-            "film_status" | "stop_film" => {
-                if name == "stop_film" {
-                    self.stop.store(true, Ordering::Relaxed);
-                }
-                let now = self.film.lock().ok().and_then(|f| f.clone());
-                let Some(mut p) = now else { return Ok(vec![text("No film has been made yet.")]) };
-                if let Some(s) = p.since {
-                    p.seconds_so_far = s.elapsed().as_secs() as u32;
-                }
-                let said = serde_json::to_string_pretty(&p)?;
-                Ok(vec![text(&if name == "stop_film" && p.state == "working" { format!("It stops now, and leaves no file.\n{said}") } else { said })])
-            }
+            "open_model" => self.open_model(args),
+            "render_picture" => self.render_picture(args),
+            "make_film" => self.make_film(args),
+            "film_status" | "stop_film" => self.film_status(name == "stop_film"),
             _ => bail!("there is no tool called {name}"),
         }
+    }
+
+    fn open_model(&self, args: Value) -> Result<Vec<Value>> {
+        #[derive(Deserialize)]
+        struct Args {
+            model: PathBuf,
+        }
+        let a: Args = serde_json::from_value(args)?;
+        let said = self.with(move |s| {
+            s.stage(&a.model)?;
+            let stage = s.now()?;
+            let c = &stage.views[0].1;
+            let scene = seen(stage, c, true);
+            let (lo, hi) = scene.extent();
+            let place = sun::place(scene, c, studio::ASPECT);
+            Ok(json!({
+                "views": stage.views.iter().map(|(n, c)| json!({ "name": n, "eye": c.eye, "target": c.target, "fov": c.fov })).collect::<Vec<_>>(),
+                "lights": scene.fixtures.iter().map(|f| json!({ "name": f.name, "middle": (f.lo + f.hi) * 0.5 })).collect::<Vec<_>>(),
+                "from": lo, "to": hi,
+                "indoors": place.indoors,
+                "good_sun": sun::where_is(place.sun),
+                "triangles": scene.bvh.tris.len(),
+            }))
+        })?;
+        Ok(vec![text(&serde_json::to_string_pretty(&said)?)])
+    }
+
+    fn render_picture(&self, args: Value) -> Result<Vec<Value>> {
+        let a: PictureArgs = serde_json::from_value(args)?;
+        if let Some(to) = &a.save_to {
+            may_write(to, &["png", "jpg"], a.replace, &held(&self.made))?;
+        }
+        let made = self.made.clone();
+        let (p, sun) = self.with(move |s| {
+            s.stage(&a.model)?;
+            let (stage, ceiling) = (s.now()?, a.ceiling.unwrap_or(true));
+            let camera = camera(stage, &a.camera)?;
+            let setup = setup(stage, &camera, ceiling, &a.light)?;
+            let p = studio::still(&s.card, stage, &camera, &setup, ceiling, size(a.size, studio::DEFAULT_SIZE), a.samples.unwrap_or(16).clamp(1, 1024))?;
+            if let Some(to) = &a.save_to {
+                safe::picture(&p, to, a.replace)?;
+                held(&made).insert(plain(to));
+            }
+            Ok((p, (setup.sun, a.save_to)))
+        })?;
+        let mut said = format!("The sun is at {:.0}, {:.0}.", sun.0[0], sun.0[1]);
+        if let Some(to) = sun.1 {
+            said = format!("Saved {}. {said}", to.display());
+        }
+        Ok(vec![text(&said), picture(&p)?])
+    }
+
+    /// Checks the film, says yes, and works on by itself.
+    fn make_film(&self, args: Value) -> Result<Vec<Value>> {
+        let a: FilmArgs = serde_json::from_value(args)?;
+        let to = a.shot.save_to.clone().context("a film needs save_to: where to put it, ending in .mp4 or .gif")?;
+        may_write(&to, &["mp4", "gif"], a.shot.replace, &held(&self.made))?;
+        let (film, stop, made) = (self.film.clone(), self.stop.clone(), self.made.clone());
+        let (tell, told) = std::sync::mpsc::channel();
+        ensure!(!self.busy(), "a film is being made already: wait for it (film_status) or stop it (stop_film)");
+        stop.store(false, Ordering::Relaxed);
+        // (it's checked before it says yes; then it works on by itself)
+        let work = move |s: &mut Studio| {
+            let take = match take(s, a, to) {
+                Ok(t) => t,
+                Err(e) => {
+                    let _ = tell.send(Err(e));
+                    return;
+                }
+            };
+            let set = |p: Progress| {
+                if let Ok(mut f) = film.lock() {
+                    *f = Some(p);
+                }
+            };
+            let since = Instant::now();
+            let mut p = Progress { file: take.to.clone(), state: "working", percent: 0, seconds_so_far: 0, seconds_left: None, trouble: None, since: Some(since) };
+            set(p.clone());
+            let _ = tell.send(Ok(format!("Making {}: {} pictures of {} x {}. Ask film_status how far it is.", take.to.display(), take.frames(), take.size[0], take.size[1])));
+            let done = s.now().and_then(|stage| studio::shoot(&s.card, stage, &take, |done, of, _| {
+                let part = f64::from(done) / f64::from(of.max(1));
+                p.percent = (part * 100.0) as u32;
+                p.seconds_left = (done > 0).then(|| (since.elapsed().as_secs_f64() * (1.0 - part) / part) as u32);
+                set(p.clone());
+                !stop.load(Ordering::Relaxed)
+            }));
+            if matches!(done, Ok(true)) {
+                held(&made).insert(plain(&take.to));
+            }
+            (p.state, p.seconds_left) = (match done { Ok(true) => "done", Ok(false) => "stopped", Err(_) => "failed" }, None);
+            p.seconds_so_far = since.elapsed().as_secs() as u32;
+            (p.trouble, p.since) = (done.err().map(|e| format!("{e:#}")), None);
+            set(p);
+        };
+        self.jobs.send(Box::new(work)).ok().context("the part that draws has stopped; start this again")?;
+        Ok(vec![text(&told.recv().ok().context("there's no graphics card here that RenderCraft can use")??)])
+    }
+
+    /// How far the film is, or (`stop`) the same after stopping it.
+    fn film_status(&self, stop: bool) -> Result<Vec<Value>> {
+        if stop {
+            self.stop.store(true, Ordering::Relaxed);
+        }
+        let now = self.film.lock().ok().and_then(|f| f.clone());
+        let Some(mut p) = now else { return Ok(vec![text("No film has been made yet.")]) };
+        if let Some(s) = p.since {
+            p.seconds_so_far = s.elapsed().as_secs() as u32;
+        }
+        let said = serde_json::to_string_pretty(&p)?;
+        Ok(vec![text(&if stop && p.state == "working" { format!("It stops now, and leaves no file.\n{said}") } else { said })])
     }
 
     /// The answer to one message, if it wants one.
@@ -493,7 +502,7 @@ fn take(s: &mut Studio, a: FilmArgs, to: PathBuf) -> Result<Take> {
         f.put_light(within(p.at)?, setup(stage, &from, ceiling, &p.light)?);
     }
     let gif = crate::video::is_gif(&to);
-    let size = size(a.shot.size, if gif { crate::video::GIF_SIZE } else { [1280, 720] });
+    let size = size(a.shot.size, if gif { crate::video::GIF_SIZE } else { studio::DEFAULT_SIZE });
     let samples = a.shot.samples.unwrap_or(32).clamp(1, 1024);
     let take = Take { film: f, camera: from, setup: lit, ceiling, size, samples, to, replace: a.shot.replace };
     let work = [take.size[0], take.size[1], take.samples, take.frames()].map(u64::from).iter().product::<u64>();

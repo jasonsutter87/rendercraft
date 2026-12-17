@@ -12,7 +12,7 @@ use super::{App, EDGE, FILM_QUALITIES, Note, QUALITIES, SIZES};
 use super::widgets::{signed, slider};
 
 /// Times to see it at, and how high the sun is then; by day, wherever is good.
-const TIMES: [(&str, f32); 3] = [("Day", 0.0), ("Dusk", -5.0), ("Night", sun::NIGHT)];
+const TIMES: [(&str, f32); 3] = [("Day", 0.0), ("Dusk", sun::DUSK), ("Night", sun::NIGHT)];
 
 impl App {
     /// Everything beside the picture.

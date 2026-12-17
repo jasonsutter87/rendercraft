@@ -5,13 +5,18 @@ use crate::{materials, model, surfaces, trace};
 use crate::trace::{Bvh, Corners, Fixture, Kind, Lamp, Mat, Picture, Scene, Tri, BULB, WARM};
 use glam::{DVec3, Vec2, Vec3};
 use sketchcraft::deadline;
-use sketchcraft::model::Id;
+use sketchcraft::model::{Id, Material};
 use sketchcraft::texmap::{decode_capped, FaceMap};
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
 pub fn linear(c: [f32; 3]) -> Vec3 {
     Vec3::from(c.map(|c| if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }))
+}
+
+/// The corners of the box round some points. (Infinite and empty if there are none.)
+pub fn span<'a>(points: impl IntoIterator<Item = &'a DVec3>) -> (DVec3, DVec3) {
+    points.into_iter().fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(lo, hi), p| (lo.min(*p), hi.max(*p)))
 }
 
 #[derive(Default)]
@@ -69,6 +74,32 @@ const GLOW: f32 = 20.0;
 /// The glow of what is only called a light: a downlight, a strip of LEDs.
 const FITTING: f32 = 5.0;
 
+/// The model's own picture for a material, and what came with it: how rough and metal it is by the point, and its bumps.
+/// `depth`: how deep the bumps are made when the model gave none.
+fn own_picture(out: &mut Mat, name: &str, m: &Material, depth: f32, pics: &mut Pictures) {
+    let Some(t) = m.texture.as_ref() else { return };
+    out.picture = pics.add(name.to_string(), &t.data, true);
+    if out.picture.is_some() {
+        out.color = Vec3::ONE;
+    }
+    let maps = m.maps.as_ref().filter(|_| out.picture.is_some());
+    let mut map = |what: &str, data: Option<&String>| data.and_then(|d| pics.add(format!("{name} ({what})"), d, false));
+    out.rough_map = map("roughness", maps.and_then(|k| k.roughness.as_ref()));
+    out.metal_map = map("metalness", maps.and_then(|k| k.metalness.as_ref()));
+    out.normal_map = map("normal", maps.and_then(|k| k.normal.as_ref()));
+    out.bumps = maps.map_or(1.0, |k| k.normal_strength);
+    if out.rough_map.is_some() {
+        out.rough = 1.0;
+    }
+    if out.metal_map.is_some() {
+        out.metal = 1.0;
+    }
+    if let (None, Some(p), true) = (out.normal_map, out.picture, depth > 0.0) {
+        let size = [t.width as f32, t.height as f32];
+        out.normal_map = pics.make(format!("{name} (bumps)"), |all| Some(materials::bumps(&all[p as usize], size, depth)));
+    }
+}
+
 fn mat(s: &model::Surface, kind: surfaces::Kind, thin: bool, floor: bool, from: &model::Scene, pics: &mut Pictures) -> (Mat, Option<Lay>) {
     let name = s.material.as_deref().unwrap_or_default();
     let m = from.materials.get(name);
@@ -96,28 +127,8 @@ fn mat(s: &model::Surface, kind: surfaces::Kind, thin: bool, floor: bool, from: 
     if kind == surfaces::Kind::Glow && m.and_then(|m| m.emission).is_none() {
         out.color = WARM;
     }
-    if let Some(t) = own {
-        // the model's own picture, and what came with it
-        out.picture = pics.add(name.to_string(), &t.data, true);
-        if out.picture.is_some() {
-            out.color = Vec3::ONE;
-        }
-        let maps = m.and_then(|m| m.maps.as_ref()).filter(|_| out.picture.is_some());
-        let mut map = |what: &str, data: Option<&String>| data.and_then(|d| pics.add(format!("{name} ({what})"), d, false));
-        out.rough_map = map("roughness", maps.and_then(|k| k.roughness.as_ref()));
-        out.metal_map = map("metalness", maps.and_then(|k| k.metalness.as_ref()));
-        out.normal_map = map("normal", maps.and_then(|k| k.normal.as_ref()));
-        out.bumps = maps.map_or(1.0, |k| k.normal_strength);
-        if out.rough_map.is_some() {
-            out.rough = 1.0;
-        }
-        if out.metal_map.is_some() {
-            out.metal = 1.0;
-        }
-        if let (None, Some(p), true) = (out.normal_map, out.picture, look.depth > 0.0) {
-            let size = [t.width as f32, t.height as f32];
-            out.normal_map = pics.make(format!("{name} (bumps)"), |all| Some(materials::bumps(&all[p as usize], size, look.depth)));
-        }
+    if let Some(m) = m.filter(|m| m.texture.is_some()) {
+        own_picture(&mut out, name, m, look.depth, pics);
     }
     // what the file says of it wins
     out.rough = m.and_then(|m| m.roughness).unwrap_or(out.rough);
@@ -171,7 +182,7 @@ fn mouths(from: &model::Scene) -> HashSet<usize> {
         shades.entry(piece(s)).or_default().push(i);
     }
     let ends = shades.into_values().filter_map(|list| {
-        let (lo, hi) = list.iter().flat_map(|i| &from.surfaces[*i].outer).fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
+        let (lo, hi) = span(list.iter().flat_map(|i| &from.surfaces[*i].outer));
         let area = |s: &model::Surface| {
             let around = s.outer.iter().zip(s.outer.iter().cycle().skip(1)).map(|(a, b)| (*a - lo).cross(*b - lo)).sum::<DVec3>();
             around.length() as f32 * 0.5
@@ -268,7 +279,7 @@ fn bulbs(from: &model::Scene, parts: &[u32], mouths: &HashSet<usize>) -> Vec<(La
 /// Called a floor, or wide and level enough to be one.
 pub fn is_floor(s: &model::Surface) -> bool {
     let said = surfaces::says_floor(&s.names) || surfaces::says_floor(s.material.as_slice());
-    let (lo, hi) = s.outer.iter().fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
+    let (lo, hi) = span(&s.outer);
     said && s.normal.z.abs() > 0.9 && (hi - lo).truncate().min_element() > 1.0
 }
 
@@ -292,6 +303,8 @@ fn edge_of(kind: surfaces::Kind, thin: bool, floor: bool) -> Option<Edge> {
 
 /// Boxes longer than this are parts of a building more often than things in it.
 const LONGEST_THING: f64 = 3.2;
+/// A thing of more faces than this isn't a box.
+const MOST_FACES_IN_A_BOX: usize = 14;
 /// Past this many boxes there is too much to see any one edge.
 const MOST_BOXES: usize = 4000;
 
@@ -333,36 +346,33 @@ impl<'a> Curves<'a> {
 /// How far the ground goes (metres): past where the haze hides it.
 const GROUND: f64 = 6000.0;
 
-pub fn scene(from: &model::Scene) -> Scene {
-    let mut pics = Pictures::default();
-    let mut mats = Vec::new();
-    let mut by_look = HashMap::new();
-    let (mut tris, mut corners, mut things) = (Vec::new(), Vec::new(), Vec::new());
-
-    let mouths = mouths(from);
+/// What kind of thing each surface is, whether it's thin, and whether it's a wooden floor.
+fn sorts(from: &model::Scene, mouths: &HashSet<usize>) -> Vec<(surfaces::Kind, bool, bool)> {
     let mut known = surfaces::Kinds::of(from);
-    let kinds: Vec<(surfaces::Kind, bool, bool)> = from.surfaces.iter().enumerate().map(|(i, s)| {
+    from.surfaces.iter().enumerate().map(|(i, s)| {
         let kind = known.kind(s);
         // a light let into the ceiling shines, whatever it's painted
         let kind = if mouths.contains(&i) || surfaces::lamp(&s.names) == Some(surfaces::Fitting::Ceiling) { surfaces::Kind::Glow } else { kind };
         (kind, surfaces::thin(kind, &s.names), kind == surfaces::Kind::Wood && is_floor(s))
-    }).collect();
+    }).collect()
+}
 
-    let (fixtures, parts) = fixtures(from, |i| kinds[i].0 == surfaces::Kind::Glow);
-    let mut part_of = Vec::new();
+/// The triangles of each surface that is a soft box, if it is: boxes are drawn softer than they are.
+type Softened = Vec<Option<Vec<([DVec3; 3], [Vec3; 3])>>>;
 
-    // boxes are drawn softer than they are
+/// The surfaces of each piece, and the soft triangles of those that are boxes.
+fn soft_boxes<'a>(from: &'a model::Scene, kinds: &[(surfaces::Kind, bool, bool)]) -> (HashMap<(Id, &'a [String]), Vec<usize>>, Softened) {
     let mut pieces: HashMap<_, Vec<usize>> = HashMap::new();
     for (i, s) in from.surfaces.iter().enumerate() {
         pieces.entry(piece(s)).or_default().push(i);
     }
-    let mut drawn: Vec<Option<Vec<([DVec3; 3], [Vec3; 3])>>> = from.surfaces.iter().map(|_| None).collect();
+    let mut drawn: Softened = from.surfaces.iter().map(|_| None).collect();
     let mut softened = 0;
     for (key, list) in &pieces {
         let (kind, thin, floor) = kinds[list[0]];
-        let Some(edge) = edge_of(kind, thin, floor).filter(|_| list.len() <= 14) else { continue };
+        let Some(edge) = edge_of(kind, thin, floor).filter(|_| list.len() <= MOST_FACES_IN_A_BOX) else { continue };
         let faces: Vec<Face> = list.iter().map(|i| &from.surfaces[*i]).map(|s| (&s.outer[..], &s.holes[..], s.normal)).collect();
-        let (lo, hi) = faces.iter().flat_map(|f| f.0).fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
+        let (lo, hi) = span(faces.iter().flat_map(|f| f.0));
         let odd = list.iter().any(|i| kinds[*i].0 != kind);
         if odd || (hi - lo).length() > LONGEST_THING || softened >= MOST_BOXES {
             continue;
@@ -379,6 +389,56 @@ pub fn scene(from: &model::Scene) -> Scene {
             }
         }
     }
+    (pieces, drawn)
+}
+
+/// What the scene is made of, as the surfaces are taken in one by one.
+#[derive(Default)]
+struct Triangles {
+    tris: Vec<Tri>,
+    corners: Vec<Corners>,
+    /// which piece each is part of
+    things: Vec<u32>,
+    /// which light each is part of, if any
+    part_of: Vec<u32>,
+}
+
+impl Triangles {
+    fn push(&mut self, [a, b, c]: [Vec3; 3], mat: u32, corners: Corners, thing: u32, part: u32) {
+        self.tris.push(Tri { a, e1: b - a, e2: c - a, mat, id: self.corners.len() as u32 });
+        self.corners.push(corners);
+        self.things.push(thing);
+        self.part_of.push(part);
+    }
+}
+
+/// Something to stand on: grass round a building, a plain floor under anything smaller. `lo` and `hi`: what it's all in.
+fn add_ground(lo: DVec3, hi: DVec3, pics: &mut Pictures, mats: &mut Vec<Mat>, out: &mut Triangles) {
+    let grass = (hi - lo).truncate().max_element() > 6.0;
+    let g = materials::ground(grass);
+    let picture = pics.make("ground".into(), |_| g.grain.as_ref().and_then(|g| g.load()));
+    let size = g.grain.as_ref().map_or([1.0; 2], |g| g.size);
+    let normal_map = picture.filter(|_| g.depth > 0.0).and_then(|p| pics.make("ground (bumps)".into(), |all| Some(materials::bumps(&all[p as usize], size, g.depth))));
+    mats.push(Mat { color: materials::ground_color(grass) * if picture.is_some() { materials::GRAIN_TOP } else { 1.0 }, rough: g.rough, picture, normal_map, ..Default::default() });
+    // (just under the model, whose own floor may be as low)
+    let m = ((lo + hi) * 0.5).with_z(lo.z - 0.002);
+    let at = |x: f64, y: f64| m + DVec3::new(x, y, 0.0) * GROUND;
+    for t in [[at(-1.0, -1.0), at(1.0, -1.0), at(1.0, 1.0)], [at(-1.0, -1.0), at(1.0, 1.0), at(-1.0, 1.0)]] {
+        let uv = t.map(|p| Vec2::new(((p.x - m.x) / size[0] as f64) as f32, ((p.y - m.y) / size[1] as f64) as f32));
+        out.push(t.map(|p| p.as_vec3()), mats.len() as u32 - 1, Corners { normals: [Vec3::Z; 3], uv }, trace::GROUND, u32::MAX);
+    }
+}
+
+pub fn scene(from: &model::Scene) -> Scene {
+    let mut pics = Pictures::default();
+    let mut mats = Vec::new();
+    let mut by_look = HashMap::new();
+    let mut out = Triangles::default();
+
+    let mouths = mouths(from);
+    let kinds = sorts(from, &mouths);
+    let (fixtures, parts) = fixtures(from, |i| kinds[i].0 == surfaces::Kind::Glow);
+    let (pieces, drawn) = soft_boxes(from, &kinds);
 
     let mut which = vec![0; from.surfaces.len()];
     for (n, list) in pieces.values().enumerate() {
@@ -404,7 +464,8 @@ pub fn scene(from: &model::Scene) -> Scene {
         let soft = drawn.is_some();
         let list = drawn.unwrap_or_else(|| sketchcraft::geom::triangulate(&s.outer, &s.holes, s.normal).into_iter().map(|t| (t, t.map(|p| curves.normal(s, p)))).collect());
         for (t, normals) in list {
-            let [a, b, c] = t.map(|p: DVec3| p.as_vec3());
+            let corners = t.map(|p: DVec3| p.as_vec3());
+            let [a, b, c] = corners;
             if (b - a).cross(c - a).try_normalize().is_none() {
                 continue;
             }
@@ -414,39 +475,21 @@ pub fn scene(from: &model::Scene) -> Scene {
                 (None, Some(l)) => Vec2::from(l.uv_in(t, p).map(|v| v as f32)),
                 _ => Vec2::ZERO,
             });
-            tris.push(Tri { a, e1: b - a, e2: c - a, mat: i, id: corners.len() as u32 });
-            corners.push(Corners { normals, uv });
-            things.push(thing);
-            part_of.push(*part);
+            out.push(corners, i, Corners { normals, uv }, thing, *part);
         }
     }
-    // something to stand on: grass round a building, a plain floor under anything smaller
-    let (lo, hi) = from.surfaces.iter().flat_map(|s| &s.outer).fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
+    let (lo, hi) = span(from.surfaces.iter().flat_map(|s| &s.outer));
     if lo.is_finite() {
-        let grass = (hi - lo).truncate().max_element() > 6.0;
-        let g = materials::ground(grass);
-        let picture = pics.make("ground".into(), |_| g.grain.as_ref().and_then(|g| g.load()));
-        let size = g.grain.as_ref().map_or([1.0; 2], |g| g.size);
-        let normal_map = picture.filter(|_| g.depth > 0.0).and_then(|p| pics.make("ground (bumps)".into(), |all| Some(materials::bumps(&all[p as usize], size, g.depth))));
-        mats.push(Mat { color: materials::ground_color(grass) * if picture.is_some() { materials::GRAIN_TOP } else { 1.0 }, rough: g.rough, picture, normal_map, ..Default::default() });
-        // (just under the model, whose own floor may be as low)
-        let m = ((lo + hi) * 0.5).with_z(lo.z - 0.002);
-        let at = |x: f64, y: f64| m + DVec3::new(x, y, 0.0) * GROUND;
-        for t in [[at(-1.0, -1.0), at(1.0, -1.0), at(1.0, 1.0)], [at(-1.0, -1.0), at(1.0, 1.0), at(-1.0, 1.0)]] {
-            let [a, b, c] = t.map(|p| p.as_vec3());
-            tris.push(Tri { a, e1: b - a, e2: c - a, mat: mats.len() as u32 - 1, id: corners.len() as u32 });
-            things.push(trace::GROUND);
-            part_of.push(u32::MAX);
-            corners.push(Corners { normals: [Vec3::Z; 3], uv: t.map(|p| Vec2::new(((p.x - m.x) / size[0] as f64) as f32, ((p.y - m.y) / size[1] as f64) as f32)) });
-        }
+        add_ground(lo, hi, &mut pics, &mut mats, &mut out);
     }
     let (mut lamps, mut lamp_of): (Vec<Lamp>, Vec<u32>) = bulbs(from, &parts, &mouths).into_iter().unzip();
-    for t in &tris {
+    for t in &out.tris {
         let m: &Mat = &mats[t.mat as usize];
         if m.kind == Kind::Light && lamps.len() < MOST_LAMPS {
             lamps.push(Lamp::Face { a: t.a, e1: t.e1, e2: t.e2, light: m.color * m.glow });
             lamp_of.push(m.fixture.unwrap_or(u32::MAX));
         }
     }
+    let Triangles { tris, corners, things, part_of } = out;
     Scene { lamps, lamp_of, fixtures, part_of, bvh: Bvh::build(tris), things, corners, mats, pictures: pics.list, sketch }
 }
