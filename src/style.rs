@@ -154,10 +154,25 @@ impl Art {
 
 pub const WHOLE: Rect = Rect { min: egui::pos2(0.0, 0.0), max: egui::pos2(1.0, 1.0) };
 
-fn focus(ui: &Ui, r: &Response) {
+/// A ring round what the keyboard is at. (egui's own controls hardly show it.)
+pub fn focus(ui: &Ui, r: &Response) {
     if r.has_focus() {
         ui.painter().rect_stroke(r.rect.expand(3.0), 6.0, Stroke::new(2.0, colours(ui).brand), StrokeKind::Middle);
     }
+}
+
+/// More about a control, when the pointer rests on it or the keyboard is at it.
+pub fn says(r: Response, text: impl Into<String>) -> Response {
+    let text = text.into();
+    if r.has_focus() && !r.hovered() {
+        r.show_tooltip_text(text.as_str());
+    }
+    r.on_hover_text(text)
+}
+
+/// Words that a screen reader says when they appear, without being asked.
+pub fn aloud(ui: &Ui, r: &Response) {
+    ui.ctx().accesskit_node_builder(r.id, |n| n.set_live(egui::accesskit::Live::Polite));
 }
 
 /// A button with a picture beside its words. `main`: the one thing to do here.
@@ -192,7 +207,7 @@ pub fn dots(ui: &mut Ui, name: &str) -> Response {
         ui.painter().circle_filled(rect.center() + egui::vec2(x, 0.0), 1.8, c.text);
     }
     focus(ui, &r);
-    r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(name)
+    says(r.on_hover_cursor(egui::CursorIcon::PointingHand), name)
 }
 
 /// A few choices side by side.
@@ -332,7 +347,7 @@ pub fn view(ui: &mut Ui, name: &str, picture: Option<&TextureHandle>, on: bool) 
     ui.painter().galley(egui::pos2(rect.left(), frame.bottom() + 6.0), words, c.text);
     focus(ui, &r);
     let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
-    if cut { r.on_hover_text(name) } else { r }
+    if cut { says(r, name) } else { r }
 }
 
 /// Pages of the panel: the one that's open is underlined.
@@ -411,7 +426,7 @@ pub fn gels(ui: &mut Ui, at: usize) -> Option<usize> {
                 ui.painter().circle_stroke(rect.center(), 11.5, Stroke::new(2.0, c.brand));
             }
             focus(ui, &r_);
-            if r_.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(*name).clicked() {
+            if says(r_.on_hover_cursor(egui::CursorIcon::PointingHand), *name).clicked() {
                 to = Some(i);
             }
         }

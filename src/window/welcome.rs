@@ -8,7 +8,9 @@ use super::widgets::trouble;
 /// Beside the main one.
 fn tall_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
     let font = strong(15.0);
-    ui.add(egui::Button::new(RichText::new(text).font(font)).min_size(egui::vec2(0.0, 44.0)))
+    let r = ui.add(egui::Button::new(RichText::new(text).font(font)).min_size(egui::vec2(0.0, 44.0)));
+    style::focus(ui, &r);
+    r
 }
 
 impl App {
@@ -34,7 +36,8 @@ impl App {
         let body = egui::Rect::from_min_max(egui::pos2(left, space.top() + (space.height() * 0.5 - 190.0).max(24.0)), egui::pos2((left + 560.0).min(space.right() - 24.0), space.bottom()));
         ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
             let title = if self.opening { "Opening your model…" } else if dropping { "Drop it here." } else { "Your model,\nin good light." };
-            ui.label(RichText::new(title).font(strong(60.0)).color(c.text).line_height(Some(60.0)).extra_letter_spacing(-2.4));
+            let r = ui.label(RichText::new(title).font(strong(60.0)).color(c.text).line_height(Some(60.0)).extra_letter_spacing(-2.4));
+            style::aloud(ui, &r);
             ui.add_space(12.0);
             if self.opening {
                 ui.label(RichText::new("A big one can take a minute.").size(18.0).color(c.muted));

@@ -6,6 +6,7 @@ use eframe::egui::{self, Align, RichText};
 use glam::Vec3;
 use super::App;
 use super::lights::{gel, is_flame, linear, Click, Pick, KINDS};
+use super::stage::stage_id;
 use super::widgets::{line_edit, signed, slider};
 
 /// A list of more lights than this gets a box to search it.
@@ -30,7 +31,9 @@ impl App {
         }
         self.add_menu(ui);
         if all.len() > MOST_UNSEARCHED {
-            ui.add(line_edit(&mut self.find).hint_text("Search lights"));
+            let r = ui.add(line_edit(&mut self.find).hint_text("Search lights"));
+            ui.ctx().accesskit_node_builder(r.id, |n| n.set_label("Search lights"));
+            style::focus(ui, &r);
         } else {
             self.find.clear();
         }
@@ -47,8 +50,8 @@ impl App {
         self.light_rows(ui, rows, &all, most);
         if self.pick.is_none() && !all.is_empty() {
             ui.add_space(6.0);
-            hint(ui, "Click a light to set it, double-click to rename it.");
-            if !self.reel.on && self.setup() != self.came && button(ui, None, "Put everything back", false, Some(WIDE)).on_hover_text("The lights, the time of day and the haze, as they were when you first opened this model").clicked() {
+            hint(ui, "Click a light to set it. Double-click, or press F2, to rename it.");
+            if !self.reel.on && self.setup() != self.came && style::says(button(ui, None, "Put everything back", false, Some(WIDE)), "The lights, the time of day and the haze, as they were when you first opened this model").clicked() {
                 self.put(self.came.clone());
                 self.touch(false);
             }
@@ -65,7 +68,12 @@ impl App {
         let add = ui.add_enabled_ui(self.dials.own.len() < MOST_OWN, |ui| button(ui, None, "Add a light", false, Some(WIDE))).inner;
         egui::Popup::menu(&add).width(WIDE).show(|ui| {
             for (name, what, click) in KINDS {
-                if style::choice(ui, name, what).clicked() {
+                let r = style::choice(ui, name, what);
+                if r.clicked() {
+                    // (chosen with the keyboard: on to where it goes)
+                    if r.has_focus() {
+                        ui.memory_mut(|m| m.request_focus(stage_id()));
+                    }
                     (self.click, self.pick, self.lamps) = (click, None, true);
                     ui.close();
                 }
@@ -102,7 +110,7 @@ impl App {
                     d.on = on;
                     self.set_dial(p, d);
                     self.touch(false);
-                } else if r.double_clicked() {
+                } else if r.double_clicked() || r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::F2)) {
                     (self.pick, self.naming) = (Some(p), Some((p, name)));
                 } else if r.clicked() {
                     self.pick = if self.pick == Some(p) { None } else { Some(p) };
@@ -148,6 +156,8 @@ impl App {
         let id = egui::Id::unique("a light's name");
         let first = ui.ctx().memory(|m| !m.has_focus(id)) && !ui.ctx().data(|d| d.get_temp::<bool>(id).unwrap_or(false));
         let out = line_edit(name).id(id).char_limit(60).show(ui);
+        ui.ctx().accesskit_node_builder(id, |n| n.set_label("A name for this light"));
+        style::focus(ui, &out.response.response);
         if first {
             // all of it, to type over
             out.response.response.request_focus();

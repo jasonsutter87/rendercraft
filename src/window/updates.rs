@@ -1,6 +1,6 @@
 //! Looking for a newer version of RenderCraft, and getting it.
 
-use crate::style::{button, hint};
+use crate::style::{button, hint, says};
 use crate::update::{self, Newer};
 use eframe::egui;
 use std::path::PathBuf;
@@ -50,7 +50,7 @@ impl App {
         match self.update.clone() {
             Update::None => {}
             Update::Ready(n) => {
-                if button(ui, None, "Update RenderCraft", false, None).on_hover_text(format!("Version {} is out. It takes a moment, and your lights are kept.", n.version)).clicked() {
+                if says(button(ui, None, "Update RenderCraft", false, None), format!("Version {} is out. It takes a moment, and your lights are kept.", n.version)).clicked() {
                     self.update(ui.ctx(), n);
                 }
             }
@@ -65,7 +65,7 @@ impl App {
                 }
             }
             Update::Failed(why) => {
-                if button(ui, None, "Get the new version", false, None).on_hover_text(format!("It couldn't be put in by itself: {why}. This opens the page to download it from.")).clicked() {
+                if says(button(ui, None, "Get the new version", false, None), format!("It couldn't be put in by itself: {why}. This opens the page to download it from.")).clicked() {
                     ui.ctx().open_url(egui::OpenUrl::new_tab("https://tryrendercraft.com/"));
                 }
             }

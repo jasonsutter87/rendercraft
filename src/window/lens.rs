@@ -53,6 +53,8 @@ pub(super) fn framed(space: egui::Vec2, aspect: f32) -> (egui::Vec2, f32) {
 
 /// Closer than this to what it looks at, the camera is a person in a room, who turns their head; further off, it goes round.
 const IN_A_ROOM: f32 = 6.0;
+/// What a press of a key is worth, as a part of the picture's height dragged.
+const A_PRESS: f32 = 0.08;
 
 /// `drag`: across and down, in heights of the picture. What's under the pointer follows it.
 pub(super) fn turn(c: &mut Camera, drag: [f32; 2]) {
@@ -79,6 +81,24 @@ pub(super) fn step(c: &mut Camera, drag: [f32; 2]) {
     let tall = c.eye.distance(c.target) * 2.0 * (c.fov.to_radians() * 0.5).tan();
     let by = (right * -drag[0] + right.cross(fwd) * drag[1]) * tall;
     (c.eye, c.target) = (c.eye + by, c.target + by);
+}
+
+/// What the keys do, as far as a drag would: the arrows look round (with shift they step aside), + and - walk.
+pub(super) fn by_keys(c: &mut Camera, i: &egui::InputState) -> bool {
+    use egui::Key;
+    if i.modifiers.command {
+        return false;
+    }
+    let by = |a, b| i.num_presses(a) as f32 - i.num_presses(b) as f32;
+    let way = [by(Key::ArrowLeft, Key::ArrowRight), by(Key::ArrowUp, Key::ArrowDown)].map(|n| n * A_PRESS);
+    let on = (by(Key::Plus, Key::Minus) + i.num_presses(Key::Equals) as f32) * A_PRESS;
+    if way != [0.0; 2] {
+        if i.modifiers.shift { step(c, way) } else { turn(c, way) }
+    }
+    if on != 0.0 {
+        walk(c, on);
+    }
+    way != [0.0; 2] || on != 0.0
 }
 
 /// Toward what it looks at, by a part of the way there.

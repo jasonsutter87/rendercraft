@@ -9,6 +9,9 @@
 - Lights: a list of every one, with names of your own. Each can be on or off, warm or cool, brighter, or a colour. Add bulbs, spotlights and glowing panels, and haze to see the beams in.
 - Video: camera moves, sunrise to night, and lights that change, as MP4 or GIF.
 - Panels that go on either side, hide, or move to another screen.
+- It can be used without a mouse: Tab goes from one thing to the next, and the arrows look around the picture, move the sun and go along a film. Enter puts a new light in the middle of the picture, and F2 renames one.
+- Screen readers (VoiceOver, Narrator, NVDA, Orca) are told what everything is and how it's set, and when a picture is saved or something goes wrong.
+- Everything can be made bigger or smaller with Ctrl or Cmd and + or -, and stays that way.
 - A model is lit as you left it.
 - Opened from SketchCraft, a model that changes there is taken in here, and your lights and video stay. (The button comes with a SketchCraft release.)
 - It works from a terminal, and over MCP for AI assistants.

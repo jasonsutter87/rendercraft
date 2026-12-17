@@ -9,7 +9,7 @@ use glam::Vec3;
 use std::sync::Arc;
 use std::time::Duration;
 use super::App;
-use super::lens::{framed, step, turn, walk, Lens};
+use super::lens::{by_keys, framed, step, turn, walk, Lens};
 use super::lights::{gel, is_flame, trace_colour, Click};
 
 /// The most pixels across a picture on the screen is drawn with, however sharp the screen is.
@@ -24,6 +24,11 @@ const SAMPLES_ON_THE_MOVE: u32 = 2;
 const SAMPLES_AT_REST: u32 = 192;
 /// How long to wait before looking whether the view has settled.
 const LOOK_AGAIN: Duration = Duration::from_millis(200);
+
+/// The picture, for the keyboard to go to.
+pub(super) fn stage_id() -> egui::Id {
+    egui::Id::unique("the picture")
+}
 
 impl App {
     /// The camera as the picture on the screen is drawn: it shows a little more than will be saved.
@@ -111,6 +116,8 @@ impl App {
         let scroll = if r.hovered() { ui.input(|i| i.smooth_scroll_delta().y) } else { 0.0 };
         if drag != [0.0; 2] && r.dragged_by(egui::PointerButton::Primary) {
             turn(&mut self.camera, drag);
+        } else if r.has_focus() && ui.input(|i| by_keys(&mut self.camera, i)) {
+            // (done)
         } else if drag != [0.0; 2] && r.dragged_by(egui::PointerButton::Secondary) {
             step(&mut self.camera, drag);
         } else if scroll != 0.0 {
@@ -124,7 +131,9 @@ impl App {
 
     pub(super) fn stage(&mut self, ui: &mut egui::Ui) {
         let space = ui.available_rect_before_wrap();
-        let r = ui.allocate_rect(space, Sense::click_and_drag());
+        ui.advance_cursor_after_rect(space);
+        let r = ui.interact(space, stage_id(), Sense::click_and_drag());
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, ui.is_enabled(), "The picture. The arrows look around, with shift they step aside, plus and minus walk, and enter clicks the middle."));
         let sketched = self.pen.works() && self.seen().is_some();
         // the picture, if it's of what one looks at now; until then, the sketch
         let real = !self.sketched(space);
@@ -158,7 +167,16 @@ impl App {
                 self.look_around(ui, &r, frame);
             }
             self.lights(ui, &r, space);
+            let keys = r.has_focus();
+            if keys {
+                // (the arrows are for looking round here, not for going on to the next thing)
+                ui.memory_mut(|m| m.set_focus_lock_filter(r.id, egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() }));
+                ui.painter().rect_stroke(space.shrink(2.0), 0.0, Stroke::new(3.0, style::SUN), egui::StrokeKind::Inside);
+                ui.painter().circle(space.center(), 4.0, Color32::WHITE, Stroke::new(1.5, style::NIGHT));
+            }
             let say = match self.click {
+                Click::Look if keys => "Arrows look around (shift: step aside), + and - walk, Enter picks the light in the middle",
+                _ if keys => "Bring the place to the dot in the middle with the arrows, and press Enter",
                 Click::Look if self.seen().is_some_and(|s| !s.fixtures.is_empty()) => "Drag to look around, scroll to walk, click a lamp to change it",
                 Click::Look => "Drag to look around, scroll to walk, right-drag to step sideways",
                 Click::Lamp => "Click the lampshade to light up",
@@ -167,7 +185,7 @@ impl App {
                 Click::Panel => "Drag out a rectangle on a wall, a ceiling or the floor",
                 Click::Add => "Click what the new spotlight should shine on",
             };
-            let shown = ui.ctx().animate_bool_with_time(egui::Id::unique("how to look round"), !self.knows || self.click != Click::Look, 0.4);
+            let shown = ui.ctx().animate_bool_with_time(egui::Id::unique("how to look round"), !self.knows || keys || self.click != Click::Look, 0.4);
             if shown > 0.0 {
                 let words = ui.painter().layout_no_wrap(say.into(), egui::FontId::proportional(14.0), Color32::WHITE.gamma_multiply(shown));
                 let at = egui::Rect::from_center_size(egui::pos2(space.center().x, space.bottom() - 34.0), words.size() + egui::vec2(28.0, 16.0));

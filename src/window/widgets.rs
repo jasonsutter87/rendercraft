@@ -1,6 +1,6 @@
 //! Small pieces of window used in more than one place.
 
-use crate::style::{colours, hint, Art, WIDE};
+use crate::style::{aloud, colours, focus, hint, Art, WIDE};
 use eframe::egui::{self, Align, Layout, RichText};
 use super::App;
 
@@ -14,9 +14,9 @@ pub(super) fn line_edit(text: &mut String) -> egui::TextEdit<'_> {
     egui::TextEdit::singleline(text).desired_width(WIDE - 12.0).margin(egui::Margin::symmetric(8, 7))
 }
 
-/// A little picture, `size` points square.
-pub(super) fn image_of(of: &egui::TextureHandle, size: f32) -> egui::Image<'_> {
-    egui::Image::new((of.id(), egui::Vec2::splat(size)))
+/// A little picture, `size` points square, and what it is for who can't see it.
+pub(super) fn image_of<'a>(of: &egui::TextureHandle, size: f32, name: &str) -> egui::Image<'a> {
+    egui::Image::new((of.id(), egui::Vec2::splat(size))).alt_text(name)
 }
 
 impl App {
@@ -41,6 +41,8 @@ pub(super) fn slider(ui: &mut egui::Ui, name: &str, value: &mut f32, range: std:
         ui.spacing_mut().interact_size.y = 20.0;
         let r = ui.add(egui::Slider::new(value, range).show_value(false).step_by(step));
         r.widget_info(|| egui::WidgetInfo::slider(ui.is_enabled(), f64::from(*value), name));
+        ui.ctx().accesskit_node_builder(r.id, |n| n.set_value(shown(*value)));
+        focus(ui, &r);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| hint(ui, &shown(*value)));
         r.changed()
     })
@@ -54,7 +56,8 @@ pub(super) fn signed(v: f32) -> String {
 pub(super) fn trouble(ui: &mut egui::Ui, art: &Art, what: &str) {
     let c = colours(ui);
     ui.horizontal_top(|ui| {
-        ui.add(image_of(&art.warning, 18.0).tint(c.bad));
-        ui.add(egui::Label::new(RichText::new(what).color(c.bad)).wrap());
+        ui.add(image_of(&art.warning, 18.0, "Trouble").tint(c.bad));
+        let r = ui.add(egui::Label::new(RichText::new(what).color(c.bad)).wrap());
+        aloud(ui, &r);
     });
 }

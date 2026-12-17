@@ -112,7 +112,7 @@ impl App {
         if slider(ui, "Haze", &mut self.haze, 0.0..=100.0, 1.0, |v| format!("{v:.0}%")) {
             self.touch(true);
         }
-        if self.roofless && style::row(ui, &self.art.ceiling, "Ceiling", |ui| style::switch(ui, &mut self.ceiling, "Ceiling").on_hover_text("This room was drawn without one. From above, you always see in.")).changed() {
+        if self.roofless && style::row(ui, &self.art.ceiling, "Ceiling", |ui| style::says(style::switch(ui, &mut self.ceiling, "Ceiling"), "This room was drawn without one. From above, you always see in.")).changed() {
             self.touch(false);
         }
     }
@@ -133,7 +133,10 @@ impl App {
         if film && self.reel.gif {
             style::row(ui, &self.art.size, "Video size", |ui| hint(ui, "640 × 360"));
         } else {
-            style::row(ui, &self.art.size, if film { "Video size" } else { "Picture size" }, |ui| egui::ComboBox::from_id_salt("size").width(124.0).selected_text(SIZES[*size].0).show_index(ui, size, SIZES.len(), |i| SIZES[i].0));
+            let name = if film { "Video size" } else { "Picture size" };
+            let r = style::row(ui, &self.art.size, name, |ui| egui::ComboBox::from_id_salt("size").width(124.0).selected_text(SIZES[*size].0).show_index(ui, size, SIZES.len(), |i| SIZES[i].0));
+            ui.ctx().accesskit_node_builder(r.id, |n| n.set_label(name));
+            style::focus(ui, &r);
         }
         let (quality, all) = if film { (&mut self.reel.quality, FILM_QUALITIES) } else { (&mut self.quality, QUALITIES) };
         ui.scope(|ui| style::choose(ui, quality, &all.map(|q| q.0))).response.on_hover_text(all[*quality].2);
@@ -147,7 +150,8 @@ impl App {
         let r = ui.allocate_ui_with_layout(egui::vec2(WIDE, 34.0), Layout::left_to_right(Align::Center), |ui| {
             ui.label("Cisco's encoder");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| style::switch(ui, &mut self.encoder, "Cisco's encoder")).inner
-        }).inner.on_hover_text(says);
+        }).inner;
+        let r = style::says(r, says);
         if r.changed() {
             if let Err(e) = codec::allow(self.encoder) {
                 (self.encoder, self.note) = (codec::allowed(), Some(Note::Trouble(format!("{e:#}"))));

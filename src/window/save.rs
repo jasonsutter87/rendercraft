@@ -69,8 +69,9 @@ impl App {
         match &self.note {
             Some(Note::Saved(to)) => {
                 ui.horizontal(|ui| {
-                    ui.add(image_of(&self.art.done, 18.0).tint(c.good));
-                    ui.add(egui::Label::new(RichText::new(format!("Saved {}", to.file_name().unwrap_or_default().to_string_lossy())).color(c.good)).truncate());
+                    ui.add(image_of(&self.art.done, 18.0, "Done").tint(c.good));
+                    let r = ui.add(egui::Label::new(RichText::new(format!("Saved {}", to.file_name().unwrap_or_default().to_string_lossy())).color(c.good)).truncate());
+                    style::aloud(ui, &r);
                 });
                 if button(ui, None, "Show it in its folder", false, Some(WIDE)).clicked() {
                     show_file(to);
@@ -83,11 +84,12 @@ impl App {
         }
         if let Some((n, of, since)) = self.progress {
             ui.horizontal(|ui| {
-                ui.add(image_of(&self.art.raccoon, 64.0));
+                ui.add(image_of(&self.art.raccoon, 64.0, "The raccoon at work"));
                 ui.vertical(|ui| {
                     ui.add_space(12.0);
                     ui.label(RichText::new(if self.stopping { "Stopping…".into() } else { time_left(n, of, since.elapsed().as_secs_f32()) }).font(strong(15.0)));
-                    let (bar, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 6.0), Sense::hover());
+                    let (bar, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 6.0), Sense::hover());
+                    r.widget_info(|| egui::WidgetInfo { role: egui::Role::ProgressIndicator, ..egui::WidgetInfo::slider(true, f64::from(100 * n / of.max(1)), "Percent saved") });
                     ui.painter().rect_filled(bar, 3.0, c.border);
                     let part = ui.ctx().animate_value_with_time(egui::Id::unique("saved so far"), n as f32 / of.max(1) as f32, 0.3);
                     ui.painter().rect_filled(bar.with_max_x(egui::lerp(bar.x_range(), part)), 3.0, style::SUN);

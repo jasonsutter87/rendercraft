@@ -68,6 +68,7 @@ On Windows and Linux, `command` is where you put `RenderCraft.exe` or `rendercra
 - [x] a sketch to look around in, as quick as SketchCraft itself; the real picture comes when you stop
 - [x] one click from SketchCraft: the model opens here, and when it changes there it's taken in, with your lights and film kept
 - [x] panels to put on either side, hide, or move to another screen
+- [x] work without a mouse, with a screen reader, and at any size of text
 - [x] work without a window, from a terminal or over MCP
 - [x] newer versions put in with a click. It asks GitHub once when it starts; set `RENDERCRAFT_NO_UPDATES=1` and it never does
 - [x] softer edges and plumper cushions

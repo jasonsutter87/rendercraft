@@ -29,17 +29,24 @@ pub(super) struct Panel {
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 pub(super) struct Desk {
     pub(super) panels: [Panel; 2],
+    /// how big everything in the window is (Ctrl or Cmd with + and -); 1 is as the computer has it
+    #[serde(default = "as_it_is")]
+    pub(super) zoom: f32,
+}
+
+fn as_it_is() -> f32 {
+    1.0
 }
 
 impl Sane for Desk {
     fn sane(&self) -> bool {
-        self.panels.iter().all(|p| p.at.is_none_or(|a| a.into_iter().all(usual)))
+        self.panels.iter().all(|p| p.at.is_none_or(|a| a.into_iter().all(usual))) && (0.2..=5.0).contains(&self.zoom)
     }
 }
 
 impl Default for Desk {
     fn default() -> Desk {
-        Desk { panels: [Panel { place: Place::Last, at: None }; 2] }
+        Desk { panels: [Panel { place: Place::Last, at: None }; 2], zoom: as_it_is() }
     }
 }
 
@@ -70,7 +77,9 @@ impl App {
         let now = self.desk.panels[which].place;
         let [first, last] = PANELS[which].1;
         for (place, name) in [(Place::First, first), (Place::Last, last), (Place::Window, "In its own window"), (Place::Hidden, "Hidden")] {
-            if ui.selectable_label(now == place, name).clicked() && now != place {
+            let r = ui.selectable_label(now == place, name);
+            style::focus(ui, &r);
+            if r.clicked() && now != place {
                 self.put_panel(which, place);
             }
         }
@@ -126,7 +135,7 @@ impl App {
 
     pub(super) fn top(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_centered(|ui| {
-            ui.add(image_of(&self.art.logo, 30.0));
+            ui.add(image_of(&self.art.logo, 30.0, "RenderCraft"));
             ui.label(RichText::new(self.name.as_deref().unwrap_or("RenderCraft")).font(strong(if self.name.is_some() { 15.0 } else { 18.0 })));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if self.name.is_some() && self.when_idle(ui, |ui| button(ui, Some(&self.art.open), "Open a model", false, None)).inner.clicked() {
@@ -147,7 +156,7 @@ impl App {
                             ui.separator();
                         }
                         if ui.button("Put them all back").clicked() {
-                            (self.desk, self.opened) = (Desk::default(), [None; 2]);
+                            (self.desk.panels, self.opened) = (Desk::default().panels, [None; 2]);
                             ui.close();
                         }
                     });

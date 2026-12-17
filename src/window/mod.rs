@@ -25,6 +25,8 @@ use std::time::Instant;
 use updates::Update;
 use widgets::pad;
 
+#[cfg(test)]
+mod access;
 mod controls;
 mod desk;
 mod follow;
@@ -158,6 +160,7 @@ pub fn open(model: Option<PathBuf>, follow: bool) -> anyhow::Result<()> {
         app.look_for_newer(&cc.egui_ctx);
         if let Some(d) = setup::layout().and_then(|l| setup::read::<Desk>(&l)) {
             (app.desk, app.desk_kept, app.opened) = (d, d, d.panels.map(|p| p.at));
+            cc.egui_ctx.set_zoom_factor(d.zoom);
         }
         if let Some(m) = model {
             app.load(m.clone());
@@ -229,6 +232,7 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.desk.zoom = ctx.zoom_factor();
         self.listen(&ctx);
         if let Some(p) = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf())).filter(|_| !self.saving()) {
             self.load(p);

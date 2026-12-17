@@ -155,8 +155,10 @@ impl App {
         } else if under.is_some() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
-        let Some(p) = r.interact_pointer_pos().filter(|_| r.clicked()) else { return };
-        self.click_at(&lens, p);
+        // (a click of the keyboard's is in the middle)
+        if r.clicked() {
+            self.click_at(&lens, r.interact_pointer_pos().unwrap_or(space.center()));
+        }
     }
 
     /// The lights that were added by hand can't be seen otherwise.

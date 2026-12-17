@@ -16,6 +16,9 @@ const GRIP: f32 = 12.0;
 /// The least time between two moments of a track.
 const APART: f32 = 0.1;
 
+/// How far an arrow key goes along it, in seconds.
+const A_PRESS: f32 = 0.1;
+
 /// A moment of a track: which track, which of its moments, and when.
 type Moment = (Track, usize, f32);
 
@@ -53,7 +56,12 @@ impl App {
         let r = ui.interact(lane.rect.expand2(egui::vec2(10.0, 0.0)), ui.scope_id().with("film"), Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::PointingHand);
         let points: Vec<Moment> = self.reel.film.camera.iter().enumerate().map(|(i, k)| (Track::Camera, i, k.0)).chain(self.reel.film.light.iter().enumerate().map(|(i, k)| (Track::Light, i, k.0))).collect();
         self.draw_lane(ui, &c, &lane, &points);
+        r.widget_info(|| egui::WidgetInfo::slider(ui.is_enabled(), f64::from(self.reel.at), "Where in the film, in seconds"));
+        style::focus(ui, &r);
         self.scrub(ui, &r, &lane, &points);
+        if r.has_focus() {
+            self.scrub_by_keys(ui, &r, &points);
+        }
     }
 
     /// Play, how far along it is, the moves, the length, and taking a moment away.
@@ -71,7 +79,8 @@ impl App {
             ui.painter().add(egui::Shape::convex_polygon(vec![m + egui::vec2(-5.0, -7.0), m + egui::vec2(7.0, 0.0), m + egui::vec2(-5.0, 7.0)], c.on_brand, Stroke::NONE));
         }
         let space = ui.ctx().memory(|m| m.focused().is_none()) && ui.input(|i| i.key_pressed(egui::Key::Space));
-        if r.on_hover_text("A quick look at how it moves (space)").clicked() || space {
+        style::focus(ui, &r);
+        if style::says(r, "A quick look at how it moves (space)").clicked() || space {
             self.play(!on);
         }
         ui.add_sized([86.0, 20.0], egui::Label::new(RichText::new(format!("{:.1} / {length:.0} s", self.reel.at)).font(strong(14.0))));
@@ -84,14 +93,16 @@ impl App {
                 }
             }
         });
-        if button(ui, None, "Sunrise to night", false, None).on_hover_text("A whole day goes by, and the lamps come on at dusk").clicked() {
+        if style::says(button(ui, None, "Sunrise to night", false, None), "A whole day goes by, and the lamps come on at dusk").clicked() {
             self.give_day();
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             self.panel_menu(ui, TIMELINE);
             let mut long = length;
             let r = ui.add(egui::DragValue::new(&mut long).range(film::SHORTEST..=film::LONGEST).speed(0.1).max_decimals(0).suffix(" s"));
-            if r.on_hover_text("How long the film is").changed() && long != length {
+            ui.ctx().accesskit_node_builder(r.id, |n| n.set_label("Length of the film"));
+            style::focus(ui, &r);
+            if style::says(r, "How long the film is").changed() && long != length {
                 self.reel.film.stretch(long);
                 self.reel.at *= self.reel.film.length / length;
                 self.snap();
@@ -111,7 +122,8 @@ impl App {
             let loose = self.loose(track);
             ui.scope_builder(egui::UiBuilder::new().max_rect(at), |ui| {
                 let r = ui.add(egui::Button::new(RichText::new(name).font(strong(13.0)).color(if loose { c.on_brand } else { c.text })).fill(if loose { c.brand } else { c.surface }).min_size(at.size()));
-                if r.on_hover_text(what).clicked() {
+                style::focus(ui, &r);
+                if style::says(r, what).clicked() {
                     self.add_point(track);
                 }
             });
@@ -144,6 +156,33 @@ impl App {
             let here = (t - self.reel.at).abs() < 1e-4;
             let big = if here { 8.0 } else { 6.5 };
             p.add(egui::Shape::convex_polygon([[0.0, -big], [big, 0.0], [0.0, big], [-big, 0.0]].map(|[a, b]| m + egui::vec2(a, b)).to_vec(), if *track == Track::Light { style::SUN } else { c.brand }, Stroke::new(1.5, if here { c.text } else { c.surface })));
+        }
+    }
+
+    /// What the keys do in it: left and right go along it, up and down to the next moment of a track and the one before.
+    fn scrub_by_keys(&mut self, ui: &egui::Ui, r: &egui::Response, points: &[Moment]) {
+        use egui::Key;
+        ui.memory_mut(|m| m.set_focus_lock_filter(r.id, egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() }));
+        let now = self.reel.at;
+        let to = ui.input(|i| {
+            let along = i.num_presses(Key::ArrowRight) as f32 - i.num_presses(Key::ArrowLeft) as f32;
+            let times = points.iter().map(|p| p.2);
+            if along != 0.0 {
+                Some(now + along * A_PRESS)
+            } else if i.key_pressed(Key::ArrowUp) {
+                times.filter(|t| *t > now + 1e-4).min_by(f32::total_cmp)
+            } else if i.key_pressed(Key::ArrowDown) {
+                times.filter(|t| *t < now - 1e-4).max_by(f32::total_cmp)
+            } else if i.key_pressed(Key::Home) {
+                Some(0.0)
+            } else {
+                i.key_pressed(Key::End).then_some(self.reel.film.length)
+            }
+        });
+        if let Some(t) = to {
+            self.settle();
+            self.reel.playing = None;
+            self.go_to(t, false);
         }
     }
 
