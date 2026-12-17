@@ -15,6 +15,7 @@ mod style;
 mod sun;
 mod surfaces;
 mod trace;
+mod update;
 mod window;
 
 use anyhow::{bail, Context, Result};

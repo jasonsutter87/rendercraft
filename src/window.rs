@@ -4,6 +4,7 @@ use crate::studio::{self, Ask, Plain, Tell, Wish};
 use crate::style::{self, button, colours, heading, hint, strong, Art, WIDE};
 use crate::setup::{self, Setup};
 use crate::sun;
+use crate::update::{self, Newer};
 use crate::trace::{shade, Camera, Dial, Dials, Fixture, Lamp, Light, Own, Scene, MOST_OWN};
 use eframe::egui::{self, Align, Color32, Layout, RichText, Sense, Stroke, TextureHandle, TextureOptions};
 use glam::{Quat, Vec3};
@@ -106,6 +107,9 @@ struct App {
     /// the list is to show the one that's picked
     reveal: bool,
     grab: Option<Grab>,
+    update: Update,
+    news: Receiver<Update>,
+    tell_news: Sender<Update>,
     /// the panel's page: the scene, or the lights
     tab: usize,
     /// smoke in the air, 0..100
@@ -141,6 +145,7 @@ pub fn open(model: Option<PathBuf>) -> anyhow::Result<()> {
             heard
         });
         let mut app = App::new(&cc.egui_ctx, ask, told);
+        app.look_for_newer(&cc.egui_ctx);
         if let Some(m) = model {
             app.load(m);
         }
@@ -149,12 +154,24 @@ pub fn open(model: Option<PathBuf>) -> anyhow::Result<()> {
     .map_err(|e| anyhow::anyhow!("the window wouldn't open: {e}"))
 }
 
+/// How far a newer version has come.
+#[derive(Clone)]
+enum Update {
+    None,
+    Ready(Newer),
+    Coming,
+    /// in place, and to be started
+    Done(PathBuf),
+    Failed(String),
+}
+
 impl App {
     fn new(ctx: &egui::Context, ask: Sender<Ask>, told: Receiver<Tell>) -> App {
+        let (tell_news, news) = std::sync::mpsc::channel();
         App {
             art: Art::load(ctx), ask, told, name: None, opening: false, waiting: false, views: vec![], small: vec![], view: None,
             camera: Camera { eye: Vec3::ZERO, target: Vec3::Y, fov: 45.0, lens: 0.0, focus: None },
-            sun: [135.0, 35.0], brighter: 0.0, lamps: true, dials: Dials::default(), pick: None, under: None, pointed: None, names: HashMap::new(), naming: None, keep: None, kept: Setup::default(), came: Setup::default(), find: String::new(), click: Click::Look, reveal: false, grab: None, tab: 0, haze: 0.0, model: None, roofless: false, ceiling: true, size: 1, quality: 1,
+            sun: [135.0, 35.0], brighter: 0.0, lamps: true, dials: Dials::default(), pick: None, under: None, pointed: None, names: HashMap::new(), naming: None, keep: None, kept: Setup::default(), came: Setup::default(), find: String::new(), click: Click::Look, reveal: false, grab: None, update: Update::None, news, tell_news, tab: 0, haze: 0.0, model: None, roofless: false, ceiling: true, size: 1, quality: 1,
             picture: None, progress: None, stopping: false, note: None, knows: false, changed: None, moving: false, asked_for: [0, 0],
         }
     }
@@ -169,6 +186,57 @@ impl App {
         self.find.clear();
         self.lamps = true;
         let _ = self.ask.send(Ask::Open(path));
+    }
+
+    /// Asks, out of the way, whether there is a newer version. Nothing is fetched until they say so.
+    fn look_for_newer(&self, ctx: &egui::Context) {
+        let (tell, ctx) = (self.tell_news.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            update::tidy();
+            if let Some(n) = update::look() {
+                let _ = tell.send(Update::Ready(n));
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    fn update(&mut self, ctx: &egui::Context, new: Newer) {
+        self.update = Update::Coming;
+        let (tell, ctx) = (self.tell_news.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let _ = tell.send(match update::install(&new) {
+                Ok(app) => Update::Done(app),
+                Err(e) => Update::Failed(format!("{e:#}")),
+            });
+            ctx.request_repaint();
+        });
+    }
+
+    /// In the top bar, when there's a newer version.
+    fn newer(&mut self, ui: &mut egui::Ui) {
+        match self.update.clone() {
+            Update::None => {}
+            Update::Ready(n) => {
+                if button(ui, None, "Update RenderCraft", false, None).on_hover_text(format!("Version {} is out. It takes a moment, and your lights are kept.", n.version)).clicked() {
+                    self.update(ui.ctx(), n);
+                }
+            }
+            Update::Coming => hint(ui, "Getting the new version…"),
+            Update::Done(app) => {
+                if ui.add_enabled_ui(!self.saving(), |ui| button(ui, None, "Restart to finish", false, None)).inner.clicked() {
+                    self.keep_setup();
+                    match update::open(&app) {
+                        Ok(()) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
+                        Err(e) => self.update = Update::Failed(format!("{e:#}")),
+                    }
+                }
+            }
+            Update::Failed(why) => {
+                if button(ui, None, "Get the new version", false, None).on_hover_text(format!("It couldn't be put in by itself: {why}. This opens the page to download it from.")).clicked() {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab("https://trysketchcraft.com/rendercraft/"));
+                }
+            }
+        }
     }
 
     fn setup(&self) -> Setup {
@@ -216,6 +284,9 @@ impl App {
     }
 
     fn listen(&mut self, ctx: &egui::Context) {
+        while let Ok(u) = self.news.try_recv() {
+            self.update = u;
+        }
         while let Ok(t) = self.told.try_recv() {
             match t {
                 Tell::Opened { name, views, roofless, plain } => {
@@ -290,6 +361,7 @@ impl App {
                 if self.name.as_deref().is_some_and(|n| n != EXAMPLE_NAME) && ui.add_enabled_ui(!self.saving(), |ui| button(ui, None, "Example room", false, None)).inner.clicked() {
                     self.example();
                 }
+                self.newer(ui);
             });
         });
     }
