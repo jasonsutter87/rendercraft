@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 pub const BOUNCES: u32 = 12;
 /// Of the pictures it's made for.
-const ASPECT: f32 = 16.0 / 9.0;
+pub const ASPECT: f32 = 16.0 / 9.0;
 
 /// A model on the graphics card.
 pub struct Stage {
@@ -163,6 +163,18 @@ pub struct Wish {
     pub playing: bool,
     /// the one to keep, and where
     pub save: Option<PathBuf>,
+}
+
+/// One picture, all at once.
+pub fn still(card: &Card, stage: &Stage, camera: &Camera, setup: &Setup, ceiling: bool, size: [u32; 2], samples: u32) -> Result<RgbImage> {
+    let (scene, up) = stage.seen(camera, ceiling);
+    let light = setup.light();
+    card.relight(up, scene, &Dials::default())?;
+    let by = meter(card, up, camera, &Light { haze: 0.0, ..light.clone() }, size)?;
+    card.relight(up, scene, &setup.dials)?;
+    let mut job = card.start(up, camera, &light, &shot(size, by.exposure / setup.dials.loudest()))?;
+    job.add(samples)?;
+    Ok(develop(&job.sums()?, setup.brighter.exp2(), light.dark, Some(by)))
 }
 
 /// A film to make.

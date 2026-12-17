@@ -34,6 +34,22 @@ packaging/mac.sh                                     # the Mac app, in dist/
 
 `--help` lists the rest: your own camera, size, sun and brightness.
 
+## Without a window
+
+```
+rendercraft model.skp -o picture.png --sun 250,30
+rendercraft model.skp -o day.mp4 --day --move track-right --seconds 8
+rendercraft --help
+```
+
+An assistant can use it too, over [MCP](https://modelcontextprotocol.io). It runs on your computer and opens no network port. In the assistant's settings:
+
+```json
+{ "mcpServers": { "rendercraft": { "command": "/Applications/RenderCraft.app/Contents/MacOS/rendercraft", "args": ["mcp"] } } }
+```
+
+On Windows and Linux, `command` is where you put `RenderCraft.exe` or `rendercraft`. It can open a model, draw pictures, and make films. It won't write over a file unless it's told to.
+
 ## Getting there
 
 - [x] open any SketchCraft model
@@ -48,6 +64,9 @@ packaging/mac.sh                                     # the Mac app, in dist/
 - [x] spotlights, and haze in the air to see their beams in
 - [x] a list of every light, with names of your own; each model is lit as you left it
 - [x] bulbs and glowing panels to move, drag out and resize
+- [x] video: camera moves, a whole day going by, lights that change, as MP4 or GIF
+- [x] panels to put on either side, hide, or move to another screen
+- [x] work without a window, from a terminal or over MCP
 - [x] newer versions put in with a click. It asks GitHub once when it starts; set `RENDERCRAFT_NO_UPDATES=1` and it never does
 - [x] softer edges and plumper cushions
 - [x] a better sky and ground outdoors

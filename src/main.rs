@@ -7,6 +7,7 @@ mod denoise;
 mod film;
 mod look;
 mod materials;
+mod mcp;
 mod model;
 mod rooms;
 mod setup;
@@ -29,6 +30,7 @@ use trace::{Card, Light};
 
 const HELP: &str = "rendercraft                         opens the window
 rendercraft <model> --window        with a model in it
+rendercraft mcp                     for an assistant to work with, over MCP
 rendercraft <model> [options]       draws a picture without one (.sketchcraft, .skp, .fbx, .obj)
 
   -o picture.png        where to put it (beside the model if you don't say)
@@ -87,7 +89,7 @@ fn args() -> Result<Args> {
             "--exposure" => a.exposure = numbers::<_, 1>(&arg, &value()?)?[0],
             "--move" => {
                 let name = value()?;
-                a.how = Some(film::MOVES.iter().find(|m| m.1.to_lowercase().replace(' ', "-") == name).with_context(|| format!("there is no move called \"{name}\""))?.0);
+                a.how = Some(film::named(&name).with_context(|| format!("there is no move called \"{name}\""))?);
             }
             "--day" => a.day = true,
             "--seconds" => a.seconds = numbers::<_, 1>(&arg, &value()?)?[0],
@@ -153,6 +155,9 @@ fn draw(a: Args) -> Result<()> {
 }
 
 fn run() -> Result<()> {
+    if std::env::args().nth(1).as_deref() == Some("mcp") {
+        return mcp::run();
+    }
     let a = args()?;
     if a.window || a.model.as_os_str().is_empty() {
         return window::open((!a.model.as_os_str().is_empty()).then_some(a.model));

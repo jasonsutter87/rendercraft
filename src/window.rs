@@ -1819,7 +1819,7 @@ fn surface(s: &Scene, o: Vec3, d: Vec3) -> Option<(Vec3, Vec3)> {
 }
 
 /// Across and up on something that faces so: their cross product is the way it faces.
-fn along(faces: Vec3) -> [Vec3; 2] {
+pub fn along(faces: Vec3) -> [Vec3; 2] {
     let u = Vec3::Z.cross(faces).try_normalize().unwrap_or(Vec3::X);
     [u, faces.cross(u)]
 }
@@ -1883,7 +1883,7 @@ fn hang(s: &Scene, on: Vec3, to: Vec3) -> Vec3 {
     from + way * far.clamp(0.1, 2.2 / way.z)
 }
 
-fn linear(c: [u8; 3]) -> Vec3 {
+pub fn linear(c: [u8; 3]) -> Vec3 {
     crate::build::linear(c.map(|c| f32::from(c) / 255.0))
 }
 

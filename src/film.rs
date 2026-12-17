@@ -276,6 +276,15 @@ pub const MOVES: [(Move, &str, &str); 9] = [
     (Move::GoRound, "Go round", "All the way round, and it can loop"),
 ];
 
+/// As it's typed: "pan-left".
+pub fn called(name: &str) -> String {
+    name.to_lowercase().replace(' ', "-")
+}
+
+pub fn named(name: &str) -> Option<Move> {
+    MOVES.iter().find(|m| called(m.1) == name).map(|m| m.0)
+}
+
 /// How near the camera goes to a wall (metres).
 const OFF_WALLS: f32 = 0.3;
 
