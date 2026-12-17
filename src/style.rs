@@ -279,6 +279,20 @@ pub fn view(ui: &mut Ui, name: &str, picture: Option<&TextureHandle>, on: bool) 
     if cut { r.on_hover_text(name) } else { r }
 }
 
+/// One of a list that drops down: a name, and what it is.
+pub fn choice(ui: &mut Ui, name: &str, what: &str) -> Response {
+    let c = colours(ui);
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 46.0), Sense::click());
+    r.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), format!("{name}: {what}")));
+    if r.hovered() || r.has_focus() {
+        ui.painter().rect_filled(rect, ROUND, c.bg);
+    }
+    ui.painter().text(rect.min + egui::vec2(10.0, 6.0), egui::Align2::LEFT_TOP, name, strong(14.0), c.text);
+    ui.painter().text(rect.min + egui::vec2(10.0, 25.0), egui::Align2::LEFT_TOP, what, FontId::proportional(13.0), c.muted);
+    focus(ui, &r);
+    r.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 /// Colours for a light, as small dots to choose from. The first is white, as warm as it's set.
 pub const GELS: [(&str, [u8; 3]); 7] = [("White", [255, 244, 224]), ("Red", [255, 40, 30]), ("Amber", [255, 150, 20]), ("Green", [40, 220, 70]), ("Blue", [40, 90, 255]), ("Purple", [150, 50, 255]), ("Pink", [255, 60, 150])];
 

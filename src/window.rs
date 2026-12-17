@@ -37,9 +37,14 @@ enum Click {
     Aim,
     /// what a new spotlight should shine on
     Add,
-    /// where a new bulb goes
+    /// the shade a new bulb goes in
+    Lamp,
+    /// what a new bare bulb hangs over
     Bulb,
 }
+
+/// The kinds of light to add, and what the next click is for then.
+const KINDS: [(&str, &str, Click); 3] = [("Lamp", "Lights up the shade you click", Click::Lamp), ("Bulb", "Hangs bare and shines all round", Click::Bulb), ("Spotlight", "A beam on what you click", Click::Add)];
 
 enum Note {
     Saved(PathBuf),
@@ -292,19 +297,14 @@ impl App {
         if style::row(ui, &self.art.lamp, "Lamps", |ui| style::switch(ui, &mut self.lamps, "Lamps")).changed() {
             self.touch(false);
         }
-        ui.add_enabled_ui(self.dials.own.len() < MOST_OWN, |ui| {
-            ui.horizontal(|ui| {
-                let half = Some((WIDE - 8.0) * 0.5);
-                for (name, click, tip) in [("Add a bulb", Click::Bulb, "Click a lampshade, and it lights up from inside"), ("Add a spotlight", Click::Add, "Click what it should shine on")] {
-                    let r = button(ui, None, name, false, half);
-                    if self.click == click {
-                        ui.painter().rect_stroke(r.rect, 4.0, Stroke::new(2.0, colours(ui).brand), egui::StrokeKind::Inside);
-                    }
-                    if r.on_hover_text(tip).clicked() {
-                        (self.click, self.pick, self.lamps) = (if self.click == click { Click::Look } else { click }, None, true);
-                    }
+        let add = ui.add_enabled_ui(self.dials.own.len() < MOST_OWN, |ui| button(ui, None, "Add a light", false, Some(WIDE))).inner;
+        egui::Popup::menu(&add).width(WIDE).show(|ui| {
+            for (name, what, click) in KINDS {
+                if style::choice(ui, name, what).clicked() {
+                    (self.click, self.pick, self.lamps) = (click, None, true);
+                    ui.close();
                 }
-            });
+            }
         });
         if self.roofless && style::row(ui, &self.art.ceiling, "Ceiling", |ui| style::switch(ui, &mut self.ceiling, "Ceiling").on_hover_text("This room was drawn without one. From above, you always see in.")).changed() {
             self.touch(false);
@@ -484,7 +484,7 @@ impl App {
             return;
         }
         let (eye, to) = (self.camera.eye, lens.ray(p));
-        if self.click == Click::Bulb {
+        if self.click == Click::Lamp {
             // a lamp that has one is only switched on
             if let Some(there) = self.light_at(&lens, p) {
                 (self.pick, self.click) = (Some(there), Click::Look);
@@ -689,7 +689,8 @@ impl App {
             let say = match self.click {
                 Click::Look if self.seen().is_some_and(|s| !s.fixtures.is_empty()) => "Drag to look around, scroll to walk, click a lamp to change it",
                 Click::Look => "Drag to look around, scroll to walk, right-drag to step sideways",
-                Click::Bulb => "Click a lampshade to put a bulb in it",
+                Click::Lamp => "Click the lampshade to light up",
+                Click::Bulb => "Click what the bulb should hang over",
                 Click::Aim => "Click what it should shine on",
                 Click::Add => "Click what the new spotlight should shine on",
             };
@@ -1092,13 +1093,13 @@ mod tests {
             let (o, d) = (app.camera.eye, lens.ray(*p));
             fixture_at(s, o, d).is_none() && shade(s, [o, d]).is_some()
         }).expect("something small on the table");
-        app.click = Click::Bulb;
+        app.click = Click::Lamp;
         click(&mut app, thing);
         assert!(app.pick == Some(Pick::Own(1)) && app.shaded(Pick::Own(1)) && app.about(Pick::Own(1)).unwrap().0 == "Lamp");
         app.pick = None;
         click(&mut app, thing);
         assert!(app.pick == Some(Pick::Own(1)));
-        app.click = Click::Bulb;
+        app.click = Click::Lamp;
         click(&mut app, lens.shows((lamp.lo + lamp.hi) * 0.5).unwrap());
         assert!(app.pick == Some(Pick::Found(lamp.key)) && app.dials.own.len() == 2);
         // a click far out on the ground is for the model all the same
@@ -1110,6 +1111,42 @@ mod tests {
         if let Some(p) = lens.shows(at).filter(|p| screen.contains(*p)) {
             click(&mut app, p);
             assert!(app.pick == Some(Pick::Own(0)));
+        }
+    }
+
+    /// One button, and a list to choose a kind from.
+    #[test]
+    fn a_light_is_added_from_the_list() {
+        for (i, (_, _, click)) in KINDS.iter().enumerate() {
+            let ctx = egui::Context::default();
+            style::dress(&ctx);
+            let (ask, _asked) = std::sync::mpsc::channel();
+            let (_tell, told) = std::sync::mpsc::channel();
+            let mut app = App::new(&ctx, ask, told);
+            app.lamps = false;
+            let frame = |app: &mut App, events: Vec<egui::Event>| {
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 900.0))), events, ..Default::default() };
+                let out = ctx.run_ui(input, |ui| app.controls(ui));
+                // where some words are
+                move |words: &str| out.shapes.iter().find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == words => Some(t.pos + t.galley.size() * 0.5),
+                    _ => None,
+                })
+            };
+            let click_on = |app: &mut App, p: egui::Pos2| {
+                for pressed in [true, false] {
+                    let _ = frame(app, vec![egui::Event::PointerMoved(p), egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }]);
+                }
+                let _ = (frame(app, vec![]), frame(app, vec![]));
+            };
+            let _ = frame(&mut app, vec![]);
+            let button = frame(&mut app, vec![])("Add a light").expect("the button");
+            assert!(frame(&mut app, vec![])(KINDS[i].1).is_none());
+            click_on(&mut app, button);
+            let item = frame(&mut app, vec![])(KINDS[i].1).expect("the list");
+            click_on(&mut app, item);
+            assert!(app.click == *click && app.lamps);
+            assert!(frame(&mut app, vec![])(KINDS[i].1).is_none(), "the list closes");
         }
     }
 
