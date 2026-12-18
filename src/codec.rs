@@ -59,8 +59,9 @@ fn native_h264(size: [u32; 2], fps: f32, bps: u32) -> Result<Box<dyn Video>> {
 }
 
 #[cfg(windows)]
-fn native_h264(size: [u32; 2], fps: f32, bps: u32) -> Result<Box<dyn Video>> {
-    Ok(Box::new(mf::Mf::new(size, fps, bps)?))
+fn native_h264(_size: [u32; 2], _fps: f32, _bps: u32) -> Result<Box<dyn Video>> {
+    // DIAGNOSTIC (temporary): isolate whether the mf module triggers the Windows rustc crash.
+    bail!("diagnostic: Media Foundation disabled")
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
@@ -516,7 +517,7 @@ mod vt {
 
 /// Windows: Media Foundation's H.264 encoder (hardware where there is one). It takes NV12 pictures and
 /// gives back an Annex-B stream a picture at a time, which we turn into .mp4 samples the same way as ffmpeg.
-#[cfg(windows)]
+#[cfg(all(windows, any()))] // DIAGNOSTIC (temporary): excluded from the build to isolate the Windows rustc crash
 mod mf {
     use super::{annexb, h264_head, Sample, Video, Yuv};
     use anyhow::{anyhow, bail, ensure, Result};
