@@ -33,6 +33,13 @@ rav1e = { version = "0.8", default-features = false, features = ["threading"] }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# H.264 the OS's own way, so nothing patented is bundled or fetched. macOS: VideoToolbox.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-video-toolbox = "0.3"
+objc2-core-media = "0.3"
+objc2-core-video = "0.3"
+objc2-core-foundation = "0.3"
+
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
 
