@@ -26,6 +26,9 @@ minisign-verify = "0.2"
 openh264 = { version = "0.9", default-features = false, features = ["libloading"] }
 bzip2 = "0.6"
 gif = "0.14"
+# AV1: patent-free and built in, so an .mp4 can be saved on any computer with nothing to fetch. Pure Rust, so it
+# needs no system library or build tools; "asm" is left off on purpose, to keep it building everywhere.
+rav1e = { version = "0.8", default-features = false, features = ["threading"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

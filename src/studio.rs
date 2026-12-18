@@ -270,7 +270,7 @@ pub fn shoot(card: &Card, stage: &Stage, take: &Take, mut say: impl FnMut(u32, u
     let all: Vec<u64> = stage.scene.fixtures.iter().chain(stage.closed.iter().flat_map(|c| &c.0.fixtures)).map(|f| f.key).collect();
     let n = take.frames();
     let of = n * take.samples;
-    let mut file = video::Film::new(&take.to, take.size, take.replace)?;
+    let mut file = video::Film::new(&take.to, take.size, take.replace, crate::codec::Codec::default())?;
     // exposed for what's coming as well as for what was, or it would flicker
     let still = take.film.camera.len() < 2 && take.film.light.len() < 2;
     let looks = if still { 1 } else { (take.film.length / LOOKS).ceil() as usize + 1 };
