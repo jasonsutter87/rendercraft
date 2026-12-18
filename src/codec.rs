@@ -1,106 +1,20 @@
 //! How an .mp4's pictures are packed, and the encoders behind each choice.
 //!
-//! Two of them. **AV1** is patent-free and built into RenderCraft (the pure-Rust `rav1e`), so it saves on any computer
-//! with nothing to fetch. **H.264** plays on everything, but it's patented and not ours to give: the encoder is Cisco's
-//! OpenH264, which Cisco pays what's due on so long as its build comes from Cisco to each person's computer. So it's
-//! fetched the first time an H.264 .mp4 is saved, they can turn it off, and it says whose it is
-//! (assets/OpenH264-BINARY_LICENSE.txt). Don't put it in the app or pass it on from anywhere else.
+//! Two of them, and both bundle nothing patented and fetch nothing. **AV1** is patent-free and built into
+//! RenderCraft (the pure-Rust `rav1e`). **H.264** plays on everything and is patented, so RenderCraft doesn't carry an
+//! encoder for it: it uses the one the computer already has — VideoToolbox on macOS, Media Foundation on Windows, and
+//! the system's own `ffmpeg` elsewhere (Linux) — where whoever ships the OS has settled what's owed.
 
-use crate::{setup, update};
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use image::RgbImage;
-use openh264::encoder as oh;
-use openh264::formats::YUVSlices;
-use openh264::OpenH264API;
 use rav1e::prelude as av1;
-use sha2::{Digest, Sha256};
-use std::io::Read;
-use std::path::{Path, PathBuf};
-
-/// Has to be said beside the switch, in these words.
-pub const CREDIT: &str = "OpenH264 Video Codec provided by Cisco Systems, Inc.";
-const FROM: &str = "https://ciscobinary.openh264.org/";
-const BIGGEST: u64 = 16 << 20;
-
-/// The one for this computer, and its SHA-256 unpacked.
-const MINE: Option<(&str, &str)> = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-    Some(("libopenh264-2.7.0-mac-arm64.dylib", "2e1ae3cd10c08328ca03a1f304fd2a1a2a7e5658c6d5a8582101a963f7995ef0"))
-} else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
-    Some(("libopenh264-2.7.0-mac-x64.dylib", "31d38bcbe9348e9b44ca38dd08fa1e2af79ffce6521276449ef05e3cd39136f4"))
-} else if cfg!(all(windows, target_arch = "x86_64")) {
-    Some(("openh264-2.7.0-win64.dll", "0ef5e7f3b38753b15c13afa0418d4d7805fa228e6adfd3e425bbf758cff1c288"))
-} else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-    Some(("libopenh264-2.7.0-linux64.8.so", "1522f873a482923c5ec018a4415e1866898197528828c50f90fd300c94620df3"))
-} else {
-    None
-};
-
-fn is(bytes: &[u8], sum: &str) -> bool {
-    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect::<String>() == sum
-}
-
-fn unpacked(packed: &[u8]) -> Result<Vec<u8>> {
-    let mut all = vec![];
-    bzip2::read::BzDecoder::new(packed).take(BIGGEST).read_to_end(&mut all)?;
-    Ok(all)
-}
-
-/// The file in `dir`, put there by `fetch` if it isn't there as it should be.
-fn file(dir: &Path, (name, sum): (&str, &str), fetch: impl FnOnce(&str) -> Result<Vec<u8>>) -> Result<PathBuf> {
-    let at = dir.join(name);
-    if std::fs::read(&at).is_ok_and(|b| is(&b, sum)) {
-        return Ok(at);
-    }
-    let bytes = fetch(&format!("{FROM}{name}.bz2")).and_then(|b| unpacked(&b)).context("saving an H.264 .mp4 takes Cisco's video encoder, which is fetched once, and it couldn't be (save AV1 or a .gif instead)")?;
-    ensure!(is(&bytes, sum), "what came isn't Cisco's video encoder as we know it, so it wasn't used (save AV1 or a .gif instead)");
-    crate::safe::write(&at, &bytes)?;
-    Ok(at)
-}
-
-fn off() -> Result<PathBuf> {
-    Ok(setup::place().context("there's nowhere to keep things on this computer")?.join("openh264-off"))
-}
-
-/// Whether Cisco's H.264 encoder may be used: they decide.
-pub fn allowed() -> bool {
-    off().is_ok_and(|f| !f.exists())
-}
-
-/// Turned off, it's taken away too.
-pub fn allow(yes: bool) -> Result<()> {
-    let off = off()?;
-    if yes {
-        if off.exists() {
-            std::fs::remove_file(&off)?;
-        }
-        return Ok(());
-    }
-    if let Some(dir) = off.parent() {
-        std::fs::create_dir_all(dir)?;
-        crate::safe::write(&off, CREDIT.as_bytes())?;
-        if let Some((name, _)) = MINE {
-            // (Windows keeps it while it's in use: it's off all the same)
-            let _ = std::fs::remove_file(dir.join(name));
-        }
-    }
-    Ok(())
-}
-
-fn load() -> Result<OpenH264API> {
-    let Some(mine) = MINE else { bail!("Cisco has no H.264 encoder for this kind of computer: save AV1 or a .gif") };
-    if !allowed() {
-        bail!("Cisco's H.264 encoder is turned off: turn it on under Video, or save AV1 or a .gif");
-    }
-    let at = file(&setup::place().context("there's nowhere to keep things on this computer")?, mine, |url| update::get(url, BIGGEST, 120))?;
-    OpenH264API::from_blob_path(&at).context("Cisco's H.264 encoder didn't start")
-}
 
 // ---- Choosing an encoder ----
 
 /// Which encoder packs an .mp4. H.264 plays everywhere; AV1 is patent-free and built in.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub enum Codec {
-    /// Cisco's OpenH264, fetched once. Plays on every phone, computer and messaging app.
+    /// The computer's own H.264 encoder. Plays on every phone, computer and messaging app.
     #[default]
     H264,
     /// rav1e, built in. Patent-free the world over, and nothing to fetch.
@@ -137,16 +51,21 @@ pub fn video(codec: Codec, size: [u32; 2], fps: f32) -> Result<Box<dyn Video>> {
     }
 }
 
-/// H.264 the way this computer does it, with nothing patented bundled or fetched.
+/// H.264 the way this computer does it, with nothing patented bundled or fetched: VideoToolbox on macOS,
+/// Media Foundation on Windows, and the system's own ffmpeg everywhere else.
 #[cfg(target_os = "macos")]
 fn native_h264(size: [u32; 2], fps: f32, bps: u32) -> Result<Box<dyn Video>> {
     Ok(Box::new(vt::Vt::new(size, fps, bps)?))
 }
 
-#[cfg(not(target_os = "macos"))]
-fn native_h264(_size: [u32; 2], fps: f32, bps: u32) -> Result<Box<dyn Video>> {
-    // (other systems still on Cisco's encoder for now; replaced in a later step)
-    Ok(Box::new(H264::new(fps, bps)?))
+#[cfg(windows)]
+fn native_h264(size: [u32; 2], fps: f32, bps: u32) -> Result<Box<dyn Video>> {
+    Ok(Box::new(mf::Mf::new(size, fps, bps)?))
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn native_h264(size: [u32; 2], fps: f32, bps: u32) -> Result<Box<dyn Video>> {
+    Ok(Box::new(Ffmpeg::new(size, fps, bps)?))
 }
 
 /// A picture as light and two colours, each colour half as fine (I420, BT.709, 16–235).
@@ -183,66 +102,6 @@ impl Yuv {
                 self.v[y * w / 2 + x] = (128.5 + (c[0] - l) / 1.5748 * 224.0 / 255.0) as u8;
             }
         }
-    }
-}
-
-/// Cisco's OpenH264, one picture in and one out.
-struct H264 {
-    enc: oh::Encoder,
-    sps: Vec<u8>,
-    pps: Vec<u8>,
-}
-
-impl H264 {
-    fn new(fps: f32, bps: u32) -> Result<H264> {
-        let how = oh::EncoderConfig::new()
-            .bitrate(oh::BitRate::from_bps(bps))
-            .max_frame_rate(oh::FrameRate::from_hz(fps))
-            .rate_control_mode(oh::RateControlMode::Off)
-            .skip_frames(false)
-            .intra_frame_period(oh::IntraFramePeriod::from_num_frames(48))
-            .sps_pps_strategy(oh::SpsPpsStrategy::ConstantId)
-            .vui(oh::VuiConfig::bt709());
-        let enc = oh::Encoder::with_api_config(load()?, how)?;
-        Ok(H264 { enc, sps: vec![], pps: vec![] })
-    }
-}
-
-impl Video for H264 {
-    fn push(&mut self, yuv: &Yuv) -> Result<Vec<Sample>> {
-        let (w, h) = (yuv.size[0] as usize, yuv.size[1] as usize);
-        let out = self.enc.encode(&YUVSlices::new((&yuv.y, &yuv.u, &yuv.v), (w, h), (w, w / 2, w / 2)))?;
-        let (mut bytes, mut whole) = (vec![], false);
-        for l in (0..out.num_layers()).filter_map(|i| out.layer(i)) {
-            for unit in (0..l.nal_count()).filter_map(|i| l.nal_unit(i)) {
-                // (it starts with two or three noughts and a one)
-                let unit = &unit[unit.iter().position(|b| *b == 1).context("the film couldn't be packed")? + 1..];
-                match unit.first().map(|b| b & 31) {
-                    Some(7) => self.sps = unit.to_vec(),
-                    Some(8) => self.pps = unit.to_vec(),
-                    Some(kind) => {
-                        whole |= kind == 5;
-                        bytes.extend((unit.len() as u32).to_be_bytes());
-                        bytes.extend(unit);
-                    }
-                    None => {}
-                }
-            }
-        }
-        ensure!(!bytes.is_empty(), "a picture was left out of the film");
-        Ok(vec![Sample { bytes, whole }])
-    }
-
-    fn finish(&mut self) -> Result<Vec<Sample>> {
-        Ok(vec![])
-    }
-
-    fn head(&self, size: [u32; 2]) -> Result<Vec<u8>> {
-        h264_head(&self.sps, &self.pps, size)
-    }
-
-    fn brand(&self) -> &'static [u8; 4] {
-        b"avc1"
     }
 }
 
@@ -473,13 +332,11 @@ mod vt {
     use anyhow::{anyhow, ensure, Context, Result};
     use core::ffi::{c_int, c_void};
     use core::ptr::{null, null_mut, NonNull};
-    use objc2_core_foundation::{CFArray, CFArrayGetCount, CFArrayGetValueAtIndex, CFBoolean, CFDictionary, CFDictionaryGetValue, CFNumber, CFRetained, CFString, CFType};
-    use objc2_core_media::{
-        kCMSampleAttachmentKey_NotSync, kCMTimeInvalid, kCMVideoCodecType_H264, CMBlockBufferCopyDataBytes, CMBlockBufferGetDataLength, CMFormatDescription, CMSampleBuffer, CMSampleBufferGetDataBuffer, CMSampleBufferGetFormatDescription, CMSampleBufferGetSampleAttachmentsArray, CMTimeMake, CMVideoFormatDescriptionGetH264ParameterSetAtIndex,
-    };
+    use objc2_core_foundation::{CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType};
+    use objc2_core_media::{kCMSampleAttachmentKey_NotSync, kCMTimeInvalid, kCMVideoCodecType_H264, CMFormatDescription, CMSampleBuffer, CMTime, CMVideoFormatDescriptionGetH264ParameterSetAtIndex};
     use objc2_core_video::{CVPixelBuffer, CVPixelBufferCreate, CVPixelBufferGetBaseAddressOfPlane, CVPixelBufferGetBytesPerRowOfPlane, CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress};
     use objc2_video_toolbox::{
-        kVTCompressionPropertyKey_AllowFrameReordering, kVTCompressionPropertyKey_AverageBitRate, kVTCompressionPropertyKey_MaxKeyFrameInterval, kVTCompressionPropertyKey_ProfileLevel, kVTCompressionPropertyKey_RealTime, kVTProfileLevel_H264_High_AutoLevel, VTCompressionSession, VTCompressionSessionCompleteFrames, VTCompressionSessionCreate, VTCompressionSessionEncodeFrame, VTCompressionSessionPrepareToEncodeFrames, VTEncodeInfoFlags, VTSessionSetProperty,
+        kVTCompressionPropertyKey_AllowFrameReordering, kVTCompressionPropertyKey_AverageBitRate, kVTCompressionPropertyKey_MaxKeyFrameInterval, kVTCompressionPropertyKey_ProfileLevel, kVTCompressionPropertyKey_RealTime, kVTProfileLevel_H264_High_AutoLevel, VTCompressionSession, VTEncodeInfoFlags, VTSessionSetProperty,
     };
 
     /// 8-bit planar I420 (4:2:0): 'y420'.
@@ -508,7 +365,7 @@ mod vt {
             let mut got = Box::new(Got::default());
             let refcon = (&mut *got as *mut Got).cast::<c_void>();
             let mut raw: *mut VTCompressionSession = null_mut();
-            let st = unsafe { VTCompressionSessionCreate(None, size[0] as i32, size[1] as i32, kCMVideoCodecType_H264, None, None, None, Some(on_output), refcon, NonNull::from(&mut raw)) };
+            let st = unsafe { VTCompressionSession::create(None, size[0] as i32, size[1] as i32, kCMVideoCodecType_H264, None, None, None, Some(on_output), refcon, NonNull::from(&mut raw)) };
             ensure!(st == 0, "VideoToolbox couldn't start the H.264 encoder ({st})");
             let session = unsafe { CFRetained::from_raw(NonNull::new(raw).context("VideoToolbox gave no encoder")?) };
             set_bool(&session, unsafe { kVTCompressionPropertyKey_RealTime }, false)?;
@@ -517,7 +374,7 @@ mod vt {
             set_num(&session, unsafe { kVTCompressionPropertyKey_MaxKeyFrameInterval }, 48)?;
             let profile: &CFType = unsafe { kVTProfileLevel_H264_High_AutoLevel };
             set(&session, unsafe { kVTCompressionPropertyKey_ProfileLevel }, Some(profile))?;
-            unsafe { VTCompressionSessionPrepareToEncodeFrames(&session) };
+            unsafe { session.prepare_to_encode_frames() };
             Ok(Vt { session, got, size, fps, frame: 0 })
         }
     }
@@ -528,17 +385,17 @@ mod vt {
                 return Err(anyhow!(e));
             }
             let pb = pixels(self.size, yuv)?;
-            let pts = unsafe { CMTimeMake(self.frame, self.fps) };
-            let dur = unsafe { CMTimeMake(1, self.fps) };
+            let pts = unsafe { CMTime::new(self.frame, self.fps) };
+            let dur = unsafe { CMTime::new(1, self.fps) };
             self.frame += 1;
             let mut flags = VTEncodeInfoFlags(0);
-            let st = unsafe { VTCompressionSessionEncodeFrame(&self.session, &pb, pts, dur, None, null_mut(), &mut flags) };
+            let st = unsafe { self.session.encode_frame(&pb, pts, dur, None, null_mut(), &mut flags) };
             ensure!(st == 0, "VideoToolbox couldn't take a picture ({st})");
             Ok(vec![]) // they come out on the callback; drained at finish
         }
 
         fn finish(&mut self) -> Result<Vec<Sample>> {
-            let st = unsafe { VTCompressionSessionCompleteFrames(&self.session, kCMTimeInvalid) };
+            let st = unsafe { self.session.complete_frames(kCMTimeInvalid) };
             ensure!(st == 0, "VideoToolbox couldn't finish the film ({st})");
             if let Some(e) = self.got.trouble.take() {
                 return Err(anyhow!(e));
@@ -582,8 +439,8 @@ mod vt {
         unsafe { CVPixelBufferLockBaseAddress(&pb, CVPixelBufferLockFlags(0)) };
         let planes = [(&yuv.y, w, h), (&yuv.u, w / 2, h / 2), (&yuv.v, w / 2, h / 2)];
         for (i, (data, pw, ph)) in planes.into_iter().enumerate() {
-            let base = unsafe { CVPixelBufferGetBaseAddressOfPlane(&pb, i) }.cast::<u8>();
-            let stride = unsafe { CVPixelBufferGetBytesPerRowOfPlane(&pb, i) };
+            let base = CVPixelBufferGetBaseAddressOfPlane(&pb, i).cast::<u8>();
+            let stride = CVPixelBufferGetBytesPerRowOfPlane(&pb, i);
             if base.is_null() {
                 unsafe { CVPixelBufferUnlockBaseAddress(&pb, CVPixelBufferLockFlags(0)) };
                 return Err(anyhow!("a picture buffer had no room"));
@@ -604,15 +461,14 @@ mod vt {
             return;
         }
         let Some(sample) = (unsafe { sample.as_ref() }) else { return };
-        let Some(block) = (unsafe { CMSampleBufferGetDataBuffer(sample) }) else {
+        let Some(block) = (unsafe { sample.data_buffer() }) else {
             got.trouble.get_or_insert_with(|| "a picture had no data".into());
             return;
         };
-        let block = unsafe { block.as_ref() };
-        let len = unsafe { CMBlockBufferGetDataLength(block) };
+        let len = block.data_length();
         let mut bytes = vec![0u8; len];
         if let Some(dst) = NonNull::new(bytes.as_mut_ptr().cast::<c_void>()) {
-            let st = unsafe { CMBlockBufferCopyDataBytes(block, 0, len, dst) };
+            let st = unsafe { block.copy_data_bytes(0, len, dst) };
             if st != 0 {
                 got.trouble.get_or_insert_with(|| "couldn't read a picture".into());
                 return;
@@ -620,7 +476,7 @@ mod vt {
         }
         let whole = keyframe(sample);
         if whole && got.sps.is_empty() {
-            if let Some(fmt) = unsafe { CMSampleBufferGetFormatDescription(sample) } {
+            if let Some(fmt) = unsafe { sample.format_description() } {
                 params(&fmt, got);
             }
         }
@@ -629,14 +485,14 @@ mod vt {
 
     /// Whether a picture is a key picture: its attachments don't mark it as depending on others.
     fn keyframe(sample: &CMSampleBuffer) -> bool {
-        let Some(atts) = (unsafe { CMSampleBufferGetSampleAttachmentsArray(sample, false) }) else { return true };
-        if CFArrayGetCount(&atts) == 0 {
+        let Some(atts) = (unsafe { sample.sample_attachments_array(false) }) else { return true };
+        if atts.count() == 0 {
             return true;
         }
-        let dict = unsafe { CFArrayGetValueAtIndex(&atts, 0) }.cast::<CFDictionary>();
+        let dict = unsafe { atts.value_at_index(0) }.cast::<CFDictionary>();
         let Some(dict) = (unsafe { dict.as_ref() }) else { return true };
         let key = unsafe { kCMSampleAttachmentKey_NotSync };
-        let not_sync = unsafe { CFDictionaryGetValue(dict, (key as *const CFString).cast()) };
+        let not_sync = unsafe { dict.value((key as *const CFString).cast()) };
         not_sync.is_null()
     }
 
@@ -655,6 +511,183 @@ mod vt {
                 got.pps = ps;
             }
         }
+    }
+}
+
+/// Windows: Media Foundation's H.264 encoder (hardware where there is one). It takes NV12 pictures and
+/// gives back an Annex-B stream a picture at a time, which we turn into .mp4 samples the same way as ffmpeg.
+#[cfg(windows)]
+mod mf {
+    use super::{annexb, h264_head, Sample, Video, Yuv};
+    use anyhow::{anyhow, bail, ensure, Result};
+    use core::mem::ManuallyDrop;
+    use core::ptr::null_mut;
+    use std::sync::Once;
+    use windows::Win32::Media::MediaFoundation::*;
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
+
+    const MF_VERSION: u32 = 0x0002_0070; // MF_SDK_VERSION << 16 | MF_API_VERSION
+    const NEED_MORE: i32 = 0xC00D_6D72u32 as i32; // MF_E_TRANSFORM_NEED_MORE_INPUT
+
+    static START: Once = Once::new();
+
+    /// width in the high half, height in the low: how Media Foundation packs a size or ratio into a u64.
+    fn pack(hi: u32, lo: u32) -> u64 {
+        ((hi as u64) << 32) | (lo as u64)
+    }
+
+    pub(super) struct Mf {
+        xform: IMFTransform,
+        size: [u32; 2],
+        out_size: u32,
+        ticks: i64, // 100-ns units per picture
+        frame: i64,
+        sps: Vec<u8>,
+        pps: Vec<u8>,
+    }
+
+    impl Mf {
+        pub(super) fn new(size: [u32; 2], fps: f32, bps: u32) -> Result<Mf> {
+            let fps = fps.round().max(1.0) as u32;
+            unsafe {
+                let _ = CoInitializeEx(None, COINIT_MULTITHREADED); // already-initialised is fine
+                START.call_once(|| {
+                    let _ = MFStartup(MF_VERSION, 0);
+                });
+                let xform: IMFTransform = CoCreateInstance(&CLSID_MSH264EncoderMFT, None, CLSCTX_INPROC_SERVER).map_err(|e| anyhow!("Windows has no H.264 encoder: {e}"))?;
+
+                // The encoder wants its output type set before its input type.
+                let out = MFCreateMediaType()?;
+                out.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+                out.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)?;
+                out.SetUINT32(&MF_MT_AVG_BITRATE, bps)?;
+                out.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+                out.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High.0 as u32)?;
+                out.SetUINT64(&MF_MT_FRAME_SIZE, pack(size[0], size[1]))?;
+                out.SetUINT64(&MF_MT_FRAME_RATE, pack(fps, 1))?;
+                out.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack(1, 1))?;
+                xform.SetOutputType(0, &out, 0)?;
+
+                let inp = MFCreateMediaType()?;
+                inp.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+                inp.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)?;
+                inp.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+                inp.SetUINT64(&MF_MT_FRAME_SIZE, pack(size[0], size[1]))?;
+                inp.SetUINT64(&MF_MT_FRAME_RATE, pack(fps, 1))?;
+                inp.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack(1, 1))?;
+                xform.SetInputType(0, &inp, 0)?;
+
+                let info = xform.GetOutputStreamInfo(0)?;
+                // We hand the encoder its output buffers (it doesn't make its own); room for a whole picture is plenty.
+                let out_size = info.cbSize.max(size[0] * size[1] * 2);
+                xform.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
+                xform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
+
+                Ok(Mf { xform, size, out_size, ticks: 10_000_000 / fps as i64, frame: 0, sps: vec![], pps: vec![] })
+            }
+        }
+
+        /// Pull every picture the encoder is ready to give, until it asks for more input.
+        unsafe fn drain(&mut self, out: &mut Vec<Sample>) -> Result<()> {
+            loop {
+                let sample = unsafe { MFCreateSample()? };
+                let buffer = unsafe { MFCreateMemoryBuffer(self.out_size)? };
+                unsafe { sample.AddBuffer(&buffer)? };
+                let mut slot = [MFT_OUTPUT_DATA_BUFFER {
+                    dwStreamID: 0,
+                    pSample: ManuallyDrop::new(Some(sample)),
+                    dwStatus: 0,
+                    pEvents: ManuallyDrop::new(None),
+                }];
+                let mut status = 0u32;
+                let got = unsafe { self.xform.ProcessOutput(0, &mut slot, &mut status) };
+                let produced = unsafe { ManuallyDrop::take(&mut slot[0].pSample) };
+                let _ = unsafe { ManuallyDrop::take(&mut slot[0].pEvents) };
+                match got {
+                    Ok(()) => {
+                        if let Some(produced) = produced {
+                            let buf = unsafe { produced.ConvertToContiguousBuffer()? };
+                            let bytes = unsafe { read(&buf)? };
+                            let (mut samples, sps, pps) = annexb(&bytes);
+                            if self.sps.is_empty() && !sps.is_empty() {
+                                self.sps = sps;
+                            }
+                            if self.pps.is_empty() && !pps.is_empty() {
+                                self.pps = pps;
+                            }
+                            out.append(&mut samples);
+                        }
+                    }
+                    Err(e) if e.code().0 == NEED_MORE => break,
+                    Err(e) => bail!("Windows H.264 encoder failed: {e}"),
+                }
+            }
+            Ok(())
+        }
+    }
+
+    impl Video for Mf {
+        fn push(&mut self, yuv: &Yuv) -> Result<Vec<Sample>> {
+            let nv12 = nv12(self.size, yuv);
+            unsafe {
+                let buffer = MFCreateMemoryBuffer(nv12.len() as u32)?;
+                let mut dst: *mut u8 = null_mut();
+                buffer.Lock(&mut dst, None, None)?;
+                core::ptr::copy_nonoverlapping(nv12.as_ptr(), dst, nv12.len());
+                buffer.Unlock()?;
+                buffer.SetCurrentLength(nv12.len() as u32)?;
+                let sample = MFCreateSample()?;
+                sample.AddBuffer(&buffer)?;
+                sample.SetSampleTime(self.frame * self.ticks)?;
+                sample.SetSampleDuration(self.ticks)?;
+                self.frame += 1;
+                self.xform.ProcessInput(0, &sample, 0)?;
+                let mut out = vec![];
+                self.drain(&mut out)?;
+                Ok(out)
+            }
+        }
+
+        fn finish(&mut self) -> Result<Vec<Sample>> {
+            unsafe {
+                self.xform.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0)?;
+                let mut out = vec![];
+                self.drain(&mut out)?;
+                Ok(out)
+            }
+        }
+
+        fn head(&self, size: [u32; 2]) -> Result<Vec<u8>> {
+            ensure!(!self.sps.is_empty() && !self.pps.is_empty(), "Windows H.264 encoder gave no headers");
+            h264_head(&self.sps, &self.pps, size)
+        }
+
+        fn brand(&self) -> &'static [u8; 4] {
+            b"avc1"
+        }
+    }
+
+    /// Copy out what a media buffer holds.
+    unsafe fn read(buf: &IMFMediaBuffer) -> Result<Vec<u8>> {
+        let mut ptr: *mut u8 = null_mut();
+        let mut len = 0u32;
+        buf.Lock(&mut ptr, None, Some(&mut len))?;
+        let bytes = core::slice::from_raw_parts(ptr, len as usize).to_vec();
+        buf.Unlock()?;
+        Ok(bytes)
+    }
+
+    /// Our I420 picture as NV12 (the Y plane, then U and V woven together), which is what this encoder takes.
+    fn nv12(size: [u32; 2], yuv: &Yuv) -> Vec<u8> {
+        let (w, h) = (size[0] as usize, size[1] as usize);
+        let (cw, ch) = (w / 2, h / 2);
+        let mut out = Vec::with_capacity(w * h + 2 * cw * ch);
+        out.extend_from_slice(&yuv.y);
+        for i in 0..cw * ch {
+            out.push(yuv.u[i]);
+            out.push(yuv.v[i]);
+        }
+        out
     }
 }
 
@@ -723,33 +756,6 @@ fn visual(fourcc: &[u8; 4], size: [u32; 2], config: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
-
-    #[test]
-    fn only_the_right_file_is_kept_and_it_is_fetched_once() {
-        let dir = std::env::temp_dir().join(format!("rendercraft-codec-{}", std::process::id()));
-        let packed = |what: &[u8]| {
-            let mut z = bzip2::write::BzEncoder::new(vec![], bzip2::Compression::best());
-            z.write_all(what).unwrap();
-            z.finish().unwrap()
-        };
-        let sum: String = Sha256::digest(b"encoder").iter().map(|b| format!("{b:02x}")).collect();
-        let want = ("lib", sum.as_str());
-        assert!(file(&dir, want, |_| bail!("no network")).unwrap_err().to_string().contains(".gif"));
-        assert!(file(&dir, want, |_| Ok(packed(b"another"))).is_err() && !dir.join("lib").exists());
-        assert!(file(&dir, want, |_| Ok(b"not packed".to_vec())).is_err());
-        let at = file(&dir, want, |url| {
-            assert_eq!(url, "https://ciscobinary.openh264.org/lib.bz2");
-            Ok(packed(b"encoder"))
-        });
-        assert_eq!(std::fs::read(at.unwrap()).unwrap(), b"encoder");
-        file(&dir, want, |_| panic!("it was there")).unwrap();
-        // one that was changed is fetched again
-        std::fs::write(dir.join("lib"), b"changed").unwrap();
-        file(&dir, want, |_| Ok(packed(b"encoder"))).unwrap();
-        assert!(std::fs::read(dir.join("lib")).unwrap() == b"encoder" && std::fs::read_dir(&dir).unwrap().count() == 1);
-        let _ = std::fs::remove_dir_all(dir);
-    }
 
     #[test]
     fn annexb_splits_into_pictures() {

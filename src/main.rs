@@ -50,6 +50,7 @@ rendercraft <model> [options]       draws a picture without one (.sketchcraft, .
                         track-left, track-right, push-in, pull-back or go-round
   --day                 a film of a day going by, which may have a move in it too
   --seconds 5           how long the film is
+  --av1                 pack an .mp4 as AV1 (patent-free, smaller); the default is H.264, which plays everywhere
   --no-lamps            by daylight only
   --no-ceiling          leave a room open if it was drawn without a ceiling";
 
@@ -74,6 +75,8 @@ struct Args {
     follow: bool,
     /// write over a file that's there
     replace: bool,
+    /// which encoder packs an .mp4
+    codec: codec::Codec,
 }
 
 fn numbers<T: std::str::FromStr + Copy + Default, const N: usize>(flag: &str, text: &str) -> Result<[T; N]> {
@@ -82,7 +85,7 @@ fn numbers<T: std::str::FromStr + Copy + Default, const N: usize>(flag: &str, te
 }
 
 fn args() -> Result<Args> {
-    let mut a = Args { model: PathBuf::new(), out: None, view: None, eye: None, target: None, fov: None, size: studio::DEFAULT_SIZE, samples: 32, sun: None, exposure: 1.0, how: None, day: false, seconds: 5.0, dark: false, bare: false, window: false, follow: false, replace: false };
+    let mut a = Args { model: PathBuf::new(), out: None, view: None, eye: None, target: None, fov: None, size: studio::DEFAULT_SIZE, samples: 32, sun: None, exposure: 1.0, how: None, day: false, seconds: 5.0, dark: false, bare: false, window: false, follow: false, replace: false, codec: codec::Codec::H264 };
     let mut given = std::env::args().skip(1);
     while let Some(arg) = given.next() {
         let mut value = || given.next().with_context(|| format!("{arg} needs a value"));
@@ -104,6 +107,7 @@ fn args() -> Result<Args> {
             "--seconds" => a.seconds = numbers::<_, 1>(&arg, &value()?)?[0],
             "--no-lamps" => a.dark = true,
             "--no-ceiling" => a.bare = true,
+            "--av1" => a.codec = codec::Codec::Av1,
             "--window" => a.window = true,
             "--follow" => a.follow = true,
             "--replace" => a.replace = true,
@@ -159,7 +163,7 @@ fn draw(a: Args) -> Result<()> {
         if a.day {
             film.day(&setup);
         }
-        let take = studio::Take { film, camera, setup, ceiling: !a.bare, size: a.size.map(|s| s & !1), samples: a.samples.max(1), to: out, replace: a.replace };
+        let take = studio::Take { film, camera, setup, ceiling: !a.bare, size: a.size.map(|s| s & !1), samples: a.samples.max(1), to: out, replace: a.replace, codec: a.codec };
         let t = Instant::now();
         studio::shoot(&card, &stage, &take, |_, _, _| true)?;
         println!("{}: {} pictures in {:.0} s", take.to.display(), take.frames(), t.elapsed().as_secs_f32());

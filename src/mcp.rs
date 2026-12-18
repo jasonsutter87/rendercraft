@@ -116,6 +116,9 @@ struct FilmArgs {
     camera_points: Vec<CameraPoint>,
     #[serde(default)]
     light_points: Vec<LightPoint>,
+    /// pack an .mp4 as AV1 instead of H.264
+    #[serde(default)]
+    av1: bool,
 }
 
 #[derive(Deserialize)]
@@ -504,7 +507,8 @@ fn take(s: &mut Studio, a: FilmArgs, to: PathBuf) -> Result<Take> {
     let gif = crate::video::is_gif(&to);
     let size = size(a.shot.size, if gif { crate::video::GIF_SIZE } else { studio::DEFAULT_SIZE });
     let samples = a.shot.samples.unwrap_or(32).clamp(1, 1024);
-    let take = Take { film: f, camera: from, setup: lit, ceiling, size, samples, to, replace: a.shot.replace };
+    let codec = if a.av1 { crate::codec::Codec::Av1 } else { crate::codec::Codec::H264 };
+    let take = Take { film: f, camera: from, setup: lit, ceiling, size, samples, to, replace: a.shot.replace, codec };
     let work = [take.size[0], take.size[1], take.samples, take.frames()].map(u64::from).iter().product::<u64>();
     ensure!(work <= MOST_WORK, "that film would take far too long: make it smaller, shorter, or with fewer samples");
     Ok(take)
@@ -573,6 +577,7 @@ fn tools() -> Value {
         "seconds": number("how long it is, 1 to 60 (5 if not said)"),
         "move": { "type": "string", "enum": MOVES.map(|m| film::called(m.1)), "description": "a ready-made camera move" },
         "day": { "type": "boolean", "description": "a whole day goes by, from sunrise to night" },
+        "av1": { "type": "boolean", "description": "pack an .mp4 as AV1 (patent-free, smaller); the default is H.264, which plays everywhere" },
         "camera_points": { "type": "array", "description": "or where the camera is at some moments; it moves smoothly between them", "items": { "type": "object", "required": ["at"], "properties": join(&[&json!({ "at": number("seconds from the start") }), &camera]) } },
         "light_points": { "type": "array", "description": "or how it's lit at some moments", "items": { "type": "object", "required": ["at"], "properties": join(&[&json!({ "at": number("seconds from the start") }), &light]) } },
     });

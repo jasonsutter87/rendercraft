@@ -2,8 +2,8 @@
 //! one is [`codec::Codec`]. The packing of the file itself is here; the encoders are in [`codec`].
 //!
 //! Before you take the .mp4 part into a project of your own: RenderCraft's code is MIT licensed, but H.264 is a patented
-//! format, and neither that licence nor OpenH264's gives you any rights to those patents. See "H.264 and patents" in the
-//! README. AV1 is free of all that, and so is the .gif part.
+//! format, and that licence gives you no rights to those patents. See "H.264 and patents" in the README. AV1 is free of
+//! all that, and so is the .gif part.
 
 use crate::codec::{self, be32, boxed};
 use crate::safe;
@@ -237,7 +237,7 @@ mod tests {
         }
     }
 
-    /// The .gif side, and the H.264 side (which fetches Cisco's encoder, so it wants a network).
+    /// The .gif side, and the H.264 side (the system's own encoder — ffmpeg on Linux, so that CI job installs it).
     #[test]
     fn h264_and_gif_are_whole_or_not_there() {
         let keep = std::env::var_os("RENDERCRAFT_LOOK").map(PathBuf::from);
