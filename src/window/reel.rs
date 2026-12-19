@@ -32,6 +32,8 @@ pub(super) struct Filming {
     /// where the camera was before it was given a move
     pub(super) home: Option<Camera>,
     pub(super) gif: bool,
+    /// which encoder packs the MP4
+    pub(super) codec: crate::codec::Codec,
     pub(super) size: usize,
     pub(super) quality: usize,
 }

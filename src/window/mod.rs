@@ -5,7 +5,7 @@
 //! the panels are), `controls`, `lights_panel` and `save` (what's in them), `stage` (the picture), `lights` and `placing`
 //! (lights in the picture, and where they can go), `lens` (where things are on the screen), `reel` and `timeline` (films).
 
-use crate::{codec, video};
+use crate::video;
 use crate::setup::{self, Setup};
 use crate::sketch::Pen;
 use crate::studio::{self, Ask, Plain, Tell};
@@ -125,8 +125,6 @@ struct App {
     moving: bool,
     asked_for: [u32; 2],
     reel: Filming,
-    /// Cisco's, for .mp4: whether it may be used
-    encoder: bool,
     /// the file that's followed, and word that it changed
     followed: Option<(PathBuf, Receiver<()>)>,
     changed_there: bool,
@@ -180,7 +178,7 @@ impl App {
             art: Art::load(ctx), ask, told, name: None, opening: false, waiting: false, views: vec![], small: vec![], view: None,
             camera: Camera { eye: Vec3::ZERO, target: Vec3::Y, fov: 45.0, lens: 0.0, focus: None },
             sun: [135.0, 35.0], brighter: 0.0, lamps: true, dials: Dials::default(), pick: None, under: None, pointed: None, names: HashMap::new(), naming: None, keep: None, kept: Setup::default(), came: Setup::default(), find: String::new(), click: Click::Look, reveal: false, grab: None, update: Update::None, news, tell_news, tab: 0, haze: 0.0, model: None, roofless: false, ceiling: true, size: 1, quality: 1,
-            picture: None, progress: None, stopping: false, note: None, knows: false, changed: None, moving: false, asked_for: [0, 0], reel: Filming { quality: 1, ..Default::default() }, encoder: codec::allowed(), followed: None, changed_there: false, again: None, pen: Arc::default(), sketch: false, shown: None, asked: None, desk: Desk::default(), desk_kept: Desk::default(), opened: [None; 2],
+            picture: None, progress: None, stopping: false, note: None, knows: false, changed: None, moving: false, asked_for: [0, 0], reel: Filming { quality: 1, ..Default::default() }, followed: None, changed_there: false, again: None, pen: Arc::default(), sketch: false, shown: None, asked: None, desk: Desk::default(), desk_kept: Desk::default(), opened: [None; 2],
         }
     }
 

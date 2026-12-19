@@ -6,6 +6,9 @@ license = "MIT"
 repository = "https://github.com/jasonsutter87/rendercraft"
 description = "Realistic pictures from SketchCraft models"
 
+[workspace]
+members = ["codec"]
+
 [dependencies]
 anyhow = "1"
 glam = { version = "0.30", features = ["serde"] }
@@ -21,11 +24,10 @@ serde_json = "1"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 sha2 = "0.10"
 minisign-verify = "0.2"
-# (H.264 is patented: see "H.264 and patents" in the README before using this elsewhere. The encoder itself comes from
-# Cisco, see src/codec.rs: with the "source" feature it would be built in, and what's due for it would be ours)
-openh264 = { version = "0.9", default-features = false, features = ["libloading"] }
-bzip2 = "0.6"
 gif = "0.14"
+# The .mp4 encoders (AV1 built in, H.264 the OS's own way). A separate crate on purpose: rav1e's
+# generated code crashes rustc on windows-msvc when it shares this crate's codegen units.
+rendercraft-codec = { path = "codec" }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

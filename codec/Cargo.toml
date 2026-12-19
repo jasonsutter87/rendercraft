@@ -1,0 +1,28 @@
+[package]
+name = "rendercraft-codec"
+version = "0.2.0"
+edition = "2021"
+license = "MIT"
+description = "RenderCraft's .mp4 encoders (AV1 built in, H.264 the OS's own way)"
+
+# Kept a separate crate on purpose: rav1e's generated code crashes rustc when it shares the
+# main crate's codegen units on the windows-msvc target. On its own it compiles cleanly.
+
+[dependencies]
+anyhow = "1"
+image = { version = "0.25", default-features = false }
+serde = { version = "1", features = ["derive"] }
+# AV1: patent-free and built in. Pure Rust, so nothing to fetch and no build tools; "asm" is
+# left off on purpose, to keep it building everywhere.
+rav1e = { version = "0.8", default-features = false, features = ["threading"] }
+
+# H.264 the OS's own way, so nothing patented is bundled or fetched. macOS: VideoToolbox.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-video-toolbox = "0.3"
+objc2-core-media = "0.3"
+objc2-core-video = "0.3"
+objc2-core-foundation = "0.3"
+
+# H.264 the OS's own way (see above). Windows: Media Foundation.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_Foundation"] }
