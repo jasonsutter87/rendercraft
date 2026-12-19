@@ -147,14 +147,14 @@ fn look_at(clean: &[Vec3], sums: &Sums, dark: f32) -> Metered {
 
 /// How bright a scene is, from a small quick picture of it.
 pub fn meter(card: &Card, up: &Uploaded, camera: &Camera, light: &Light, size: [u32; 2]) -> Result<Metered> {
-    let mut quick = card.start(up, camera, light, &Shot { width: size[0].div_ceil(5), height: size[1].div_ceil(5), bounces: BOUNCES, cap: f32::MAX, seed: 1, time: 0.0 })?;
+    let mut quick = card.start(up, camera, light, &Shot { width: size[0].div_ceil(5), height: size[1].div_ceil(5), bounces: BOUNCES, cap: f32::MAX, seed: 1, time: 0.0, pano: false })?;
     quick.add(48)?;
     let sums = quick.sums()?;
     Ok(look_at(&sums.clean(), &sums, light.dark))
 }
 
 pub fn shot(size: [u32; 2], exposure: f32) -> Shot {
-    Shot { width: size[0], height: size[1], bounces: BOUNCES, cap: 12.0 / exposure, seed: 1, time: 0.0 }
+    Shot { width: size[0], height: size[1], bounces: BOUNCES, cap: 12.0 / exposure, seed: 1, time: 0.0, pano: false }
 }
 
 /// What to draw.
@@ -190,6 +190,52 @@ pub fn still(card: &Card, stage: &Stage, camera: &Camera, setup: &Setup, ceiling
     let mut job = card.start(up, camera, &light, &shot(size, by.exposure / setup.dials.loudest()))?;
     job.add(samples)?;
     Ok(develop(&job.sums()?, setup.brighter.exp2(), light.dark, Some(by), &setup.post))
+}
+
+/// A 360 panorama from where the camera stands: a 2:1 equirectangular picture of all around, so many pixels tall.
+pub fn panorama(card: &Card, stage: &Stage, camera: &Camera, setup: &Setup, height: u32, samples: u32) -> Result<RgbImage> {
+    let size = [height * 2, height];
+    let (scene, up) = stage.seen(camera, true);
+    let light = setup.light();
+    card.recoat(up, scene, &setup.coats)?;
+    card.relight(up, scene, &Dials::default())?;
+    // meter across the whole sphere, not just the forward view
+    let pano = |w: u32, h: u32, cap: f32| Shot { width: w, height: h, bounces: BOUNCES, cap, seed: 1, time: 0.0, pano: true };
+    let mut quick = card.start(up, camera, &Light { haze: 0.0, ..light.clone() }, &pano(256, 128, f32::MAX))?;
+    quick.add(48)?;
+    let qsums = quick.sums()?;
+    let by = look_at(&qsums.clean(), &qsums, light.dark);
+    card.relight(up, scene, &setup.dials)?;
+    let mut job = card.start(up, camera, &light, &pano(size[0], size[1], 12.0 / (by.exposure / setup.dials.loudest())))?;
+    job.add(samples)?;
+    Ok(develop(&job.sums()?, setup.brighter.exp2(), light.dark, Some(by), &setup.post))
+}
+
+/// Renders a panorama a few samples at a time, saying how far it's come, and writes the web page. `on(done)` returns false to stop.
+fn save_pano(card: &Card, stage: &Stage, pan: &Pan, mut on: impl FnMut(u32) -> bool) -> Result<bool> {
+    let (scene, up) = stage.seen(&pan.camera, pan.ceiling);
+    let light = pan.setup.light();
+    card.recoat(up, scene, &pan.setup.coats)?;
+    card.relight(up, scene, &Dials::default())?;
+    let pano = |w: u32, h: u32, cap: f32| Shot { width: w, height: h, bounces: BOUNCES, cap, seed: 1, time: 0.0, pano: true };
+    let mut quick = card.start(up, &pan.camera, &Light { haze: 0.0, ..light.clone() }, &pano(256, 128, f32::MAX))?;
+    quick.add(48)?;
+    let qsums = quick.sums()?;
+    let by = look_at(&qsums.clean(), &qsums, light.dark);
+    card.relight(up, scene, &pan.setup.dials)?;
+    let mut job = card.start(up, &pan.camera, &light, &pano(pan.height * 2, pan.height, 12.0 / (by.exposure / pan.setup.dials.loudest())))?;
+    let mut done = 0;
+    while done < pan.samples {
+        let n = (done / 2).clamp(2, 32).min(pan.samples - done);
+        job.add(n)?;
+        done += n;
+        if !on(done) {
+            return Ok(false);
+        }
+    }
+    let img = develop(&job.sums()?, pan.setup.brighter.exp2(), light.dark, Some(by), &pan.setup.post);
+    crate::pano::save(&img, &pan.to)?;
+    Ok(true)
 }
 
 /// A film to make.
@@ -344,10 +390,22 @@ pub enum Ask {
     Open(PathBuf),
     Draw(Box<Wish>),
     Film(Box<Take>),
+    /// a 360 panorama to save as a web page
+    Pano(Box<Pan>),
     /// never mind the picture that's being saved
     Stop,
     /// a good place for the sun, seen from here
     Sun { from: Camera, ceiling: bool },
+}
+
+/// A 360 panorama to make: where it's seen from, how it's lit, how tall (the width is twice), how clean, and where it goes.
+pub struct Pan {
+    pub camera: Camera,
+    pub setup: Setup,
+    pub ceiling: bool,
+    pub height: u32,
+    pub samples: u32,
+    pub to: PathBuf,
 }
 
 pub enum Tell {
@@ -467,6 +525,28 @@ fn hear(ask: Ask, card: &Card, stage: &mut Option<Stage>, wish: &mut Option<Wish
                 Err(e) => Tell::Trouble(format!("{e:#}")),
             });
             // (what was asked meanwhile)
+            for ask in then {
+                hear(ask, card, stage, wish, seen, asks, tell);
+            }
+        }
+        Ask::Pano(pan) => {
+            let Some(s) = stage else { return };
+            let mut then = vec![];
+            let done = save_pano(card, s, &pan, |done| {
+                loop {
+                    match then_stop(asks, &mut then) {
+                        Some(true) => return false,
+                        Some(false) => continue,
+                        None => break,
+                    }
+                }
+                tell(Tell::Saving { done, of: pan.samples })
+            });
+            tell(match done {
+                Ok(true) => Tell::Saved(pan.to.clone()),
+                Ok(false) => Tell::Stopped,
+                Err(e) => Tell::Trouble(format!("{e:#}")),
+            });
             for ask in then {
                 hear(ask, card, stage, wish, seen, asks, tell);
             }
@@ -722,6 +802,38 @@ mod tests {
         }
     }
 
+    /// A panorama is a 2:1 picture whose left and right edges meet, so it wraps all the way round with no seam.
+    #[test]
+    fn a_panorama_wraps_all_the_way_round() {
+        let Ok(card) = Card::open() else { return println!("no graphics card here") };
+        let stage = Stage::open(&card, Path::new("scene/room.sketchcraft"), None).unwrap();
+        let camera = stage.views[0].1.clone();
+        let setup = Setup { sun: [250.0, 28.0], lamps: true, ..Default::default() };
+        let img = panorama(&card, &stage, &camera, &setup, 128, 24).unwrap();
+        assert_eq!((img.width(), img.height()), (256, 128));
+        // the first and last columns are neighbours on the sphere, so they look about the same
+        let diff: f32 = (0..img.height())
+            .map(|y| img.get_pixel(0, y).0.iter().zip(&img.get_pixel(img.width() - 1, y).0).map(|(p, q)| (f32::from(*p) - f32::from(*q)).abs()).sum::<f32>())
+            .sum::<f32>()
+            / (img.height() * 3) as f32;
+        assert!(diff < 16.0, "the panorama's edges should meet, but the mean difference across them was {diff}");
+    }
+
+    /// Renders a panorama of the room and writes the web page beside it, under RENDERCRAFT_PANO, to open and look around.
+    #[test]
+    #[ignore = "writes a panorama to look at; run with --ignored and RENDERCRAFT_PANO set"]
+    fn panorama_to_look_at() {
+        let Some(dir) = std::env::var_os("RENDERCRAFT_PANO").map(PathBuf::from) else { return };
+        let Ok(card) = Card::open() else { return println!("no graphics card here") };
+        std::fs::create_dir_all(&dir).unwrap();
+        let stage = Stage::open(&card, Path::new("scene/room.sketchcraft"), None).unwrap();
+        let camera = stage.views[0].1.clone();
+        let setup = Setup { sun: [250.0, 28.0], lamps: true, ..Default::default() };
+        let img = panorama(&card, &stage, &camera, &setup, 1024, 128).unwrap();
+        img.save(dir.join("pano.png")).unwrap();
+        crate::pano::save(&img, &dir.join("pano.html")).unwrap();
+    }
+
     /// Water ripples drift with the time, so the same view a moment later is not the same picture.
     #[test]
     fn water_ripples_move_with_time() {
@@ -733,7 +845,7 @@ mod tests {
         card.recoat(up, scene, &setup.coats).unwrap();
         let light = setup.light();
         let frame = |time: f32| {
-            let mut job = card.start(up, &camera, &light, &Shot { width: 240, height: 135, bounces: 6, cap: f32::MAX, seed: 1, time }).unwrap();
+            let mut job = card.start(up, &camera, &light, &Shot { width: 240, height: 135, bounces: 6, cap: f32::MAX, seed: 1, time, pano: false }).unwrap();
             job.add(24).unwrap();
             job.sums().unwrap().clean()
         };

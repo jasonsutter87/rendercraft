@@ -10,6 +10,7 @@ mod look;
 mod materials;
 mod mcp;
 mod model;
+mod pano;
 mod rooms;
 mod safe;
 mod setup;

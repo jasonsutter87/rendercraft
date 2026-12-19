@@ -194,6 +194,8 @@ pub struct Shot {
     pub seed: u32,
     /// seconds, for things that move while a film plays: water ripples drift with it
     pub time: f32,
+    /// a 360 panorama (equirectangular) instead of an ordinary view; the width should be twice the height
+    pub pano: bool,
 }
 
 /// Every sample so far, added up for each pixel.

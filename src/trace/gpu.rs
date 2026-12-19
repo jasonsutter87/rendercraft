@@ -268,7 +268,7 @@ impl Card {
         let right = fwd.cross(if fwd.cross(Vec3::Z).length() < 1e-3 { Vec3::Y } else { Vec3::Z }).normalize();
         let up_ = right.cross(fwd);
         let fixed = vec![
-            v4(camera.eye, (camera.fov.to_radians() * 0.5).tan()),
+            v4(camera.eye, if shot.pano { -1.0 } else { (camera.fov.to_radians() * 0.5).tan() }),
             v4(fwd, w as f32 / h as f32),
             v4(right, 0.0),
             v4(up_, light.sky),
@@ -362,7 +362,7 @@ mod tests {
             }
         }
         let up = card.upload(&Scene { bvh: Bvh::build(tris), lamps, things: vec![], lamp_of: vec![], sketch: Default::default(), fixtures: vec![], part_of: vec![], corners, mats, paint: vec![], pictures: vec![] }).unwrap();
-        let mut job = card.start(&up, &camera, &light, &Shot { width: 32, height: 32, bounces: 40, cap: f32::MAX, seed: 1, time: 0.0 }).unwrap();
+        let mut job = card.start(&up, &camera, &light, &Shot { width: 32, height: 32, bounces: 40, cap: f32::MAX, seed: 1, time: 0.0, pano: false }).unwrap();
         job.add(256).unwrap();
         let s = job.sums().unwrap();
         s.light.iter().sum::<Vec3>() / (s.light.len() as f32 * s.samples as f32)
@@ -422,7 +422,7 @@ mod tests {
         let cam = Camera { eye: Vec3::new(0.0, 0.0, 2.0), target: Vec3::ZERO, fov: 40.0, lens: 0.0, focus: None };
         let light = even_sky(std::f32::consts::PI);
         let mean = |up: &Uploaded| {
-            let mut job = card.start(up, &cam, &light, &Shot { width: 16, height: 16, bounces: 3, cap: f32::MAX, seed: 1, time: 0.0 }).unwrap();
+            let mut job = card.start(up, &cam, &light, &Shot { width: 16, height: 16, bounces: 3, cap: f32::MAX, seed: 1, time: 0.0, pano: false }).unwrap();
             job.add(64).unwrap();
             let s = job.sums().unwrap();
             s.light.iter().sum::<Vec3>() / (s.light.len() as f32 * s.samples as f32)

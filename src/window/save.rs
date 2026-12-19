@@ -1,6 +1,6 @@
 //! Saving a picture or a film, and saying how it went.
 
-use crate::studio::{Ask, Take, Wish};
+use crate::studio::{Ask, Pan, Take, Wish};
 use crate::style::{self, button, colours, strong, WIDE};
 use crate::trace::Dials;
 use eframe::egui::{self, RichText, Sense};
@@ -63,6 +63,20 @@ impl App {
         }
     }
 
+    /// The height of a saved panorama; it is twice as wide, so it wraps the whole way round.
+    const PANO_HEIGHT: u32 = 2048;
+
+    fn save_pano(&mut self) {
+        let name = self.name.clone().unwrap_or_default();
+        if let Some(to) = rfd::FileDialog::new().set_file_name(format!("{name}-360.html")).add_filter("Web page", &["html"]).save_file() {
+            let to = if to.extension().is_some_and(|e| e.eq_ignore_ascii_case("html")) { to } else { PathBuf::from(format!("{}.html", to.display())) };
+            let samples = QUALITIES[self.quality].1;
+            let pan = Pan { camera: self.camera.clone(), setup: self.setup(), ceiling: self.ceiling, height: Self::PANO_HEIGHT, samples, to };
+            (self.progress, self.note, self.changed) = (Some((0, samples, Instant::now())), None, None);
+            let _ = self.ask.send(Ask::Pano(Box::new(pan)));
+        }
+    }
+
     /// At the foot of the controls: saving, and how it went.
     pub(super) fn finish(&mut self, ui: &mut egui::Ui) {
         let c = colours(ui);
@@ -99,8 +113,17 @@ impl App {
                 self.stopping = true;
                 let _ = self.ask.send(Ask::Stop);
             }
-        } else if ui.add_enabled_ui(!self.waiting, |ui| button(ui, Some(&self.art.save), if self.reel.on { "Save video" } else { "Save picture" }, true, Some(WIDE))).inner.clicked() {
-            if self.reel.on { self.save_film() } else { self.save() }
+        } else {
+            if ui.add_enabled_ui(!self.waiting, |ui| button(ui, Some(&self.art.save), if self.reel.on { "Save video" } else { "Save picture" }, true, Some(WIDE))).inner.clicked() {
+                if self.reel.on { self.save_film() } else { self.save() }
+            }
+            // a 360 panorama from where you stand, as a web page to open or share
+            if !self.reel.on {
+                ui.add_space(4.0);
+                if ui.add_enabled_ui(!self.waiting, |ui| style::says(button(ui, None, "Save 360° panorama", false, Some(WIDE)), "A spot to stand in and look all around — a web page to open or share, ready for a headset.")).inner.clicked() {
+                    self.save_pano();
+                }
+            }
         }
     }
 }
