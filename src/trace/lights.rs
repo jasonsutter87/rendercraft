@@ -384,7 +384,7 @@ mod tests {
                     }
                 }
             }
-            Scene { bvh: Bvh::build(tris), lamps: vec![], things: vec![0; 12], lamp_of: vec![], sketch: Default::default(), fixtures: vec![], part_of: vec![u32::MAX; 12], corners, mats: vec![Mat { color, ..Default::default() }], pictures: vec![] }
+            Scene { bvh: Bvh::build(tris), lamps: vec![], things: vec![0; 12], lamp_of: vec![], sketch: Default::default(), fixtures: vec![], part_of: vec![u32::MAX; 12], corners, mats: vec![Mat { color, ..Default::default() }], paint: vec![None], pictures: vec![] }
         };
         let ray = [Vec3::new(0.11, -1.0, 1.09), Vec3::Y];
         let (tris, paper) = shade(&boxed(Vec3::splat(0.8)), ray).unwrap();

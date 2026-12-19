@@ -2,7 +2,7 @@
 //! screen, and Windows stops one that is busy for 2 seconds). Grown from SketchCraft's pt/gpu.rs.
 
 use super::lights::{self, Dials, MOST_OWN};
-use super::{Camera, Kind, Lamp, Light, Mat, Scene, Shot, Sums};
+use super::{Camera, Coats, Kind, Lamp, Light, Mat, Scene, Shot, Sums};
 use anyhow::{bail, ensure, Context, Result};
 use glam::{Vec3, Vec4};
 use std::cell::{Cell, RefCell};
@@ -36,6 +36,8 @@ pub struct Uploaded {
     bare: Cell<u32>,
     /// how the lights are set
     dials: RefCell<Dials>,
+    /// which materials a person has changed
+    coats: RefCell<Coats>,
     /// triangles that are made of something else for now: shades with a bulb put in
     shades: RefCell<Vec<usize>>,
 }
@@ -186,7 +188,32 @@ impl Card {
         let st = wgpu::BufferUsages::STORAGE;
         let tables = [self.buffer(&bytes(&nodes), st)?, self.buffer(&bytes(&tris), st)?, self.buffer(&bytes(&corners), st)?, self.buffer(&bytes(&mats), st)?, self.buffer(&texels, st)?];
         self.fine()?;
-        Ok(Uploaded { tables, triangles: s.bvh.tris.len() as u32, lamps: [Cell::new(lamps), Cell::new(lamps_at)], bare: Cell::new(0), dials: Default::default(), shades: Default::default() })
+        Ok(Uploaded { tables, triangles: s.bvh.tris.len() as u32, lamps: [Cell::new(lamps), Cell::new(lamps_at)], bare: Cell::new(0), dials: Default::default(), coats: Default::default(), shades: Default::default() })
+    }
+
+    /// Puts a person's changed materials over a scene that's already on the card. Only the rows that differ are rewritten,
+    /// so a nudged slider shows at once; a material no longer changed goes back to how the program had it. The lights
+    /// (`relight`) write their own rows, which are never any a person can paint, so the two don't tread on each other.
+    pub fn recoat(&self, up: &Uploaded, s: &Scene, to: &Coats) -> Result<()> {
+        if *up.coats.borrow() == *to {
+            return Ok(());
+        }
+        let was = up.coats.borrow().clone();
+        let table = &up.tables[3];
+        for (i, (m, id)) in s.mats.iter().zip(&s.paint).enumerate() {
+            let Some(id) = id else { continue };
+            let (now, before) = (to.get(id), was.get(id));
+            if now == before {
+                continue;
+            }
+            let mut m = m.clone();
+            if let Some(c) = now {
+                c.apply(&mut m);
+            }
+            self.queue.write_buffer(table, i as u64 * 64, &bytes(&mat_rows(&m, places(s))));
+        }
+        *up.coats.borrow_mut() = to.clone();
+        self.fine()
     }
 
     /// Sets the lights of a scene that's already there.
@@ -334,7 +361,7 @@ mod tests {
                 corners.push(Corners { normals: [e1.cross(e2).normalize(); 3], uv: Default::default() });
             }
         }
-        let up = card.upload(&Scene { bvh: Bvh::build(tris), lamps, things: vec![], lamp_of: vec![], sketch: Default::default(), fixtures: vec![], part_of: vec![], corners, mats, pictures: vec![] }).unwrap();
+        let up = card.upload(&Scene { bvh: Bvh::build(tris), lamps, things: vec![], lamp_of: vec![], sketch: Default::default(), fixtures: vec![], part_of: vec![], corners, mats, paint: vec![], pictures: vec![] }).unwrap();
         let mut job = card.start(&up, &camera, &light, &Shot { width: 32, height: 32, bounces: 40, cap: f32::MAX, seed: 1 }).unwrap();
         job.add(256).unwrap();
         let s = job.sums().unwrap();

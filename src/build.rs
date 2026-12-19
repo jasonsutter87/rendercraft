@@ -412,14 +412,26 @@ impl Triangles {
     }
 }
 
+/// The name a person would know a material by, to put a coat on it: its own name, or the colour it is when it has none
+/// ("#bfd1d4"). The same surface always gives the same name, so a coat stays with it from one opening to the next.
+pub fn coat_id(material: &str, color: [f32; 3]) -> String {
+    if material.trim().is_empty() {
+        let v = |c: f32| (c.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+        format!("#{:02x}{:02x}{:02x}", v(color[0]), v(color[1]), v(color[2]))
+    } else {
+        material.to_string()
+    }
+}
+
 /// Something to stand on: grass round a building, a plain floor under anything smaller. `lo` and `hi`: what it's all in.
-fn add_ground(lo: DVec3, hi: DVec3, pics: &mut Pictures, mats: &mut Vec<Mat>, out: &mut Triangles) {
+fn add_ground(lo: DVec3, hi: DVec3, pics: &mut Pictures, mats: &mut Vec<Mat>, paint: &mut Vec<Option<String>>, out: &mut Triangles) {
     let grass = (hi - lo).truncate().max_element() > 6.0;
     let g = materials::ground(grass);
     let picture = pics.make("ground".into(), |_| g.grain.as_ref().and_then(|g| g.load()));
     let size = g.grain.as_ref().map_or([1.0; 2], |g| g.size);
     let normal_map = picture.filter(|_| g.depth > 0.0).and_then(|p| pics.make("ground (bumps)".into(), |all| Some(materials::bumps(&all[p as usize], size, g.depth))));
     mats.push(Mat { color: materials::ground_color(grass) * if picture.is_some() { materials::GRAIN_TOP } else { 1.0 }, rough: g.rough, picture, normal_map, ..Default::default() });
+    paint.push(None);
     // (just under the model, whose own floor may be as low)
     let m = ((lo + hi) * 0.5).with_z(lo.z - 0.002);
     let at = |x: f64, y: f64| m + DVec3::new(x, y, 0.0) * GROUND;
@@ -432,6 +444,7 @@ fn add_ground(lo: DVec3, hi: DVec3, pics: &mut Pictures, mats: &mut Vec<Mat>, ou
 pub fn scene(from: &model::Scene) -> Scene {
     let mut pics = Pictures::default();
     let mut mats = Vec::new();
+    let mut paint: Vec<Option<String>> = Vec::new();
     let mut by_look = HashMap::new();
     let mut out = Triangles::default();
 
@@ -457,6 +470,8 @@ pub fn scene(from: &model::Scene) -> Scene {
         let (i, ours) = *by_look.entry((name, s.color.map(f32::to_bits), kind, thin, floor, shines)).or_insert_with(|| {
             let (m, lay) = mat(s, kind, thin, floor, from, &mut pics);
             mats.push(Mat { fixture: shines, ..m });
+            // a light is changed in the lights, not here; everything else a person can paint
+            paint.push(shines.is_none().then(|| coat_id(name, s.color)));
             (mats.len() as u32 - 1, lay)
         });
         let ours = ours.map(|l| lay_on(&l, s));
@@ -480,7 +495,7 @@ pub fn scene(from: &model::Scene) -> Scene {
     }
     let (lo, hi) = span(from.surfaces.iter().flat_map(|s| &s.outer));
     if lo.is_finite() {
-        add_ground(lo, hi, &mut pics, &mut mats, &mut out);
+        add_ground(lo, hi, &mut pics, &mut mats, &mut paint, &mut out);
     }
     let (mut lamps, mut lamp_of): (Vec<Lamp>, Vec<u32>) = bulbs(from, &parts, &mouths).into_iter().unzip();
     for t in &out.tris {
@@ -491,5 +506,5 @@ pub fn scene(from: &model::Scene) -> Scene {
         }
     }
     let Triangles { tris, corners, things, part_of } = out;
-    Scene { lamps, lamp_of, fixtures, part_of, bvh: Bvh::build(tris), things, corners, mats, pictures: pics.list, sketch }
+    Scene { lamps, lamp_of, fixtures, part_of, bvh: Bvh::build(tris), things, corners, mats, paint, pictures: pics.list, sketch }
 }

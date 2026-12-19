@@ -10,7 +10,7 @@ use crate::setup::{self, Setup};
 use crate::sketch::Pen;
 use crate::studio::{self, Ask, Plain, Tell};
 use crate::style::{self, colours, Art};
-use crate::trace::{Camera, Dials, Scene};
+use crate::trace::{Camera, Coats, Dials, Scene};
 use desk::{Desk, CONTROLS, TIMELINE};
 use eframe::egui::{self, TextureHandle};
 use follow::Again;
@@ -33,6 +33,7 @@ mod follow;
 mod lens;
 mod lights;
 mod lights_panel;
+mod materials;
 mod placing;
 mod reel;
 mod save;
@@ -90,6 +91,13 @@ struct App {
     /// the model's lights that were given a name, and the one being given one now
     names: HashMap<u64, String>,
     naming: Option<(Pick, String)>,
+    /// the materials a person has changed, the one that's picked (by its name in the scene), and the one being renamed
+    coats: Coats,
+    paint: Option<String>,
+    mat_naming: Option<(String, String)>,
+    /// what the materials list is narrowed to, and that it should show the one that's picked
+    mat_find: String,
+    mat_reveal: bool,
     /// where this model's setup is kept, the last one kept, and how the model came
     keep: Option<PathBuf>,
     kept: Setup,
@@ -177,7 +185,7 @@ impl App {
         App {
             art: Art::load(ctx), ask, told, name: None, opening: false, waiting: false, views: vec![], small: vec![], view: None,
             camera: Camera { eye: Vec3::ZERO, target: Vec3::Y, fov: 45.0, lens: 0.0, focus: None },
-            sun: [135.0, 35.0], brighter: 0.0, lamps: true, dials: Dials::default(), pick: None, under: None, pointed: None, names: HashMap::new(), naming: None, keep: None, kept: Setup::default(), came: Setup::default(), find: String::new(), click: Click::Look, reveal: false, grab: None, update: Update::None, news, tell_news, tab: 0, haze: 0.0, model: None, roofless: false, ceiling: true, size: 1, quality: 1,
+            sun: [135.0, 35.0], brighter: 0.0, lamps: true, dials: Dials::default(), pick: None, under: None, pointed: None, names: HashMap::new(), naming: None, coats: Coats::default(), paint: None, mat_naming: None, mat_find: String::new(), mat_reveal: false, keep: None, kept: Setup::default(), came: Setup::default(), find: String::new(), click: Click::Look, reveal: false, grab: None, update: Update::None, news, tell_news, tab: 0, haze: 0.0, model: None, roofless: false, ceiling: true, size: 1, quality: 1,
             picture: None, progress: None, stopping: false, note: None, knows: false, changed: None, moving: false, asked_for: [0, 0], reel: Filming { quality: 1, ..Default::default() }, followed: None, changed_there: false, again: None, pen: Arc::default(), sketch: false, shown: None, asked: None, desk: Desk::default(), desk_kept: Desk::default(), opened: [None; 2],
         }
     }

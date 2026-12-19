@@ -23,14 +23,18 @@ impl App {
                     self.turn_film(film == 1);
                 }
                 ui.horizontal(|ui| {
-                    style::tabs(ui, &mut self.tab, &["Scene", "Lights"]);
+                    style::tabs(ui, &mut self.tab, &["Scene", "Lights", "Materials"]);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.panel_menu(ui, CONTROLS));
                 });
             });
             ui.add(egui::Separator::default().spacing(0.0));
             let tab = self.tab;
             egui::ScrollArea::vertical().id_salt(("page", tab)).auto_shrink(false).show(ui, |ui| {
-                egui::Frame::NONE.inner_margin(pad(EDGE, 4.0)).show(ui, |ui| ui.add_enabled_ui(!self.saving(), |ui| if tab == 1 { self.lights_page(ui) } else { self.controls(ui) }));
+                egui::Frame::NONE.inner_margin(pad(EDGE, 4.0)).show(ui, |ui| ui.add_enabled_ui(!self.saving(), |ui| match tab {
+                    1 => self.lights_page(ui),
+                    2 => self.materials_page(ui),
+                    _ => self.controls(ui),
+                }));
             });
         });
     }
