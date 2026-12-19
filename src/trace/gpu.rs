@@ -2,7 +2,7 @@
 //! screen, and Windows stops one that is busy for 2 seconds). Grown from SketchCraft's pt/gpu.rs.
 
 use super::lights::{self, Dials, MOST_OWN};
-use super::{Camera, Kind, Lamp, Light, Mat, Scene, Shot, Sums};
+use super::{Camera, Coats, Kind, Lamp, Light, Mat, Scene, Shot, Sums};
 use anyhow::{bail, ensure, Context, Result};
 use glam::{Vec3, Vec4};
 use std::cell::{Cell, RefCell};
@@ -36,6 +36,8 @@ pub struct Uploaded {
     bare: Cell<u32>,
     /// how the lights are set
     dials: RefCell<Dials>,
+    /// which materials a person has changed
+    coats: RefCell<Coats>,
     /// triangles that are made of something else for now: shades with a bulb put in
     shades: RefCell<Vec<usize>>,
 }
@@ -90,7 +92,7 @@ fn mat_rows(m: &Mat, of: usize) -> [[f32; 4]; 4] {
         Kind::Glass => 1,
         Kind::Light => 2,
     };
-    [v4(m.color, m.rough), [m.metal, bits(kind), pic(m.picture), m.bumps], [pic(m.rough_map), pic(m.metal_map), pic(m.normal_map), m.through], [m.sheen, m.glow, 0.0, 0.0]]
+    [v4(m.color, m.rough), [m.metal, bits(kind), pic(m.picture), m.bumps], [pic(m.rough_map), pic(m.metal_map), pic(m.normal_map), m.through], [m.sheen, m.glow, m.ripple, 0.0]]
 }
 
 /// The lamps that shine, as the shader reads them, and how many.
@@ -186,7 +188,32 @@ impl Card {
         let st = wgpu::BufferUsages::STORAGE;
         let tables = [self.buffer(&bytes(&nodes), st)?, self.buffer(&bytes(&tris), st)?, self.buffer(&bytes(&corners), st)?, self.buffer(&bytes(&mats), st)?, self.buffer(&texels, st)?];
         self.fine()?;
-        Ok(Uploaded { tables, triangles: s.bvh.tris.len() as u32, lamps: [Cell::new(lamps), Cell::new(lamps_at)], bare: Cell::new(0), dials: Default::default(), shades: Default::default() })
+        Ok(Uploaded { tables, triangles: s.bvh.tris.len() as u32, lamps: [Cell::new(lamps), Cell::new(lamps_at)], bare: Cell::new(0), dials: Default::default(), coats: Default::default(), shades: Default::default() })
+    }
+
+    /// Puts a person's changed materials over a scene that's already on the card. Only the rows that differ are rewritten,
+    /// so a nudged slider shows at once; a material no longer changed goes back to how the program had it. The lights
+    /// (`relight`) write their own rows, which are never any a person can paint, so the two don't tread on each other.
+    pub fn recoat(&self, up: &Uploaded, s: &Scene, to: &Coats) -> Result<()> {
+        if *up.coats.borrow() == *to {
+            return Ok(());
+        }
+        let was = up.coats.borrow().clone();
+        let table = &up.tables[3];
+        for (i, (m, id)) in s.mats.iter().zip(&s.paint).enumerate() {
+            let Some(id) = id else { continue };
+            let (now, before) = (to.get(id), was.get(id));
+            if now == before {
+                continue;
+            }
+            let mut m = m.clone();
+            if let Some(c) = now {
+                c.apply(&mut m);
+            }
+            self.queue.write_buffer(table, i as u64 * 64, &bytes(&mat_rows(&m, places(s))));
+        }
+        *up.coats.borrow_mut() = to.clone();
+        self.fine()
     }
 
     /// Sets the lights of a scene that's already there.
@@ -241,15 +268,15 @@ impl Card {
         let right = fwd.cross(if fwd.cross(Vec3::Z).length() < 1e-3 { Vec3::Y } else { Vec3::Z }).normalize();
         let up_ = right.cross(fwd);
         let fixed = vec![
-            v4(camera.eye, (camera.fov.to_radians() * 0.5).tan()),
+            v4(camera.eye, if shot.pano { -1.0 } else { (camera.fov.to_radians() * 0.5).tan() }),
             v4(fwd, w as f32 / h as f32),
             v4(right, 0.0),
             v4(up_, light.sky),
             v4(light.sun.normalize(), (light.sun_size.to_radians() * 0.5).cos()),
             v4(light.sun_strength, shot.cap),
-            [light.air, light.haze, 0.0, 0.0],
+            [light.air, light.haze, shot.time, light.clouds],
         ];
-        let lens = [camera.lens, camera.focus.unwrap_or(camera.eye.distance(camera.target)).max(0.01), 0.0, bits(up.triangles)];
+        let lens = [camera.lens, camera.focus.unwrap_or(camera.eye.distance(camera.target)).max(0.01), light.grey, bits(up.triangles)];
         let fixed = [fixed, vec![lens, [bits(if light.lamps { up.lamps[0].get() } else { 0 }), bits(up.lamps[1].get()), light.dark, bits(if light.lamps { up.bare.get() } else { 0 })]]].concat();
         self.fine()?;
         Ok(Job { card: self, group, params, sums, back, fixed, shot: shot.clone(), samples: 0, pace: 20_000.0 })
@@ -320,7 +347,7 @@ impl Job<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Bvh, Corners, Mat, Tri};
+    use super::super::{Bvh, Coat, Corners, Mat, Tri};
     use super::*;
 
     /// What a camera in the middle of a closed white box, or over a sheet, sees on average. Says nothing without a card.
@@ -334,8 +361,8 @@ mod tests {
                 corners.push(Corners { normals: [e1.cross(e2).normalize(); 3], uv: Default::default() });
             }
         }
-        let up = card.upload(&Scene { bvh: Bvh::build(tris), lamps, things: vec![], lamp_of: vec![], sketch: Default::default(), fixtures: vec![], part_of: vec![], corners, mats, pictures: vec![] }).unwrap();
-        let mut job = card.start(&up, &camera, &light, &Shot { width: 32, height: 32, bounces: 40, cap: f32::MAX, seed: 1 }).unwrap();
+        let up = card.upload(&Scene { bvh: Bvh::build(tris), lamps, things: vec![], lamp_of: vec![], sketch: Default::default(), fixtures: vec![], part_of: vec![], corners, mats, paint: vec![], pictures: vec![] }).unwrap();
+        let mut job = card.start(&up, &camera, &light, &Shot { width: 32, height: 32, bounces: 40, cap: f32::MAX, seed: 1, time: 0.0, pano: false }).unwrap();
         job.add(256).unwrap();
         let s = job.sums().unwrap();
         s.light.iter().sum::<Vec3>() / (s.light.len() as f32 * s.samples as f32)
@@ -374,5 +401,39 @@ mod tests {
         let bulb = |z: f32| seen(&card, mats.clone(), &[floor], vec![Lamp::Ball { at: Vec3::Z * z, radius: 0.01, light: Vec3::ONE }], cam(), even_sky(0.0)).x;
         let (near, far) = (bulb(2.0), bulb(4.0));
         assert!((near / far - 4.0).abs() < 0.15 && (near - 0.5 / std::f32::consts::PI / 4.0).abs() < 0.004, "{near} at 2 m, {far} at 4 m");
+    }
+
+    /// A coat changes just its material's rows on the card, at once, and putting it back leaves it as it was. Raw light is
+    /// read, before any exposure, so a real change can't be hidden by the picture adapting to it.
+    #[test]
+    fn a_coat_changes_a_material_on_the_card() {
+        let Ok(card) = Card::open() else { return println!("no graphics card here: not tested") };
+        let (a, e1, e2) = (Vec3::new(-50.0, -50.0, 0.0), Vec3::new(100.0, 0.0, 0.0), Vec3::new(0.0, 100.0, 0.0));
+        let (mut tris, mut corners) = (vec![], vec![]);
+        for (e1, e2) in [(e1, e1 + e2), (e1 + e2, e2)] {
+            tris.push(Tri { a, e1, e2, mat: 0, id: corners.len() as u32 });
+            corners.push(Corners { normals: [Vec3::Z; 3], uv: Default::default() });
+        }
+        let scene = Scene {
+            bvh: Bvh::build(tris), lamps: vec![], things: vec![0; 2], lamp_of: vec![], sketch: Default::default(), fixtures: vec![], part_of: vec![NONE; 2],
+            corners, mats: vec![Mat { color: Vec3::splat(0.5), rough: 1.0, ..Default::default() }], paint: vec![Some("floor".into())], pictures: vec![],
+        };
+        let up = card.upload(&scene).unwrap();
+        let cam = Camera { eye: Vec3::new(0.0, 0.0, 2.0), target: Vec3::ZERO, fov: 40.0, lens: 0.0, focus: None };
+        let light = even_sky(std::f32::consts::PI);
+        let mean = |up: &Uploaded| {
+            let mut job = card.start(up, &cam, &light, &Shot { width: 16, height: 16, bounces: 3, cap: f32::MAX, seed: 1, time: 0.0, pano: false }).unwrap();
+            job.add(64).unwrap();
+            let s = job.sums().unwrap();
+            s.light.iter().sum::<Vec3>() / (s.light.len() as f32 * s.samples as f32)
+        };
+        let coat = |c: Coat| Coats { set: [("floor".to_string(), c)].into() };
+        let before = mean(&up);
+        card.recoat(&up, &scene, &coat(Coat { color: Some(Vec3::new(1.0, 0.0, 0.0)), glow: Some(6.0), ..Default::default() })).unwrap();
+        let red = mean(&up);
+        assert!(red.x > before.x + 0.2 && red.x > red.z * 4.0, "a red glow should show: {before} -> {red}");
+        card.recoat(&up, &scene, &Coats::default()).unwrap();
+        let back = mean(&up);
+        assert!((back - before).length() < 0.03, "putting it back: {before} -> {back}");
     }
 }

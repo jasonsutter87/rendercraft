@@ -10,6 +10,7 @@ mod look;
 mod materials;
 mod mcp;
 mod model;
+mod pano;
 mod rooms;
 mod safe;
 mod setup;
@@ -23,6 +24,7 @@ mod surfaces;
 mod trace;
 mod update;
 mod video;
+mod weather;
 mod window;
 
 use anyhow::{bail, ensure, Context, Result};
@@ -174,7 +176,7 @@ fn draw(a: Args) -> Result<()> {
     let by = studio::meter(&card, up, &camera, &light, a.size)?;
     let mut job = card.start(up, &camera, &light, &studio::shot(a.size, by.exposure))?;
     job.add(a.samples.max(1))?;
-    safe::picture(&studio::develop(&job.sums()?, a.exposure, light.dark, None), &out, a.replace)?;
+    safe::picture(&studio::develop(&job.sums()?, a.exposure, light.dark, None, &Default::default()), &out, a.replace)?;
     println!("{} in {:.0} s", out.display(), t.elapsed().as_secs_f32());
     Ok(())
 }

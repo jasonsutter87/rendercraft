@@ -23,14 +23,18 @@ impl App {
                     self.turn_film(film == 1);
                 }
                 ui.horizontal(|ui| {
-                    style::tabs(ui, &mut self.tab, &["Scene", "Lights"]);
+                    style::tabs(ui, &mut self.tab, &["Scene", "Lights", "Materials"]);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.panel_menu(ui, CONTROLS));
                 });
             });
             ui.add(egui::Separator::default().spacing(0.0));
             let tab = self.tab;
             egui::ScrollArea::vertical().id_salt(("page", tab)).auto_shrink(false).show(ui, |ui| {
-                egui::Frame::NONE.inner_margin(pad(EDGE, 4.0)).show(ui, |ui| ui.add_enabled_ui(!self.saving(), |ui| if tab == 1 { self.lights_page(ui) } else { self.controls(ui) }));
+                egui::Frame::NONE.inner_margin(pad(EDGE, 4.0)).show(ui, |ui| ui.add_enabled_ui(!self.saving(), |ui| match tab {
+                    1 => self.lights_page(ui),
+                    2 => self.materials_page(ui),
+                    _ => self.controls(ui),
+                }));
             });
         });
     }
@@ -48,7 +52,41 @@ impl App {
         ui.set_width(WIDE);
         self.views_and_lens(ui);
         self.time_of_day(ui);
+        self.weather_controls(ui);
+        self.look_controls(ui);
         self.output(ui);
+    }
+
+    /// The sky to pick: clear, a few clouds, cloudy or overcast. Both the sky and the light change to match.
+    fn weather_controls(&mut self, ui: &mut egui::Ui) {
+        heading(ui, "Weather");
+        ui.add_space(2.0);
+        let now = self.weather.nearest();
+        ui.horizontal_wrapped(|ui| {
+            for (i, (name, w)) in crate::weather::SKIES.iter().enumerate() {
+                if style::says(button(ui, None, name, i == now, None), "The sky and the light in the scene change to match.").clicked() {
+                    self.weather = *w;
+                    self.touch(true);
+                }
+            }
+        });
+    }
+
+    /// Finishing touches over the picture, changing nothing in the scene: warmth, contrast, a gentle bloom.
+    fn look_controls(&mut self, ui: &mut egui::Ui) {
+        heading(ui, "Look");
+        ui.add_space(2.0);
+        let mut moved = false;
+        moved |= slider(ui, "Warmth", &mut self.post.warmth, -1.0..=1.0, 0.02, |v| if v.abs() < 0.03 { "Neutral".into() } else if v > 0.0 { format!("Warm {:.0}%", v * 100.0) } else { format!("Cool {:.0}%", -v * 100.0) });
+        moved |= slider(ui, "Contrast", &mut self.post.contrast, -1.0..=1.0, 0.02, signed);
+        moved |= slider(ui, "Bloom", &mut self.post.bloom, 0.0..=1.0, 0.01, |v| if v < 0.005 { "Off".into() } else { format!("{:.0}%", v * 100.0) });
+        if moved {
+            self.touch(true);
+        }
+        if !self.post.neutral() && style::says(button(ui, None, "Reset the look", false, Some(WIDE)), "Warmth, contrast and bloom back to the middle").clicked() {
+            self.post = Default::default();
+            self.touch(false);
+        }
     }
 
     /// The views the model came with, and how wide the lens is.
