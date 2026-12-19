@@ -24,13 +24,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - uses: dtolnay/rust-toolchain@263313d2989f864a2b8613f97277288638e7d8f8 # rust 1.99.1 (its version branch)
-      # rustc 1.99.1 crashes (STATUS_ILLEGAL_INSTRUCTION) codegen-ing the release crate for
-      # windows-msvc with rav1e in the graph; 1.98.0 doesn't, so Windows builds on it for now.
-      - name: On Windows, build with rustc 1.98.0 (1.99.1 miscompiles the crate for windows-msvc)
-        if: runner.os == 'Windows'
-        run: |
-          rustup toolchain install 1.98.0 --profile minimal --no-self-update
-          rustup override set 1.98.0
       - name: A stand-in for a graphics card, and ffmpeg for the H.264 encoder
         if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -yq mesa-vulkan-drivers ffmpeg
