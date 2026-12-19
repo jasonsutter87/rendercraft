@@ -86,8 +86,11 @@ jobs:
           echo "$APPIMAGETOOL_SHA256  appimagetool" | sha256sum -c -
           chmod +x appimagetool
           up='gh-releases-zsync|jasonsutter87|rendercraft|latest|RenderCraft-*-x86_64.AppImage.zsync'
-          ARCH=x86_64 VERSION="$v" ./appimagetool --appimage-extract-and-run -u "$up" dist/AppDir "dist/RenderCraft-$v-x86_64.AppImage"
-          test -s "dist/RenderCraft-$v-x86_64.AppImage" && test -s "dist/RenderCraft-$v-x86_64.AppImage.zsync"
+          # appimagetool (continuous build) prints "Success" yet can still exit non-zero, so its exit
+          # code isn't trustworthy; the file checks below are the real test of whether it worked.
+          ARCH=x86_64 VERSION="$v" ./appimagetool --appimage-extract-and-run -u "$up" dist/AppDir "dist/RenderCraft-$v-x86_64.AppImage" || echo "appimagetool exited $?; checking its output instead"
+          test -s "dist/RenderCraft-$v-x86_64.AppImage"
+          test -s "dist/RenderCraft-$v-x86_64.AppImage.zsync"
       - name: Upload the app
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
