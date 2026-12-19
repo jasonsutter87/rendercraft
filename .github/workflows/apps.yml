@@ -89,8 +89,12 @@ jobs:
           # appimagetool (continuous build) prints "Success" yet can still exit non-zero, so its exit
           # code isn't trustworthy; the file checks below are the real test of whether it worked.
           ARCH=x86_64 VERSION="$v" ./appimagetool --appimage-extract-and-run -u "$up" dist/AppDir "dist/RenderCraft-$v-x86_64.AppImage" || echo "appimagetool exited $?; checking its output instead"
+          # appimagetool's zsyncmake writes the .zsync into the working directory by basename, not
+          # beside the AppImage, so move it into dist/ (searched, in case the layout ever differs).
+          z="RenderCraft-$v-x86_64.AppImage.zsync"
+          [ -f "dist/$z" ] || mv "$(find . -maxdepth 3 -name "$z" -print -quit)" "dist/$z"
           test -s "dist/RenderCraft-$v-x86_64.AppImage"
-          test -s "dist/RenderCraft-$v-x86_64.AppImage.zsync"
+          test -s "dist/$z"
       - name: Upload the app
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
