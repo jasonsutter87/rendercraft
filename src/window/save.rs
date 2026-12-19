@@ -50,7 +50,7 @@ impl App {
     }
 
     pub(super) fn take_of(&self, to: PathBuf) -> Take {
-        Take { film: self.reel.film.clone(), camera: self.camera.clone(), setup: self.setup(), ceiling: self.ceiling, size: self.out(), samples: FILM_QUALITIES[self.reel.quality].1, to, replace: true }
+        Take { film: self.reel.film.clone(), camera: self.camera.clone(), setup: self.setup(), ceiling: self.ceiling, size: self.out(), samples: FILM_QUALITIES[self.reel.quality].1, to, replace: true, codec: self.reel.codec }
     }
 
     fn save(&mut self) {
@@ -99,7 +99,7 @@ impl App {
                 self.stopping = true;
                 let _ = self.ask.send(Ask::Stop);
             }
-        } else if ui.add_enabled_ui(!self.waiting && (!self.reel.on || self.reel.gif || self.encoder), |ui| button(ui, Some(&self.art.save), if self.reel.on { "Save video" } else { "Save picture" }, true, Some(WIDE))).inner.clicked() {
+        } else if ui.add_enabled_ui(!self.waiting, |ui| button(ui, Some(&self.art.save), if self.reel.on { "Save video" } else { "Save picture" }, true, Some(WIDE))).inner.clicked() {
             if self.reel.on { self.save_film() } else { self.save() }
         }
     }

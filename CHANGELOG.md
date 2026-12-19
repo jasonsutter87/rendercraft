@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.1
+
+### New
+- Linux: the app also comes as an AppImage, with update metadata, so managers like AppManager and AppImageUpdate can spot a new release and fetch only what changed.
+
+### Changed
+- MP4s can be saved as AV1 (patent-free, built in, nothing to fetch) or H.264, chosen beside MP4 video. H.264 uses the encoder your system already has — VideoToolbox on macOS, Media Foundation on Windows, `ffmpeg` on Linux — so RenderCraft bundles and fetches nothing patented.
+
 ## 0.2.0
 
 ### New
@@ -18,16 +26,12 @@
 - Newer versions are put in with a click.
 - Names in Chinese, Japanese, Korean, Thai and Lao.
 
-### Changed
-- MP4s are written by Cisco's OpenH264, which is fetched from Cisco the first time you save one. It can be turned off, beside MP4 video.
-
 ### Security
 - **Updates**: a new version is only put in if it's signed with a key that isn't on GitHub, and is the version it says it is. Getting into the project's account isn't enough to send you one.
 - **Updates**: one is only taken from RenderCraft's own releases, over HTTPS, and only if its SHA-256 matches. An older version is never put in.
 - **Updates**: it's unpacked in a new folder that only you can open.
 - **Updates**: the new version takes the old one's place in one step (Mac and Linux), and the old one is kept until the new one has started.
 - **Updates**: a release whose tag isn't the app's own version can't be built.
-- **Video**: Cisco's encoder is only used if its SHA-256 is the one this version knows, and it's checked again every time.
 - **Opening files**: a small file that turns into an enormous model is refused: parts that hold themselves, copies of copies, and packed data that swells. So is one that takes more than two minutes, or has more than a million triangles.
 - **Opening files**: big models open several times faster, as what things are called is worked out once and not for every triangle.
 - **Opening files**: names in a model are cut at 200 characters, so a small file with enormous names can't hang RenderCraft.

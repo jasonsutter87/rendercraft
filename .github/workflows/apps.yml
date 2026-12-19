@@ -65,6 +65,29 @@ jobs:
           python3 packaging/notices.py > dist/rendercraft/NOTICES.txt
           tar -C dist -czf "dist/RenderCraft-$v-linux-x86_64.tar.gz" rendercraft
           echo "APP=dist/rendercraft/rendercraft" >> "$GITHUB_ENV"
+      # The same app as an AppImage, with the version and a .zsync beside it, so managers
+      # like AppManager and AppImageUpdate can spot a new release and fetch only what changed.
+      - name: An AppImage that managers can update (Linux)
+        if: matrix.name == 'linux'
+        env: { APPIMAGETOOL_SHA256: ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0 }
+        run: |
+          v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          # an AppDir, laid out the way an AppImage wants
+          mkdir -p dist/AppDir/usr/bin dist/AppDir/usr/share/doc/rendercraft
+          cp dist/rendercraft/rendercraft dist/AppDir/usr/bin/rendercraft
+          cp packaging/icon.png dist/AppDir/rendercraft.png
+          cp packaging/icon.png dist/AppDir/.DirIcon
+          cp LICENSE dist/rendercraft/NOTICES.txt dist/AppDir/usr/share/doc/rendercraft/
+          ln -s usr/bin/rendercraft dist/AppDir/AppRun
+          cp packaging/rendercraft.desktop dist/AppDir/rendercraft.desktop
+          printf 'X-AppImage-Version=%s\n' "$v" >> dist/AppDir/rendercraft.desktop
+          # appimagetool, pinned to a release and checked against its published hash
+          curl -fsSL https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage -o appimagetool
+          echo "$APPIMAGETOOL_SHA256  appimagetool" | sha256sum -c -
+          chmod +x appimagetool
+          up='gh-releases-zsync|jasonsutter87|rendercraft|latest|RenderCraft-*-x86_64.AppImage.zsync'
+          ARCH=x86_64 VERSION="$v" ./appimagetool --appimage-extract-and-run -u "$up" dist/AppDir "dist/RenderCraft-$v-x86_64.AppImage"
+          test -s "dist/RenderCraft-$v-x86_64.AppImage" && test -s "dist/RenderCraft-$v-x86_64.AppImage.zsync"
       - name: Upload the app
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -73,6 +96,8 @@ jobs:
             dist/*.dmg
             dist/*.zip
             dist/*.tar.gz
+            dist/*.AppImage
+            dist/*.AppImage.zsync
           if-no-files-found: error
       # the app itself, not a test build of it
       - name: Draw the room with it
