@@ -52,7 +52,25 @@ impl App {
         ui.set_width(WIDE);
         self.views_and_lens(ui);
         self.time_of_day(ui);
+        self.look_controls(ui);
         self.output(ui);
+    }
+
+    /// Finishing touches over the picture, changing nothing in the scene: warmth, contrast, a gentle bloom.
+    fn look_controls(&mut self, ui: &mut egui::Ui) {
+        heading(ui, "Look");
+        ui.add_space(2.0);
+        let mut moved = false;
+        moved |= slider(ui, "Warmth", &mut self.post.warmth, -1.0..=1.0, 0.02, |v| if v.abs() < 0.03 { "Neutral".into() } else if v > 0.0 { format!("Warm {:.0}%", v * 100.0) } else { format!("Cool {:.0}%", -v * 100.0) });
+        moved |= slider(ui, "Contrast", &mut self.post.contrast, -1.0..=1.0, 0.02, signed);
+        moved |= slider(ui, "Bloom", &mut self.post.bloom, 0.0..=1.0, 0.01, |v| if v < 0.005 { "Off".into() } else { format!("{:.0}%", v * 100.0) });
+        if moved {
+            self.touch(true);
+        }
+        if !self.post.neutral() && style::says(button(ui, None, "Reset the look", false, Some(WIDE)), "Warmth, contrast and bloom back to the middle").clicked() {
+            self.post = Default::default();
+            self.touch(false);
+        }
     }
 
     /// The views the model came with, and how wide the lens is.

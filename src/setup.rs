@@ -1,6 +1,7 @@
 //! How a model was last lit: kept on this computer, so that it's the same when the model is opened again. The model's own
 //! file is never touched.
 
+use crate::look::Post;
 use crate::sun;
 use crate::trace::{Coats, Dial, Dials, Light, Own, MOST_OWN};
 use serde::{Deserialize, Serialize};
@@ -21,6 +22,9 @@ pub struct Setup {
     /// the materials a person has taken over and changed
     #[serde(default)]
     pub coats: Coats,
+    /// the finishing touches: warmth, contrast, bloom
+    #[serde(default)]
+    pub post: Post,
 }
 
 impl Setup {
@@ -85,6 +89,7 @@ impl Sane for Setup {
             && self.dials.set.len().max(self.names.len()) <= MOST_LISTED
             && self.dials.own.len() <= MOST_OWN
             && self.coats.set.len() <= MOST_LISTED
+            && self.post.sane()
             && self.dials.set.values().all(dial)
             && self.dials.own.iter().all(own)
             && self.coats.set.values().all(|c| c.sane())
@@ -115,7 +120,8 @@ mod tests {
         let shade = Within { ray: [Vec3::X, Vec3::Z], lo: Vec3::ZERO, hi: Vec3::ONE, mouth: Some([Vec3::Y, Vec3::Z]) };
         let own = vec![Own { shade: Some(shade), name: "Key light".into(), radius: 0.2, ..Own::new(Vec3::ONE, dial) }, Own { panel: Some([Vec3::X, Vec3::Y]), ..Own::new(Vec3::ZERO, dial) }];
         let coat = Coat { name: Some("Oak".into()), rough: Some(0.2), glass: Some(true), color: Some(Vec3::new(0.3, 0.2, 0.1)), ..Default::default() };
-        let s = Setup { sun: [250.0, -14.0], brighter: 0.5, haze: 35.0, lamps: true, dials: Dials { set: [(u64::MAX, dial)].into(), own }, names: [(7, "By the door".into())].into(), coats: Coats { set: [("walnut".into(), coat)].into() } };
+        let post = Post { warmth: 0.4, contrast: -0.2, bloom: 0.3 };
+        let s = Setup { sun: [250.0, -14.0], brighter: 0.5, haze: 35.0, lamps: true, dials: Dials { set: [(u64::MAX, dial)].into(), own }, names: [(7, "By the door".into())].into(), coats: Coats { set: [("walnut".into(), coat)].into() }, post };
         let at = std::env::temp_dir().join(format!("rendercraft-setup-{}", std::process::id())).join("a.json");
         assert!(read::<Setup>(&at).is_none());
         write(&at, &s).unwrap();

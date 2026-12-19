@@ -174,7 +174,7 @@ fn draw(a: Args) -> Result<()> {
     let by = studio::meter(&card, up, &camera, &light, a.size)?;
     let mut job = card.start(up, &camera, &light, &studio::shot(a.size, by.exposure))?;
     job.add(a.samples.max(1))?;
-    safe::picture(&studio::develop(&job.sums()?, a.exposure, light.dark, None), &out, a.replace)?;
+    safe::picture(&studio::develop(&job.sums()?, a.exposure, light.dark, None, &Default::default()), &out, a.replace)?;
     println!("{} in {:.0} s", out.display(), t.elapsed().as_secs_f32());
     Ok(())
 }

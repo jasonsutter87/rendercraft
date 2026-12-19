@@ -57,7 +57,7 @@ impl App {
         let name = self.name.clone().unwrap_or_default();
         if let Some(to) = rfd::FileDialog::new().set_file_name(format!("{name}.png")).add_filter("PNG picture", &["png"]).save_file() {
             let samples = QUALITIES[self.quality].1;
-            let w = Wish { camera: self.camera.clone(), light: self.light(), lamps: self.dials.clone(), plain: Dials::default(), coats: self.coats.clone(), ceiling: self.ceiling, gain: self.brighter.exp2(), size: SIZES[self.size].1, samples, moving: false, save: Some(to) };
+            let w = Wish { camera: self.camera.clone(), light: self.light(), lamps: self.dials.clone(), plain: Dials::default(), coats: self.coats.clone(), post: self.post, ceiling: self.ceiling, gain: self.brighter.exp2(), size: SIZES[self.size].1, samples, moving: false, save: Some(to) };
             (self.progress, self.note, self.changed) = (Some((0, samples, Instant::now())), None, None);
             let _ = self.ask.send(Ask::Draw(Box::new(w)));
         }

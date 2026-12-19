@@ -132,11 +132,11 @@ pub struct Metered {
     white: Vec3,
 }
 
-/// The picture so far. `gain`: 2 is twice as bright as it would be.
-pub fn develop(sums: &Sums, gain: f32, dark: f32, by: Option<Metered>) -> RgbImage {
+/// The picture so far. `gain`: 2 is twice as bright as it would be. `post`: the finishing touches.
+pub fn develop(sums: &Sums, gain: f32, dark: f32, by: Option<Metered>, post: &look::Post) -> RgbImage {
     let clean = sums.clean();
     let by = by.unwrap_or_else(|| look_at(&clean, sums, dark));
-    look::picture(&clean, sums.width, sums.height, by.white * by.exposure * gain)
+    look::picture(&clean, sums.width, sums.height, by.white * by.exposure * gain * post.tint(), post)
 }
 
 fn look_at(clean: &[Vec3], sums: &Sums, dark: f32) -> Metered {
@@ -167,6 +167,8 @@ pub struct Wish {
     pub plain: Dials,
     /// the materials a person has changed
     pub coats: Coats,
+    /// the finishing touches: warmth, contrast, bloom
+    pub post: look::Post,
     pub ceiling: bool,
     pub gain: f32,
     pub size: [u32; 2],
@@ -187,7 +189,7 @@ pub fn still(card: &Card, stage: &Stage, camera: &Camera, setup: &Setup, ceiling
     card.relight(up, scene, &setup.dials)?;
     let mut job = card.start(up, camera, &light, &shot(size, by.exposure / setup.dials.loudest()))?;
     job.add(samples)?;
-    Ok(develop(&job.sums()?, setup.brighter.exp2(), light.dark, Some(by)))
+    Ok(develop(&job.sums()?, setup.brighter.exp2(), light.dark, Some(by), &setup.post))
 }
 
 /// A film to make.
@@ -262,7 +264,7 @@ fn steady_pictures(take: &Take, drawn: Receiver<Option<(Seen, Vec3)>>, ready: Se
         });
         for p in steady.take(next) {
             let gain = gains.pop_front().unwrap_or(Vec3::ONE);
-            if ready.send(look::picture(&p, take.size[0], take.size[1], gain)).is_err() {
+            if ready.send(look::picture(&p, take.size[0], take.size[1], gain * take.setup.post.tint(), &take.setup.post)).is_err() {
                 return;
             }
         }
@@ -371,7 +373,7 @@ fn small(card: &Card, stage: &Stage, view: usize) -> Result<RgbImage> {
     let by = meter(card, up, camera, &light, size)?;
     let mut job = card.start(up, camera, &light, &shot(size, by.exposure))?;
     job.add(16)?;
-    Ok(develop(&job.sums()?, 1.0, light.dark, Some(by)))
+    Ok(develop(&job.sums()?, 1.0, light.dark, Some(by), &look::Post::default()))
 }
 
 /// The next of those, if there is one; a view that can't be drawn just goes without.
@@ -525,7 +527,7 @@ fn draw(card: &Card, stage: &Stage, w: &Wish, seen: &mut usize, asks: &Receiver<
                 continue;
             }
         }
-        let picture = develop(&job.sums()?, w.gain, w.light.dark, (!last || changed).then_some(by));
+        let picture = develop(&job.sums()?, w.gain, w.light.dark, (!last || changed).then_some(by), &w.post);
         if let (true, Some(to)) = (last, &w.save) {
             // (the window has asked, if there was one)
             crate::safe::picture(&picture, to, true)?;
@@ -593,7 +595,7 @@ mod tests {
         assert_eq!((name.as_str(), views[0].0.as_str()), ("room", "Sofa"));
         let Tell::Sun(sun) = next() else { panic!("no sun") };
         let to = std::env::temp_dir().join(format!("rendercraft-test-{}.png", std::process::id()));
-        let wish = |samples, moving, save| Ask::Draw(Box::new(Wish { camera: views[0].1.clone(), light: Light { sun, ..Default::default() }, lamps: Dials::default(), plain: Dials::default(), coats: Coats::default(), ceiling: true, gain: 1.0, size: [160, 90], samples, moving, save }));
+        let wish = |samples, moving, save| Ask::Draw(Box::new(Wish { camera: views[0].1.clone(), light: Light { sun, ..Default::default() }, lamps: Dials::default(), plain: Dials::default(), coats: Coats::default(), post: look::Post::default(), ceiling: true, gain: 1.0, size: [160, 90], samples, moving, save }));
         for _ in 0..5 {
             ask.send(wish(2, true, None)).unwrap();
         }
@@ -705,7 +707,7 @@ mod tests {
         let camera = &stage.views[0].1;
         let shown = |name: &str, dials: Dials, haze: f32, height: f32| {
             let light = Light { haze, ..sun::light(250.0, height) };
-            let w = Wish { camera: camera.clone(), light, lamps: dials, plain: Dials::default(), coats: Coats::default(), ceiling: true, gain: 1.0, size, samples: if keep.is_some() { 64 } else { 16 }, moving: false, save: None };
+            let w = Wish { camera: camera.clone(), light, lamps: dials, plain: Dials::default(), coats: Coats::default(), post: look::Post::default(), ceiling: true, gain: 1.0, size, samples: if keep.is_some() { 64 } else { 16 }, moving: false, save: None };
             let (_tx, asks) = std::sync::mpsc::channel();
             let last = std::cell::RefCell::new(None);
             let mut seen = usize::MAX;
