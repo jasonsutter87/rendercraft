@@ -226,10 +226,23 @@ impl App {
         }
 
         ui.add_space(2.0);
-        let mut see_through = glass;
-        if labelled(ui, "See-through", |ui| style::says(style::switch(ui, &mut see_through, "See-through"), "Glass or water. The colour tints it — white is clearest.")).changed() {
-            let base_glass = base.kind == Kind::Glass;
-            self.change_coat(&id, |c| c.glass = (see_through != base_glass).then_some(see_through));
+        // water takes over see-through, so only one of the two shows at a time
+        let is_water = coat.ripple.is_some();
+        let mut water = is_water;
+        if labelled(ui, "Water", |ui| style::says(style::switch(ui, &mut water, "Water"), "Makes it water — see-through, reflective and gently moving. The colour tints its depth.")).changed() {
+            self.change_coat(&id, |c| c.ripple = water.then_some(0.35));
+        }
+        if is_water {
+            let mut choppy = coat.ripple.unwrap_or(0.35);
+            if slider(ui, "Ripples", &mut choppy, 0.0..=1.0, 0.01, |v| if v < 0.02 { "Still".into() } else if v < 0.4 { "Calm".into() } else if v < 0.75 { "Lapping".into() } else { "Choppy".into() }) {
+                self.change_coat(&id, |c| c.ripple = Some(choppy));
+            }
+        } else {
+            let mut see_through = glass;
+            if labelled(ui, "See-through", |ui| style::says(style::switch(ui, &mut see_through, "See-through"), "Glass, like a window. The colour tints it — white is clearest.")).changed() {
+                let base_glass = base.kind == Kind::Glass;
+                self.change_coat(&id, |c| c.glass = (see_through != base_glass).then_some(see_through));
+            }
         }
         ui.add_space(2.0);
         let mut shine = glow;

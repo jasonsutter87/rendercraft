@@ -154,6 +154,7 @@ struct Surf {
   n: vec3f, ns: vec3f, kind: u32, albedo: vec3f, rough: f32, metal: f32, glow: f32,
   through: f32, // the part of its scattered light that comes out on the other side: thin cloth, paper, leaves
   sheen: f32,   // the pale rim of cloth seen edge on
+  ripple: f32,  // water: how choppy, 0 for none
 }
 
 fn texel(i: u32, uv: vec2f) -> vec3f {
@@ -187,6 +188,7 @@ fn surface(h: Hit, d: vec3f) -> Surf {
   s.glow = mats[m + 3u].y;
   s.through = mats[m + 2u].w;
   s.sheen = mats[m + 3u].x;
+  s.ripple = mats[m + 3u].z;
   let tex = bitcast<u32>(mats[m + 1u].z);
   let maps = bitcast<vec3u>(mats[m + 2u].xyz);
   if (tex == NONE) { return s; }
@@ -387,6 +389,24 @@ fn bare(o: vec3f, d: vec3f, far: f32) -> Bare {
 /// Smoke doesn't reach further than this.
 const SMOKE: f32 = 30.0;
 
+/// The slope of gentle water ripples at a world spot, from a few crossing waves that drift with the time (P.air.z). `choppy`
+/// (0..1) how rough the water is. Returned as tangent-plane slopes, to tilt the surface normal by.
+fn ripple_slope(xy: vec2f, choppy: f32, time: f32) -> vec2f {
+  var grad = vec2f(0.0);
+  var amp = 1.0;
+  var freq = 0.9;
+  var dir = normalize(vec2f(0.8, 0.5));
+  for (var i = 0; i < 4; i++) {
+    let ph = dot(xy, dir) * freq + time * (0.9 + f32(i) * 0.35);
+    grad += dir * cos(ph) * amp * freq;
+    amp *= 0.55;
+    freq *= 1.9;
+    // turn each wave to a new heading so they cross
+    dir = vec2f(dir.x * 0.60 - dir.y * 0.80, dir.x * 0.80 + dir.y * 0.60);
+  }
+  return grad * choppy * 0.09;
+}
+
 fn trace(o0: vec3f, d0: vec3f) -> Path {
   var o = o0;
   var d = d0;
@@ -428,6 +448,13 @@ fn trace(o0: vec3f, d0: vec3f) -> Path {
     }
     let p = o + d * t;
     if (s.kind == GLASS) {
+      // water: tilt the surface by its ripples (which drift with the time), so the reflections dance
+      if (s.ripple > 0.0) {
+        let slope = ripple_slope(p.xy, s.ripple, P.air.z);
+        let fr = basis(s.n);
+        s.n = normalize(s.n + fr.t * slope.x + fr.b * slope.y);
+        if (dot(s.n, d) > 0.0) { s.n = -s.n; }
+      }
       let f = mirrored(abs(dot(s.n, d)));
       if (rnd() < f) {
         d = reflect(d, s.n);

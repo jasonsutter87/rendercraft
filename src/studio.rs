@@ -147,14 +147,14 @@ fn look_at(clean: &[Vec3], sums: &Sums, dark: f32) -> Metered {
 
 /// How bright a scene is, from a small quick picture of it.
 pub fn meter(card: &Card, up: &Uploaded, camera: &Camera, light: &Light, size: [u32; 2]) -> Result<Metered> {
-    let mut quick = card.start(up, camera, light, &Shot { width: size[0].div_ceil(5), height: size[1].div_ceil(5), bounces: BOUNCES, cap: f32::MAX, seed: 1 })?;
+    let mut quick = card.start(up, camera, light, &Shot { width: size[0].div_ceil(5), height: size[1].div_ceil(5), bounces: BOUNCES, cap: f32::MAX, seed: 1, time: 0.0 })?;
     quick.add(48)?;
     let sums = quick.sums()?;
     Ok(look_at(&sums.clean(), &sums, light.dark))
 }
 
 pub fn shot(size: [u32; 2], exposure: f32) -> Shot {
-    Shot { width: size[0], height: size[1], bounces: BOUNCES, cap: 12.0 / exposure, seed: 1 }
+    Shot { width: size[0], height: size[1], bounces: BOUNCES, cap: 12.0 / exposure, seed: 1, time: 0.0 }
 }
 
 /// What to draw.
@@ -306,7 +306,7 @@ pub fn shoot(card: &Card, stage: &Stage, take: &Take, mut say: impl FnMut(u32, u
             card.recoat(up, scene, &f.setup.coats)?;
             card.relight(up, scene, &f.setup.dials)?;
             let (by, light) = (exposed_at(&seen, t), f.setup.light());
-            let mut job = card.start(up, &f.camera, &light, &Shot { seed: i + 1, ..shot(take.size, by.exposure / f.setup.dials.loudest()) })?;
+            let mut job = card.start(up, &f.camera, &light, &Shot { seed: i + 1, time: t, ..shot(take.size, by.exposure / f.setup.dials.loudest()) })?;
             for s in 0..take.samples {
                 job.add(1)?;
                 if !say(i * take.samples + s + 1, of, None) {
@@ -668,6 +668,45 @@ mod tests {
             let img = still(&card, &stage, &camera, setup, true, [960, 540], 96).unwrap();
             img.save(dir.join(format!("{name}.png"))).unwrap();
         }
+    }
+
+    /// Renders the room with the floor turned to water, to a folder named by RENDERCRAFT_WATER, to look at by eye.
+    #[test]
+    #[ignore = "writes pictures to look at; run with --ignored and RENDERCRAFT_WATER set"]
+    fn water_before_and_after() {
+        let Some(dir) = std::env::var_os("RENDERCRAFT_WATER").map(PathBuf::from) else { return };
+        let Ok(card) = Card::open() else { return println!("no graphics card here") };
+        std::fs::create_dir_all(&dir).unwrap();
+        let stage = Stage::open(&card, Path::new("scene/room.sketchcraft"), None).unwrap();
+        let camera = stage.views[0].1.clone();
+        let base = Setup { sun: [250.0, 22.0], lamps: true, ..Default::default() };
+        let mut flooded = base.clone();
+        // the oak floor becomes a still-ish pool: see-through, reflective, gently rippled, tinted a watery green
+        flooded.coats.set.insert("oak floor".into(), crate::trace::Coat { ripple: Some(0.3), color: Some(glam::vec3(0.02, 0.06, 0.07)), ..Default::default() });
+        for (name, setup) in [("water-before", &base), ("water-after", &flooded)] {
+            let img = still(&card, &stage, &camera, setup, true, [960, 540], 128).unwrap();
+            img.save(dir.join(format!("{name}.png"))).unwrap();
+        }
+    }
+
+    /// Water ripples drift with the time, so the same view a moment later is not the same picture.
+    #[test]
+    fn water_ripples_move_with_time() {
+        let Ok(card) = Card::open() else { return println!("no graphics card here") };
+        let stage = Stage::open(&card, Path::new("scene/room.sketchcraft"), None).unwrap();
+        let camera = stage.views[0].1.clone();
+        let (scene, up) = stage.seen(&camera, true);
+        let setup = Setup { sun: [250.0, 22.0], lamps: true, coats: Coats { set: [("oak floor".into(), crate::trace::Coat { ripple: Some(0.6), ..Default::default() })].into() }, ..Default::default() };
+        card.recoat(up, scene, &setup.coats).unwrap();
+        let light = setup.light();
+        let frame = |time: f32| {
+            let mut job = card.start(up, &camera, &light, &Shot { width: 240, height: 135, bounces: 6, cap: f32::MAX, seed: 1, time }).unwrap();
+            job.add(24).unwrap();
+            job.sums().unwrap().clean()
+        };
+        let (a, b) = (frame(0.0), frame(2.5));
+        let moved = a.iter().zip(&b).filter(|(x, y)| (**x - **y).length() > 0.05).count();
+        assert!(moved > 200, "the water should look different as it ripples over time, but only {moved} pixels changed");
     }
 
     /// A film changes smoothly, in light and in view, and one that's stopped leaves nothing.
