@@ -4,6 +4,7 @@
 use crate::look::Post;
 use crate::sun;
 use crate::trace::{Coats, Dial, Dials, Light, Own, MOST_OWN};
+use crate::weather::Weather;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use sha2::{Digest, Sha256};
@@ -25,13 +26,25 @@ pub struct Setup {
     /// the finishing touches: warmth, contrast, bloom
     #[serde(default)]
     pub post: Post,
+    /// the sky's mood: clouds and overcast
+    #[serde(default)]
+    pub weather: Weather,
 }
 
 impl Setup {
     /// What there is to see by then.
     pub fn light(&self) -> Light {
+        let w = self.weather;
+        let mut l = sun::light(self.sun[0], self.sun[1]);
+        l.lamps = self.lamps;
         // (the first wisps of haze count most)
-        Light { lamps: self.lamps, haze: (self.haze / 100.0).powi(2) * 0.5, ..sun::light(self.sun[0], self.sun[1]) }
+        l.haze = (self.haze / 100.0).powi(2) * 0.5;
+        // the sky carries its clouds to the shader; overcast softens the sun, dims it, and fills the scene from a greyer sky
+        (l.clouds, l.grey) = (w.clouds, w.grey);
+        l.sun_strength *= 1.0 - 0.9 * w.grey;
+        l.sun_size += w.grey * 7.0;
+        l.sky *= 1.0 + 0.8 * w.grey;
+        l
     }
 }
 
@@ -90,6 +103,7 @@ impl Sane for Setup {
             && self.dials.own.len() <= MOST_OWN
             && self.coats.set.len() <= MOST_LISTED
             && self.post.sane()
+            && self.weather.sane()
             && self.dials.set.values().all(dial)
             && self.dials.own.iter().all(own)
             && self.coats.set.values().all(|c| c.sane())
@@ -121,7 +135,8 @@ mod tests {
         let own = vec![Own { shade: Some(shade), name: "Key light".into(), radius: 0.2, ..Own::new(Vec3::ONE, dial) }, Own { panel: Some([Vec3::X, Vec3::Y]), ..Own::new(Vec3::ZERO, dial) }];
         let coat = Coat { name: Some("Oak".into()), rough: Some(0.2), glass: Some(true), color: Some(Vec3::new(0.3, 0.2, 0.1)), ..Default::default() };
         let post = Post { warmth: 0.4, contrast: -0.2, bloom: 0.3 };
-        let s = Setup { sun: [250.0, -14.0], brighter: 0.5, haze: 35.0, lamps: true, dials: Dials { set: [(u64::MAX, dial)].into(), own }, names: [(7, "By the door".into())].into(), coats: Coats { set: [("walnut".into(), coat)].into() }, post };
+        let weather = Weather { clouds: 0.7, grey: 0.3 };
+        let s = Setup { sun: [250.0, -14.0], brighter: 0.5, haze: 35.0, lamps: true, dials: Dials { set: [(u64::MAX, dial)].into(), own }, names: [(7, "By the door".into())].into(), coats: Coats { set: [("walnut".into(), coat)].into() }, post, weather };
         let at = std::env::temp_dir().join(format!("rendercraft-setup-{}", std::process::id())).join("a.json");
         assert!(read::<Setup>(&at).is_none());
         write(&at, &s).unwrap();

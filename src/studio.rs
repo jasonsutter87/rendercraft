@@ -689,6 +689,39 @@ mod tests {
         }
     }
 
+    /// Renders the room under each named sky, to a folder named by RENDERCRAFT_SKY, to look at by eye.
+    #[test]
+    #[ignore = "writes pictures to look at; run with --ignored and RENDERCRAFT_SKY set"]
+    fn weather_before_and_after() {
+        let Some(dir) = std::env::var_os("RENDERCRAFT_SKY").map(PathBuf::from) else { return };
+        let Ok(card) = Card::open() else { return println!("no graphics card here") };
+        std::fs::create_dir_all(&dir).unwrap();
+        let stage = Stage::open(&card, Path::new("scene/room.sketchcraft"), None).unwrap();
+        let camera = stage.views[0].1.clone();
+        for (name, w) in crate::weather::SKIES {
+            let setup = Setup { sun: [250.0, 28.0], lamps: true, weather: w, ..Default::default() };
+            let img = still(&card, &stage, &camera, &setup, true, [960, 540], 128).unwrap();
+            img.save(dir.join(format!("sky-{}.png", name.replace(' ', "-")))).unwrap();
+        }
+    }
+
+    /// Renders the open sky from outside under each sky, to RENDERCRAFT_SKY, so the clouds themselves can be looked at.
+    #[test]
+    #[ignore = "writes pictures to look at; run with --ignored and RENDERCRAFT_SKY set"]
+    fn sky_dome() {
+        let Some(dir) = std::env::var_os("RENDERCRAFT_SKY").map(PathBuf::from) else { return };
+        let Ok(card) = Card::open() else { return println!("no graphics card here") };
+        std::fs::create_dir_all(&dir).unwrap();
+        let stage = Stage::open(&card, Path::new("scene/room.sketchcraft"), None).unwrap();
+        let eye = glam::vec3(26.0, -26.0, 10.0);
+        let camera = Camera { eye, target: eye + glam::vec3(-0.5, 0.5, 0.25), fov: 60.0, lens: 0.0, focus: None };
+        for (name, w) in crate::weather::SKIES {
+            let setup = Setup { sun: [250.0, 30.0], weather: w, ..Default::default() };
+            let img = still(&card, &stage, &camera, &setup, true, [960, 540], 64).unwrap();
+            img.save(dir.join(format!("dome-{}.png", name.replace(' ', "-")))).unwrap();
+        }
+    }
+
     /// Water ripples drift with the time, so the same view a moment later is not the same picture.
     #[test]
     fn water_ripples_move_with_time() {
