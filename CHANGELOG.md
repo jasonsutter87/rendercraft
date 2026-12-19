@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### New
+- Water. Turn any flat surface — a pool, a pond, a lake — into water from the **Materials** panel: a **Water** switch makes it see-through and reflective, and a **Ripples** slider takes it from still to choppy. The colour tints its depth, and in a film the ripples drift, so reflections move.
 - Look controls to finish a picture, in a new **Look** section of the Scene panel: **Warmth** to cool or warm it, **Contrast** to flatten or add punch, and a gentle **Bloom** that glows off the bright spots — windows, lamps, candles. Nothing is baked into the scene; set a slider to the middle and the picture is exactly as it was.
 - Materials you can click and change. Pick a surface in the picture, or from the new **Materials** list beside **Lights**, and make it matte or glossy, metal, see-through like glass or water, a colour of your own, or set it to glow. Each can be renamed, and it's remembered per model on your computer — the model's own file is left alone.
 
