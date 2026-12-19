@@ -195,6 +195,9 @@ impl Card {
         use sketchcraft::hdri::{decode_data, parse};
         let (pixels, params) = if let Some(map) = map {
             let hdr = decode_data(&map.data).and_then(|data| parse(&data)).context("could not read the model’s HDRI")?;
+            // Guard a degenerate map: sky_pixels would otherwise divide by the height and
+            // chunk the pixels by a zero width (which panics). A clear error beats a crash.
+            ensure!(hdr.w > 0 && hdr.h > 0, "the model’s HDRI has no pixels");
             let params = [hdr.w as f32, hdr.h as f32, map.rotation.to_radians(), 0.0];
             (sky_pixels(hdr, map.strength), params)
         } else {
