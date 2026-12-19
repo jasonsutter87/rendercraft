@@ -1,8 +1,9 @@
-# rustc crashes compiling this crate for the windows-msvc target at opt-level 3: an upstream
-# LLVM codegen bug that rav1e's generated code triggers once it is in the graph. Both 1.98.0
-# and 1.99.1 hit it (STATUS_ACCESS_VIOLATION and STATUS_ILLEGAL_INSTRUCTION respectively), so
-# it is not a single-version regression. Building windows-msvc at opt-level 2 sidesteps it;
-# this flag comes after the profile's opt-level, so it wins only for this target. macOS and
-# Linux are untouched and keep the release profile's opt-level 3.
+# rustc crashes compiling this crate for the windows-msvc target once rav1e is in the graph:
+# an upstream LLVM codegen bug that rav1e's generated code triggers. It fires at opt-level 3
+# AND opt-level 2 (STATUS_ILLEGAL_INSTRUCTION / STATUS_ACCESS_VIOLATION), on both rustc 1.98.0
+# and 1.99.1, so it is neither a single-version regression nor specific to opt-level 3.
+# Building windows-msvc at opt-level 1 to see if a lighter pass pipeline sidesteps it; this
+# flag comes after the profile's opt-level, so it wins only for this target. macOS and Linux
+# are untouched and keep the release profile's opt-level 3.
 [target.x86_64-pc-windows-msvc]
-rustflags = ["-C", "opt-level=2"]
+rustflags = ["-C", "opt-level=1"]
