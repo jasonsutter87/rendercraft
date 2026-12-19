@@ -1,14 +1,20 @@
 //! The path tracer: follows light from the camera back to the sun and the sky, on the graphics card.
 
 mod bvh;
+mod coats;
 mod gpu;
 mod lights;
 
 pub use bvh::{Bvh, Tri};
+pub use coats::{Coat, Coats};
 pub use gpu::{Card, Uploaded};
 #[cfg(test)]
 pub use lights::Within;
 pub use lights::{lamp_toward, is_mouth, opaque, shade, Dial, Dials, Fixture, Own, white, BULB, MOST_OWN, WARM};
+
+/// How much lighter than its average a grain's lightest spot may be: a picture's colours are kept this many times too dark,
+/// so the model's own colour (multiplied back in) has room above 1. Lives here so a `Coat` can put a colour back the same way.
+pub const GRAIN_TOP: f32 = 3.0;
 
 use glam::{Vec2, Vec3};
 
@@ -108,6 +114,9 @@ pub struct Scene {
     /// which thing each triangle is part of (or `GROUND`), by `Tri::id`
     pub things: Vec<u32>,
     pub mats: Vec<Mat>,
+    /// what a person can take over and change, for each of `mats`: a name they'd know it by (a material's, or a colour's),
+    /// or None for a light, the ground, or anything not theirs to paint. A `Coat` in `Coats` is matched to it by this name.
+    pub paint: Vec<Option<String>>,
     pub pictures: Vec<Picture>,
     /// the same as a drawing
     pub sketch: std::sync::Arc<crate::sketch::Mesh>,
@@ -118,6 +127,18 @@ impl Scene {
     pub fn extent(&self) -> (Vec3, Vec3) {
         let of = self.bvh.tris.iter().filter(|t| self.things[t.id as usize] != GROUND).flat_map(|t| [t.a, t.a + t.e1, t.a + t.e2]);
         of.fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(lo, hi), p| (lo.min(p), hi.max(p)))
+    }
+
+    /// What the surface a ray meets is made of: the name of its material, if it's one a person can change.
+    pub fn material_at(&self, eye: Vec3, dir: Vec3) -> Option<&str> {
+        let (_, hit) = self.bvh.hit(eye, dir)?;
+        self.paint.get(self.bvh.tris[hit].mat as usize)?.as_deref()
+    }
+
+    /// Each material a person can change, once, in the order they're first seen: its name, and how it looks before any `Coat`.
+    pub fn paints(&self) -> Vec<(&str, &Mat)> {
+        let mut seen = std::collections::HashSet::new();
+        self.paint.iter().zip(&self.mats).filter_map(|(id, m)| Some((id.as_deref()?, m))).filter(|(id, _)| seen.insert(*id)).collect()
     }
 }
 

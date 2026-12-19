@@ -2,7 +2,7 @@
 //! file is never touched.
 
 use crate::sun;
-use crate::trace::{Dial, Dials, Light, Own, MOST_OWN};
+use crate::trace::{Coats, Dial, Dials, Light, Own, MOST_OWN};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use sha2::{Digest, Sha256};
@@ -18,6 +18,9 @@ pub struct Setup {
     pub dials: Dials,
     /// what the model's own lights are called here, if not as they came
     pub names: HashMap<u64, String>,
+    /// the materials a person has taken over and changed
+    #[serde(default)]
+    pub coats: Coats,
 }
 
 impl Setup {
@@ -81,8 +84,10 @@ impl Sane for Setup {
         [self.sun[0], self.sun[1], self.brighter, self.haze].into_iter().all(usual)
             && self.dials.set.len().max(self.names.len()) <= MOST_LISTED
             && self.dials.own.len() <= MOST_OWN
+            && self.coats.set.len() <= MOST_LISTED
             && self.dials.set.values().all(dial)
             && self.dials.own.iter().all(own)
+            && self.coats.set.values().all(|c| c.sane())
     }
 }
 
@@ -101,7 +106,7 @@ pub fn write(at: &Path, s: &impl Serialize) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::trace::{Dial, Own, Within};
+    use crate::trace::{Coat, Coats, Dial, Own, Within};
     use glam::Vec3;
 
     #[test]
@@ -109,7 +114,8 @@ mod tests {
         let dial = Dial { on: false, kelvin: 5000.0, colour: Some(Vec3::X), stops: -1.5, beam: Some(30.0), aim: Some(Vec3::Y) };
         let shade = Within { ray: [Vec3::X, Vec3::Z], lo: Vec3::ZERO, hi: Vec3::ONE, mouth: Some([Vec3::Y, Vec3::Z]) };
         let own = vec![Own { shade: Some(shade), name: "Key light".into(), radius: 0.2, ..Own::new(Vec3::ONE, dial) }, Own { panel: Some([Vec3::X, Vec3::Y]), ..Own::new(Vec3::ZERO, dial) }];
-        let s = Setup { sun: [250.0, -14.0], brighter: 0.5, haze: 35.0, lamps: true, dials: Dials { set: [(u64::MAX, dial)].into(), own }, names: [(7, "By the door".into())].into() };
+        let coat = Coat { name: Some("Oak".into()), rough: Some(0.2), glass: Some(true), color: Some(Vec3::new(0.3, 0.2, 0.1)), ..Default::default() };
+        let s = Setup { sun: [250.0, -14.0], brighter: 0.5, haze: 35.0, lamps: true, dials: Dials { set: [(u64::MAX, dial)].into(), own }, names: [(7, "By the door".into())].into(), coats: Coats { set: [("walnut".into(), coat)].into() } };
         let at = std::env::temp_dir().join(format!("rendercraft-setup-{}", std::process::id())).join("a.json");
         assert!(read::<Setup>(&at).is_none());
         write(&at, &s).unwrap();

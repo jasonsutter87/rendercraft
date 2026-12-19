@@ -1,6 +1,6 @@
 //! Opens a model and draws it, over and over as it is looked at, on a thread of its own: the window only says what it wants.
 
-use crate::trace::{Camera, Card, Dials, Light, Scene, Shot, Sums, Uploaded};
+use crate::trace::{Camera, Card, Coats, Dials, Light, Scene, Shot, Sums, Uploaded};
 use crate::film::Film;
 use crate::setup::Setup;
 use crate::steady::{Seen, Steady};
@@ -165,6 +165,8 @@ pub struct Wish {
     pub lamps: Dials,
     /// what it's exposed for: the lights as they came, or in a film, as far as they've come on
     pub plain: Dials,
+    /// the materials a person has changed
+    pub coats: Coats,
     pub ceiling: bool,
     pub gain: f32,
     pub size: [u32; 2],
@@ -179,6 +181,7 @@ pub struct Wish {
 pub fn still(card: &Card, stage: &Stage, camera: &Camera, setup: &Setup, ceiling: bool, size: [u32; 2], samples: u32) -> Result<RgbImage> {
     let (scene, up) = stage.seen(camera, ceiling);
     let light = setup.light();
+    card.recoat(up, scene, &setup.coats)?;
     card.relight(up, scene, &Dials::default())?;
     let by = meter(card, up, camera, &Light { haze: 0.0, ..light.clone() }, size)?;
     card.relight(up, scene, &setup.dials)?;
@@ -223,8 +226,10 @@ impl Take {
     }
 
     fn at(&self, t: f32, all: &[u64]) -> Frame {
-        let setup = self.film.light_at(t, all).unwrap_or_else(|| self.setup.clone());
-        let plain = self.film.plain_at(t, all).unwrap_or_else(|| Setup { dials: Dials::default(), haze: 0.0, ..self.setup.clone() });
+        // (a coat isn't part of a film's keyframes; the model keeps the one it's wearing all the way through)
+        let coats = self.setup.coats.clone();
+        let setup = Setup { coats: coats.clone(), ..self.film.light_at(t, all).unwrap_or_else(|| self.setup.clone()) };
+        let plain = Setup { coats, ..self.film.plain_at(t, all).unwrap_or_else(|| Setup { dials: Dials::default(), haze: 0.0, ..self.setup.clone() }) };
         Frame { camera: self.film.camera_at(t).unwrap_or_else(|| self.camera.clone()), setup, plain }
     }
 }
@@ -280,6 +285,7 @@ pub fn shoot(card: &Card, stage: &Stage, take: &Take, mut say: impl FnMut(u32, u
     for i in 0..looks {
         let f = take.at(i as f32 * LOOKS, &all);
         let (scene, up) = stage.seen(&f.camera, take.ceiling);
+        card.recoat(up, scene, &f.setup.coats)?;
         card.relight(up, scene, &f.plain.dials)?;
         seen.push(meter(card, up, &f.camera, &f.plain.light(), take.size)?);
         if !say(0, of, None) {
@@ -295,6 +301,7 @@ pub fn shoot(card: &Card, stage: &Stage, take: &Take, mut say: impl FnMut(u32, u
             let t = i as f32 / (n - 1) as f32 * take.film.length;
             let f = take.at(t, &all);
             let (scene, up) = stage.seen(&f.camera, take.ceiling);
+            card.recoat(up, scene, &f.setup.coats)?;
             card.relight(up, scene, &f.setup.dials)?;
             let (by, light) = (exposed_at(&seen, t), f.setup.light());
             let mut job = card.start(up, &f.camera, &light, &Shot { seed: i + 1, ..shot(take.size, by.exposure / f.setup.dials.loudest()) })?;
@@ -486,6 +493,7 @@ fn draw(card: &Card, stage: &Stage, w: &Wish, seen: &mut usize, asks: &Receiver<
     let (scene, up) = stage.seen(&w.camera, w.ceiling);
     // it is exposed for the lights as they came: otherwise turning one down would only turn up all the rest
     let changed = w.lamps != w.plain || w.light.haze > 0.0;
+    card.recoat(up, scene, &w.coats)?;
     card.relight(up, scene, &w.plain)?;
     let by = meter(card, up, &w.camera, &Light { haze: 0.0, ..w.light.clone() }, if w.moving { [400, 240] } else { w.size })?;
     card.relight(up, scene, &w.lamps)?;
@@ -585,7 +593,7 @@ mod tests {
         assert_eq!((name.as_str(), views[0].0.as_str()), ("room", "Sofa"));
         let Tell::Sun(sun) = next() else { panic!("no sun") };
         let to = std::env::temp_dir().join(format!("rendercraft-test-{}.png", std::process::id()));
-        let wish = |samples, moving, save| Ask::Draw(Box::new(Wish { camera: views[0].1.clone(), light: Light { sun, ..Default::default() }, lamps: Dials::default(), plain: Dials::default(), ceiling: true, gain: 1.0, size: [160, 90], samples, moving, save }));
+        let wish = |samples, moving, save| Ask::Draw(Box::new(Wish { camera: views[0].1.clone(), light: Light { sun, ..Default::default() }, lamps: Dials::default(), plain: Dials::default(), coats: Coats::default(), ceiling: true, gain: 1.0, size: [160, 90], samples, moving, save }));
         for _ in 0..5 {
             ask.send(wish(2, true, None)).unwrap();
         }
@@ -617,6 +625,30 @@ mod tests {
         ask.send(Ask::Stop).unwrap();
         while !matches!(next(), Tell::Stopped) {}
         assert!(!to.exists());
+    }
+
+    /// Renders the room before and after a few coats, to a folder named by RENDERCRAFT_MATERIALS, to look at by eye.
+    #[test]
+    #[ignore = "writes pictures to look at; run with --ignored and RENDERCRAFT_MATERIALS set"]
+    fn materials_before_and_after() {
+        use crate::trace::{Coat, Coats};
+        let Some(dir) = std::env::var_os("RENDERCRAFT_MATERIALS").map(PathBuf::from) else { return };
+        let Ok(card) = Card::open() else { return println!("no graphics card here") };
+        std::fs::create_dir_all(&dir).unwrap();
+        let stage = Stage::open(&card, Path::new("scene/room.sketchcraft"), None).unwrap();
+        let camera = stage.views[0].1.clone();
+        let names: Vec<&str> = stage.scene.paints().iter().map(|(id, _)| *id).collect();
+        println!("materials: {names:?}");
+        let base = Setup { sun: [250.0, 32.0], lamps: true, ..Default::default() };
+        let coat = |id: &str, c: Coat, s: &mut Coats| if names.contains(&id) { s.set.insert(id.to_string(), c); };
+        let mut coats = Coats::default();
+        coat("fabric", Coat { color: Some(Vec3::new(0.02, 0.18, 0.22)), rough: Some(0.9), ..Default::default() }, &mut coats);
+        coat("glass", Coat { glass: Some(true), color: Some(Vec3::new(0.3, 0.9, 0.8)), ..Default::default() }, &mut coats);
+        coat("brass", Coat { metal: Some(1.0), rough: Some(0.08), ..Default::default() }, &mut coats);
+        for (name, setup) in [("before", &base), ("after", &Setup { coats: coats.clone(), ..base.clone() })] {
+            let img = still(&card, &stage, &camera, setup, true, [960, 540], 96).unwrap();
+            img.save(dir.join(format!("{name}.png"))).unwrap();
+        }
     }
 
     /// A film changes smoothly, in light and in view, and one that's stopped leaves nothing.
@@ -673,7 +705,7 @@ mod tests {
         let camera = &stage.views[0].1;
         let shown = |name: &str, dials: Dials, haze: f32, height: f32| {
             let light = Light { haze, ..sun::light(250.0, height) };
-            let w = Wish { camera: camera.clone(), light, lamps: dials, plain: Dials::default(), ceiling: true, gain: 1.0, size, samples: if keep.is_some() { 64 } else { 16 }, moving: false, save: None };
+            let w = Wish { camera: camera.clone(), light, lamps: dials, plain: Dials::default(), coats: Coats::default(), ceiling: true, gain: 1.0, size, samples: if keep.is_some() { 64 } else { 16 }, moving: false, save: None };
             let (_tx, asks) = std::sync::mpsc::channel();
             let last = std::cell::RefCell::new(None);
             let mut seen = usize::MAX;

@@ -1,0 +1,331 @@
+//! The page of materials: the list of what the model is made of, and how the one that's picked is changed. It works the
+//! way the lights do — click a surface in the picture, or pick it here, then nudge a slider and watch the picture change.
+
+use crate::style::{self, button, hint, strong, WIDE};
+use crate::trace::{Coat, Kind, Mat, GRAIN_TOP};
+use eframe::egui::{self, Align, Color32, RichText};
+use glam::Vec3;
+use super::App;
+use super::lens::Lens;
+use super::lights::linear;
+use super::widgets::{line_edit, slider};
+
+/// A list of more materials than this gets a box to search it.
+const MOST_UNSEARCHED: usize = 8;
+/// How tall the list is when the settings of the one that's picked are under it.
+const LIST_WITH_SETTINGS: f32 = 150.0;
+/// The brightest a material can be made to glow.
+const MOST_GLOW: f32 = 20.0;
+
+/// The colour a material is, to show in a chip: its coat's, or else its own (a grain's picture is kept dark, so brought back up).
+fn swatch(base: &Mat, coat: Option<&Coat>) -> Vec3 {
+    coat.and_then(|c| c.color).unwrap_or(if base.picture.is_some() { base.color / GRAIN_TOP } else { base.color })
+}
+
+/// A linear colour as a screen one.
+fn chip(c: Vec3) -> Color32 {
+    Color32::from(egui::Rgba::from_rgb(c.x, c.y, c.z))
+}
+
+impl App {
+    /// Every material a person can change: its name in the scene, the name to show, its colour chip, and whether it's been changed.
+    pub(super) fn all_paints(&self) -> Vec<(String, String, Color32, bool)> {
+        let Some(s) = self.seen() else { return vec![] };
+        let paints = s.paints();
+        // a name of one's own, else the material's own name, else a word for what it is (so two "#bfd1d4"s aren't both blank)
+        let label = |id: &str, m: &Mat| match self.coats.get(id).and_then(|c| c.name.clone()) {
+            Some(n) => n,
+            None if !id.starts_with('#') => id.to_string(),
+            None if m.kind == Kind::Glass => "Glass".into(),
+            None if m.metal > 0.5 => "Metal".into(),
+            None => "Colour".into(),
+        };
+        let mut labels: Vec<String> = paints.iter().map(|(id, m)| label(id, m)).collect();
+        // (several the same get a number, as lights do)
+        let count = |all: &[String]| all.iter().fold(std::collections::HashMap::new(), |mut c: std::collections::HashMap<String, usize>, n| { *c.entry(n.clone()).or_default() += 1; c });
+        let (many, mut so_far) = (count(&labels), std::collections::HashMap::new());
+        for n in &mut labels {
+            if many[n] > 1 {
+                let i: &mut usize = so_far.entry(n.clone()).or_default();
+                *i += 1;
+                *n = format!("{n} {i}");
+            }
+        }
+        paints.into_iter().zip(labels).map(|((id, m), label)| {
+            let coat = self.coats.get(id);
+            (id.to_string(), label, chip(swatch(m, coat)), coat.is_some())
+        }).collect()
+    }
+
+    /// Over the picture, on the Materials page: the name of the surface under the pointer, and a click to pick it.
+    pub(super) fn pick_material(&mut self, ui: &egui::Ui, r: &egui::Response, space: egui::Rect) {
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.paint = None;
+        }
+        let lens = Lens::of(&self.camera, space, self.taller(space));
+        let at = |p: egui::Pos2| self.seen().and_then(|s| s.material_at(self.camera.eye, lens.ray(p)).map(str::to_string));
+        if let Some(p) = r.hover_pos().filter(|_| !r.dragged()) {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            // the name of what's under the pointer, in a little tag above it
+            if let Some(name) = at(p).and_then(|id| self.paint_label(&id)) {
+                let words = ui.painter().layout_no_wrap(name, strong(13.0), Color32::WHITE);
+                let tag = egui::Rect::from_center_size(p - egui::vec2(0.0, 24.0), words.size() + egui::vec2(16.0, 8.0));
+                ui.painter().rect_filled(tag, 4.0, style::NIGHT);
+                ui.painter().galley(tag.min + egui::vec2(8.0, 4.0), words, Color32::WHITE);
+            }
+        }
+        if r.clicked() {
+            if let Some(id) = at(r.interact_pointer_pos().unwrap_or(space.center())) {
+                (self.paint, self.mat_reveal) = (Some(id), true);
+                self.mat_find.clear();
+            }
+        }
+    }
+
+    /// The material the picture is drawn with, for the one that's picked.
+    fn base_mat(&self, id: &str) -> Option<Mat> {
+        self.seen()?.paints().into_iter().find(|(n, _)| *n == id).map(|(_, m)| m.clone())
+    }
+
+    /// The list of materials, and under it how the one that's picked is changed.
+    pub(super) fn materials_page(&mut self, ui: &mut egui::Ui) {
+        ui.set_width(WIDE);
+        ui.add_space(6.0);
+        let all = self.all_paints();
+        if all.is_empty() {
+            hint(ui, "There's nothing here to change.");
+            return;
+        }
+        if all.len() > MOST_UNSEARCHED {
+            let r = ui.add(line_edit(&mut self.mat_find).hint_text("Search materials"));
+            ui.ctx().accesskit_node_builder(r.id, |n| n.set_label("Search materials"));
+            style::focus(ui, &r);
+        } else {
+            self.mat_find.clear();
+        }
+        ui.add_space(2.0);
+        let find = self.mat_find.to_lowercase();
+        let rows: Vec<_> = all.iter().filter(|(_, label, ..)| label.to_lowercase().contains(&find)).cloned().collect();
+        if rows.is_empty() {
+            hint(ui, "Nothing here is called that.");
+        }
+        let before = self.paint.clone();
+        let most = if self.paint.is_some() { LIST_WITH_SETTINGS } else { f32::INFINITY };
+        self.material_rows(ui, rows, most);
+        if self.paint.is_none() {
+            ui.add_space(6.0);
+            hint(ui, "Click a surface in the picture, or a material here, to change it. Double-click to rename it.");
+        }
+        if before.is_some() && self.paint.is_some() {
+            ui.add_space(6.0);
+            ui.separator();
+            self.coat_settings(ui);
+        }
+    }
+
+    /// A row for each material shown: a click picks it, a double-click renames it.
+    fn material_rows(&mut self, ui: &mut egui::Ui, rows: Vec<(String, String, Color32, bool)>, most: f32) {
+        egui::ScrollArea::vertical().id_salt("materials").max_height(most).auto_shrink([false, true]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for (id, label, colour, changed) in rows {
+                if self.mat_naming.as_ref().is_some_and(|n| n.0 == id) {
+                    self.mat_name_box(ui);
+                    continue;
+                }
+                let picked = self.paint.as_deref() == Some(&id);
+                let r = style::material(ui, &label, colour, changed, picked, false);
+                if r.double_clicked() || r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::F2)) {
+                    (self.paint, self.mat_naming) = (Some(id.clone()), Some((id, label)));
+                } else if r.clicked() {
+                    self.paint = if picked { None } else { Some(id) };
+                }
+                if picked && self.mat_reveal {
+                    r.scroll_to_me(Some(Align::Center));
+                    self.mat_reveal = false;
+                }
+            }
+        });
+    }
+
+    /// Where a name is typed, in place of the material's.
+    fn mat_name_box(&mut self, ui: &mut egui::Ui) {
+        let Some((_, name)) = &mut self.mat_naming else { return };
+        let id = egui::Id::unique("a material's name");
+        let first = ui.ctx().memory(|m| !m.has_focus(id)) && !ui.ctx().data(|d| d.get_temp::<bool>(id).unwrap_or(false));
+        let out = line_edit(name).id(id).char_limit(60).show(ui);
+        ui.ctx().accesskit_node_builder(id, |n| n.set_label("A name for this material"));
+        style::focus(ui, &out.response.response);
+        if first {
+            out.response.response.request_focus();
+            let mut state = out.state;
+            state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(name.chars().count()))));
+            state.store(ui.ctx(), id);
+            ui.ctx().data_mut(|d| d.insert_temp(id, true));
+        } else if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            ui.ctx().data_mut(|d| d.remove::<bool>(id));
+            self.mat_naming = None;
+        } else if out.response.response.lost_focus() {
+            ui.ctx().data_mut(|d| d.remove::<bool>(id));
+            self.mat_rename();
+        }
+    }
+
+    /// Gives a material the name that was typed; nothing typed gives it its own back.
+    fn mat_rename(&mut self) {
+        let Some((id, name)) = self.mat_naming.take() else { return };
+        let name = name.trim().to_string();
+        self.change_coat(&id, |c| c.name = (!name.is_empty()).then(|| name.clone()));
+    }
+
+    /// Reads the coat on a material, changes it, and keeps it — or forgets it if it now says nothing.
+    fn change_coat(&mut self, id: &str, how: impl FnOnce(&mut Coat)) {
+        let mut coat = self.coats.set.get(id).cloned().unwrap_or_default();
+        how(&mut coat);
+        if coat.bare() {
+            self.coats.set.remove(id);
+        } else {
+            self.coats.set.insert(id.to_string(), coat);
+        }
+        self.touch(false);
+    }
+
+    /// How the material that's picked is changed: matte to glossy, metal, glass, a colour, a glow.
+    fn coat_settings(&mut self, ui: &mut egui::Ui) {
+        let Some((id, label, base)) = self.paint.clone().and_then(|id| Some((id.clone(), self.paint_label(&id)?, self.base_mat(&id)?))) else {
+            self.paint = None;
+            return;
+        };
+        ui.add(egui::Label::new(RichText::new(&label).font(strong(15.0))).truncate());
+        let coat = self.coats.set.get(&id).cloned().unwrap_or_default();
+        let glass = coat.glass.unwrap_or(base.kind == Kind::Glass);
+        let glow = coat.glow.unwrap_or(if base.kind == Kind::Light { base.glow } else { 0.0 });
+
+        // matte to glossy (people needn't know the word roughness)
+        let mut gloss = 1.0 - coat.rough.unwrap_or(base.rough);
+        if slider(ui, "Finish", &mut gloss, 0.0..=1.0, 0.01, |v| if v > 0.66 { "Glossy".into() } else if v > 0.33 { "Satin".into() } else { "Matte".into() }) {
+            self.change_coat(&id, |c| c.rough = Some(1.0 - gloss));
+        }
+        let mut metal = coat.metal.unwrap_or(base.metal);
+        if slider(ui, "Metal", &mut metal, 0.0..=1.0, 0.01, |v| format!("{:.0}%", v * 100.0)) {
+            self.change_coat(&id, |c| c.metal = Some(metal));
+        }
+        ui.add_space(6.0);
+
+        // a colour of one's own
+        let rgba = chip(swatch(&base, self.coats.get(&id))).to_srgba_unmultiplied();
+        let mut srgb = [rgba[0], rgba[1], rgba[2]];
+        labelled(ui, "Colour", |ui| {
+            ui.color_edit_button_srgb(&mut srgb);
+            if self.coats.get(&id).is_some_and(|c| c.color.is_some()) && button(ui, None, "Model's", false, None).clicked() {
+                self.change_coat(&id, |c| c.color = None);
+            }
+        });
+        if [rgba[0], rgba[1], rgba[2]] != srgb {
+            let c = linear(srgb);
+            self.change_coat(&id, |co| co.color = Some(c));
+        }
+
+        ui.add_space(2.0);
+        let mut see_through = glass;
+        if labelled(ui, "See-through", |ui| style::says(style::switch(ui, &mut see_through, "See-through"), "Glass or water. The colour tints it — white is clearest.")).changed() {
+            let base_glass = base.kind == Kind::Glass;
+            self.change_coat(&id, |c| c.glass = (see_through != base_glass).then_some(see_through));
+        }
+        ui.add_space(2.0);
+        let mut shine = glow;
+        if slider(ui, "Glow", &mut shine, 0.0..=MOST_GLOW, 0.1, |v| if v < 0.05 { "Off".into() } else { format!("{v:.0}") }) {
+            self.change_coat(&id, |c| c.glow = (shine > 0.05).then_some(shine));
+        }
+
+        ui.add_space(6.0);
+        if self.coats.get(&id).is_some() && button(ui, None, "Use the model's own", false, Some(WIDE)).clicked() {
+            self.coats.set.remove(&id);
+            self.touch(false);
+        }
+        ui.add_space(12.0);
+    }
+
+    /// The name shown for a material, if it's one there is.
+    fn paint_label(&self, id: &str) -> Option<String> {
+        self.all_paints().into_iter().find(|(i, ..)| i == id).map(|(_, label, ..)| label)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::studio::Plain;
+    use std::path::Path;
+
+    /// In the list: a click picks a material, its settings appear, a double-click and typing renames it, and it can be put back.
+    #[test]
+    fn a_material_is_picked_renamed_and_put_back() {
+        let ctx = egui::Context::default();
+        style::dress(&ctx);
+        let (ask, _asked) = std::sync::mpsc::channel();
+        let (_tell, told) = std::sync::mpsc::channel();
+        let mut app = App::new(&ctx, ask, told);
+        let m = crate::model::open(Path::new("scene/room.sketchcraft")).unwrap();
+        app.model = Some(Plain::of(crate::build::scene(&crate::model::read(&m, glam::DVec3::ZERO))));
+        let frame = |app: &mut App, events: Vec<egui::Event>, words: &str| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 900.0))), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.materials_page(ui));
+            let found = out.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == words => Some(egui::pos2(t.pos.x + 40.0, t.pos.y + t.galley.size().y * 0.5)),
+                _ => None,
+            });
+            // the colour button makes textures nobody here applies; let them go so dropping the context doesn't complain
+            out.textures_delta.clear();
+            found
+        };
+        let click_on = |app: &mut App, p: egui::Pos2| {
+            for pressed in [true, false] {
+                frame(app, vec![egui::Event::PointerMoved(p), egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }], "");
+            }
+            frame(app, vec![], "");
+        };
+        frame(&mut app, vec![], "");
+        // the window glass is in the list; click it
+        let row = frame(&mut app, vec![], "glass").expect("the glass row");
+        click_on(&mut app, row);
+        assert_eq!(app.paint.as_deref(), Some("glass"));
+        // its settings show
+        assert!(frame(&mut app, vec![], "Finish").is_some(), "the finish slider");
+        // make it see-through and check a coat is kept
+        app.change_coat("glass", |c| c.glass = Some(true));
+        assert_eq!(app.coats.get("glass").and_then(|c| c.glass), Some(true));
+        // twice on the name, type a new one, and press Enter
+        let twice = |app: &mut App| {
+            for _ in 0..60 {
+                frame(app, vec![], "");
+            }
+            let row = frame(app, vec![], &app.paint_label("glass").unwrap()).unwrap();
+            click_on(app, row);
+            click_on(app, row);
+            assert!(app.mat_naming.is_some());
+            frame(app, vec![], "");
+        };
+        twice(&mut app);
+        frame(&mut app, vec![egui::Event::Text("Picture window".into())], "");
+        frame(&mut app, vec![egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }], "");
+        frame(&mut app, vec![], "");
+        assert!(app.mat_naming.is_none());
+        assert_eq!(app.coats.get("glass").and_then(|c| c.name.clone()).as_deref(), Some("Picture window"));
+        assert_eq!(app.paint_label("glass").as_deref(), Some("Picture window"));
+        // put it all back
+        app.coats.set.remove("glass");
+        assert!(app.coats.get("glass").is_none() && app.paint_label("glass").as_deref() == Some("glass"));
+    }
+}
+
+/// A fixed-width name, then whatever is put beside it: like `slider`'s layout, for a colour button or a switch.
+fn labelled<R>(ui: &mut egui::Ui, name: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.allocate_ui_with_layout(egui::vec2(WIDE, 26.0), egui::Layout::left_to_right(Align::Center), |ui| {
+        ui.allocate_ui_with_layout(egui::vec2(78.0, 20.0), egui::Layout::left_to_right(Align::Center), |ui| {
+            ui.set_min_width(78.0);
+            ui.label(name);
+        });
+        add(ui)
+    })
+    .inner
+}

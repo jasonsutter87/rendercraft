@@ -20,6 +20,7 @@ impl App {
         self.keep = setup::file(&path);
         self.names.clear();
         self.naming = None;
+        (self.coats, self.paint, self.mat_naming, self.mat_find) = (Default::default(), None, None, String::new());
         (self.opening, self.note, self.picture, self.name, self.brighter) = (true, None, None, None, 0.0);
         (self.dials, self.pick, self.click, self.haze) = (Dials::default(), None, Click::Look, 0.0);
         self.find.clear();
@@ -30,12 +31,12 @@ impl App {
     }
 
     pub(super) fn setup(&self) -> Setup {
-        Setup { sun: self.sun, brighter: self.brighter, haze: self.haze, lamps: self.lamps, dials: self.dials.clone(), names: self.names.clone() }
+        Setup { sun: self.sun, brighter: self.brighter, haze: self.haze, lamps: self.lamps, dials: self.dials.clone(), names: self.names.clone(), coats: self.coats.clone() }
     }
 
     pub(super) fn put(&mut self, s: Setup) {
-        (self.sun, self.brighter, self.haze, self.lamps, self.dials, self.names) = (s.sun, s.brighter, s.haze, s.lamps, s.dials, s.names);
-        (self.pick, self.naming, self.click) = (None, None, Click::Look);
+        (self.sun, self.brighter, self.haze, self.lamps, self.dials, self.names, self.coats) = (s.sun, s.brighter, s.haze, s.lamps, s.dials, s.names, s.coats);
+        (self.pick, self.naming, self.click, self.paint, self.mat_naming) = (None, None, Click::Look, None, None);
     }
 
     /// Keeps how it's lit for next time, if that changed.
