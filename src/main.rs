@@ -23,6 +23,7 @@ mod surfaces;
 mod trace;
 mod update;
 mod video;
+mod weather;
 mod window;
 
 use anyhow::{bail, ensure, Context, Result};

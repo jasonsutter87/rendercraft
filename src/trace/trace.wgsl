@@ -7,10 +7,10 @@ struct Params {
   up: vec4f,       // w: the sky's strength
   sun: vec4f,      // w: cosine of half the angle it covers
   sun_e: vec4f,    // w: the most light one path may bring (keeps bright specks out)
-  air: vec4f,      // x: how far one sees through the haze (metres); y: how much light a metre of smoke near by catches
+  air: vec4f,      // x: how far one sees through the haze (metres); y: light a metre of smoke catches; z: the time (s); w: cloud in the sky
   size: vec4u,     // width, height, bounces, seed
   job: vec4u,      // first row, rows, first sample, samples
-  lens: vec4f,     // radius, distance in focus, _, triangles (bits)
+  lens: vec4f,     // radius, distance in focus, how overcast (0..1), triangles (bits)
   lamps: vec4u,    // how many, and where in `mats`; _; how many of them, the first, are seen themselves
 }
 
@@ -253,6 +253,40 @@ fn bsdf(s: Surf, wo: vec3f, wi: vec3f, p_spec: f32) -> vec4f {
   return vec4f((1.0 - fr) * diffuse * (1.0 - s.through) + spec + rim, p_spec * dist * nh / (4.0 * hw) + (1.0 - p_spec) * (1.0 - s.through) * ci / PI);
 }
 
+// ---- clouds: a drifting field over the sky dome
+fn hash2(p: vec2f) -> f32 {
+  let h = fract(p * vec2f(0.1031, 0.1030));
+  let q = h + dot(h, h.yx + 33.33);
+  return fract((q.x + q.y) * q.x * 2.0);
+}
+fn vnoise(p: vec2f) -> f32 {
+  let i = floor(p);
+  let f = fract(p);
+  let u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash2(i), hash2(i + vec2f(1.0, 0.0)), u.x), mix(hash2(i + vec2f(0.0, 1.0)), hash2(i + vec2f(1.0, 1.0)), u.x), u.y);
+}
+fn fbm(p0: vec2f) -> f32 {
+  var v = 0.0;
+  var a = 0.5;
+  var p = p0;
+  for (var i = 0; i < 5; i++) {
+    v += a * vnoise(p);
+    p = p * 2.02 + vec2f(1.7, 9.2);
+    a *= 0.5;
+  }
+  return v;
+}
+/// How much cloud lies along `d`: where the ray meets a layer overhead, drifting with the time. 0 below the horizon.
+fn cloudiness(d: vec3f, amount: f32) -> f32 {
+  if (amount <= 0.0 || d.z <= 0.03) { return 0.0; }
+  let at = d.xy / d.z * 1.1 + vec2f(P.air.z * 0.02, P.air.z * 0.012); // the cloud layer, drifting
+  let n = fbm(at);
+  // more cloud lowers the bar for what counts as covered
+  let cover = mix(0.72, 0.18, clamp(amount, 0.0, 1.0));
+  let c = smoothstep(cover, cover + 0.22, n);
+  return c * smoothstep(0.03, 0.22, d.z); // thinner toward the horizon
+}
+
 fn sky(d: vec3f) -> vec3f {
   // pale at the horizon, where there is most air to look through, and deep blue overhead
   let z = max(d.z, 0.0);
@@ -261,11 +295,23 @@ fn sky(d: vec3f) -> vec3f {
   let night = mix(vec3f(0.09, 0.14, 0.40), vec3f(0.34, 0.42, 0.70), exp(-3.0 * z));
   let g = max(dot(d, P.sun.xyz), 0.0);
   let low = 1.0 - clamp(P.sun.z * 1.6, 0.0, 1.0);
-  let glow = pow(g, 6.0) * 0.28 + pow(g, 90.0) * 1.1;
+  let grey = P.lens.z;
+  // overcast hides the sun's glow behind the cloud
+  let glow = (pow(g, 6.0) * 0.28 + pow(g, 90.0) * 1.1) * (1.0 - 0.9 * grey);
   // the last of the sun lies along the horizon, on the side where it went
   let dusk = clamp(-P.sun.z * 14.0, 0.0, 1.0);
-  let ember = vec3f(1.0, 0.42, 0.16) * (dusk * (0.35 + 1.4 * pow(g, 3.0)) * exp(-9.0 * z));
-  return (mix(base, night, max(dark, dusk * 0.75)) + ember + mix(vec3f(1.0, 0.95, 0.85), vec3f(1.0, 0.75, 0.45), low) * glow * (1.0 - 0.9 * dark)) * 0.75 * P.up.w;
+  let ember = vec3f(1.0, 0.42, 0.16) * (dusk * (0.35 + 1.4 * pow(g, 3.0)) * exp(-9.0 * z)) * (1.0 - 0.9 * grey);
+  var col = mix(base, night, max(dark, dusk * 0.75)) + ember + mix(vec3f(1.0, 0.95, 0.85), vec3f(1.0, 0.75, 0.45), low) * glow * (1.0 - 0.9 * dark);
+  // a flat grey dome for overcast
+  let flat = mix(vec3f(0.80, 0.82, 0.86), vec3f(0.62, 0.64, 0.70), exp(-2.2 * z)) * (1.0 - 0.75 * dark);
+  col = mix(col, flat, grey);
+  // clouds over it: brighter where the sun lights their edge, dimmer at night
+  let cl = cloudiness(d, P.air.w);
+  if (cl > 0.0) {
+    let lit = mix(vec3f(0.62, 0.64, 0.70), vec3f(1.05, 1.02, 0.96), pow(g, 2.0) * (1.0 - grey));
+    col = mix(col, lit * (1.0 - 0.85 * dark), cl);
+  }
+  return col * 0.75 * P.up.w;
 }
 
 // ---- lamps: 4 entries each in `mats`
@@ -442,7 +488,7 @@ fn trace(o0: vec3f, d0: vec3f) -> Path {
       if (step == 0u) { out.missed = 1.0; }
       var l = sky(d);
       if (first) { out.albedo = min(l, vec3f(1.0)); }
-      if (sees_lights && dot(d, P.sun.xyz) > P.sun.w) { l += P.sun_e.xyz * 2000.0; }
+      if (sees_lights && dot(d, P.sun.xyz) > P.sun.w) { l += P.sun_e.xyz * 2000.0 * (1.0 - P.lens.z); }
       out.light += capped(beta * l);
       break;
     }
