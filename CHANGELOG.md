@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.1
+
+### New
+- Linux: the app also comes as an AppImage, with update metadata, so managers like AppManager and AppImageUpdate can spot a new release and fetch only what changed.
+
+### Changed
+- MP4s can be saved as AV1 (patent-free, built in, nothing to fetch) or H.264, chosen beside MP4 video. H.264 uses the encoder your system already has — VideoToolbox on macOS, Media Foundation on Windows, `ffmpeg` on Linux — so RenderCraft bundles and fetches nothing patented.
+
 ## 0.2.0
 
 ### New
@@ -17,9 +25,6 @@
 - It works from a terminal, and over MCP for AI assistants.
 - Newer versions are put in with a click.
 - Names in Chinese, Japanese, Korean, Thai and Lao.
-
-### Changed
-- MP4s can be saved as AV1 (patent-free, built in, nothing to fetch) or H.264, chosen beside MP4 video. H.264 uses the encoder your system already has — VideoToolbox on macOS, Media Foundation on Windows, `ffmpeg` on Linux — so RenderCraft bundles and fetches nothing patented.
 
 ### Security
 - **Updates**: a new version is only put in if it's signed with a key that isn't on GitHub, and is the version it says it is. Getting into the project's account isn't enough to send you one.
