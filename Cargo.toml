@@ -6,6 +6,9 @@ license = "MIT"
 repository = "https://github.com/jasonsutter87/rendercraft"
 description = "Realistic pictures from SketchCraft models"
 
+[workspace]
+members = ["codec"]
+
 [dependencies]
 anyhow = "1"
 glam = { version = "0.30", features = ["serde"] }
@@ -22,23 +25,12 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 sha2 = "0.10"
 minisign-verify = "0.2"
 gif = "0.14"
-# AV1: patent-free and built in, so an .mp4 can be saved on any computer with nothing to fetch. Pure Rust, so it
-# needs no system library or build tools; "asm" is left off on purpose, to keep it building everywhere.
-rav1e = { version = "0.8", default-features = false, features = ["threading"] }
+# The .mp4 encoders (AV1 built in, H.264 the OS's own way). A separate crate on purpose: rav1e's
+# generated code crashes rustc on windows-msvc when it shares this crate's codegen units.
+rendercraft-codec = { path = "codec" }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-
-# H.264 the OS's own way, so nothing patented is bundled or fetched. macOS: VideoToolbox.
-[target.'cfg(target_os = "macos")'.dependencies]
-objc2-video-toolbox = "0.3"
-objc2-core-media = "0.3"
-objc2-core-video = "0.3"
-objc2-core-foundation = "0.3"
-
-# H.264 the OS's own way (see above). Windows: Media Foundation.
-[target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = ["Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_Foundation"] }
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"

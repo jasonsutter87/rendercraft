@@ -28,5 +28,5 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -yq mesa-vulkan-drivers ffmpeg
       # (one at a time: without a graphics card they're slow enough by themselves)
-      - run: cargo test --release --locked -- --test-threads=1
+      - run: cargo test --workspace --release --locked -- --test-threads=1
         env: { RENDERCRAFT_NO_UPDATES: "1" }

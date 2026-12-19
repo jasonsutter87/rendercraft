@@ -3377,11 +3377,7 @@ dependencies = [
  "image",
  "libc",
  "minisign-verify",
- "objc2-core-foundation",
- "objc2-core-media",
- "objc2-core-video",
- "objc2-video-toolbox",
- "rav1e",
+ "rendercraft-codec",
  "rfd",
  "serde",
  "serde_json",
@@ -3389,8 +3385,22 @@ dependencies = [
  "sketchcraft-core",
  "ureq",
  "wgpu 31.0.1",
- "windows",
  "winresource",
+]
+
+[[package]]
+name = "rendercraft-codec"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "image",
+ "objc2-core-foundation",
+ "objc2-core-media",
+ "objc2-core-video",
+ "objc2-video-toolbox",
+ "rav1e",
+ "serde",
+ "windows",
 ]
 
 [[package]]
