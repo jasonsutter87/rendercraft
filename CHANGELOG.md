@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### New
+- Materials you can click and change. Pick a surface in the picture, or from the new **Materials** list beside **Lights**, and make it matte or glossy, metal, see-through like glass or water, a colour of your own, or set it to glow. Each can be renamed, and it's remembered per model on your computer — the model's own file is left alone.
+
 ## 0.2.0
 
 ### New
