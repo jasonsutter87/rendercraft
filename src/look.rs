@@ -51,7 +51,10 @@ fn bloom(hdr: &mut [Vec3], w: usize, h: usize, amount: f32) {
         return;
     }
     // what's brighter than the screen can show, which is what blooms
-    let bright: Vec<Vec3> = hdr.iter().map(|c| *c * ((luminance(*c) - 1.0) / luminance(*c).max(1e-3)).clamp(0.0, 1.0)).collect();
+    let mut bright = vec![Vec3::ZERO; w * h];
+    for (b, c) in bright.iter_mut().zip(hdr.iter()) {
+        *b = *c * ((luminance(*c) - 1.0) / luminance(*c).max(1e-3)).clamp(0.0, 1.0);
+    }
     // small, so a wide blur is cheap: average 4x4 blocks, blur that, then spread it back
     let (sw, sh, step) = (w.div_ceil(4), h.div_ceil(4), 4);
     let mut small = vec![Vec3::ZERO; sw * sh];
@@ -78,8 +81,28 @@ fn bloom(hdr: &mut [Vec3], w: usize, h: usize, amount: f32) {
 fn blurred(of: &[Vec3], w: usize, h: usize) -> Vec<Vec3> {
     const K: [f32; 5] = [0.0625, 0.25, 0.375, 0.25, 0.0625];
     let at = |v: &[Vec3], x: i32, y: i32| v[y.clamp(0, h as i32 - 1) as usize * w + x.clamp(0, w as i32 - 1) as usize];
-    let across: Vec<Vec3> = (0..w * h).map(|i| (0..5).map(|k| at(of, i as i32 % w as i32 + k - 2, i as i32 / w as i32) * K[k as usize]).sum()).collect();
-    (0..w * h).map(|i| (0..5).map(|k| at(&across, i as i32 % w as i32, i as i32 / w as i32 + k - 2) * K[k as usize]).sum()).collect()
+    // plain loops, not nested iterator reductions: the same maths, but kind to the optimiser (an MSVC codegen crash)
+    let mut across = vec![Vec3::ZERO; w * h];
+    for y in 0..h as i32 {
+        for x in 0..w as i32 {
+            let mut sum = Vec3::ZERO;
+            for k in 0..5i32 {
+                sum += at(of, x + k - 2, y) * K[k as usize];
+            }
+            across[y as usize * w + x as usize] = sum;
+        }
+    }
+    let mut out = vec![Vec3::ZERO; w * h];
+    for y in 0..h as i32 {
+        for x in 0..w as i32 {
+            let mut sum = Vec3::ZERO;
+            for k in 0..5i32 {
+                sum += at(&across, x, y + k - 2) * K[k as usize];
+            }
+            out[y as usize * w + x as usize] = sum;
+        }
+    }
+    out
 }
 
 /// The exposure that suits a picture: its middle tones come out as a photographer would have them. The brightest and the
