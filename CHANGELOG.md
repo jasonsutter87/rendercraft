@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
 ### New
 - A 360 panorama you can share. **Save 360° panorama** from where the camera stands writes a single web page — the picture is inside it, so there's nothing to fetch — that you open to look all the way around by dragging, by moving a phone, or in a VR headset. No account, just a file.
@@ -8,6 +8,14 @@
 - Water. Turn any flat surface — a pool, a pond, a lake — into water from the **Materials** panel: a **Water** switch makes it see-through and reflective, and a **Ripples** slider takes it from still to choppy. The colour tints its depth, and in a film the ripples drift, so reflections move.
 - Look controls to finish a picture, in a new **Look** section of the Scene panel: **Warmth** to cool or warm it, **Contrast** to flatten or add punch, and a gentle **Bloom** that glows off the bright spots — windows, lamps, candles. Nothing is baked into the scene; set a slider to the middle and the picture is exactly as it was.
 - Materials you can click and change. Pick a surface in the picture, or from the new **Materials** list beside **Lights**, and make it matte or glossy, metal, see-through like glass or water, a colour of your own, or set it to glow. Each can be renamed, and it's remembered per model on your computer — the model's own file is left alone.
+
+## 0.2.1
+
+### New
+- Linux: the app also comes as an AppImage, with update metadata, so managers like AppManager and AppImageUpdate can spot a new release and fetch only what changed.
+
+### Changed
+- MP4s can be saved as AV1 (patent-free, built in, nothing to fetch) or H.264, chosen beside MP4 video. H.264 uses the encoder your system already has — VideoToolbox on macOS, Media Foundation on Windows, `ffmpeg` on Linux — so RenderCraft bundles and fetches nothing patented.
 
 ## 0.2.0
 
