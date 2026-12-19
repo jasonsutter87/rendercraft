@@ -200,6 +200,8 @@ pub struct Take {
     pub to: PathBuf,
     /// over a file that's there
     pub replace: bool,
+    /// which encoder packs the MP4 (ignored for a .gif)
+    pub codec: crate::codec::Codec,
 }
 
 /// One picture of it.
@@ -270,7 +272,7 @@ pub fn shoot(card: &Card, stage: &Stage, take: &Take, mut say: impl FnMut(u32, u
     let all: Vec<u64> = stage.scene.fixtures.iter().chain(stage.closed.iter().flat_map(|c| &c.0.fixtures)).map(|f| f.key).collect();
     let n = take.frames();
     let of = n * take.samples;
-    let mut file = video::Film::new(&take.to, take.size, take.replace)?;
+    let mut file = video::Film::new(&take.to, take.size, take.replace, take.codec)?;
     // exposed for what's coming as well as for what was, or it would flicker
     let still = take.film.camera.len() < 2 && take.film.light.len() < 2;
     let looks = if still { 1 } else { (take.film.length / LOOKS).ceil() as usize + 1 };
@@ -630,7 +632,7 @@ mod tests {
         film.day(&setup);
         let dir = std::env::temp_dir().join(format!("rendercraft-shoot-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let take = Take { film, camera, setup, ceiling: true, size: [160, 90], samples: 8, to: dir.join("day.gif"), replace: false };
+        let take = Take { film, camera, setup, ceiling: true, size: [160, 90], samples: 8, to: dir.join("day.gif"), replace: false, codec: crate::codec::Codec::default() };
         let (mut shown, mut last) = (vec![], 0);
         assert!(shoot(&card, &stage, &take, |done, of, p| {
             assert!(done >= last && of == take.frames() * 8);

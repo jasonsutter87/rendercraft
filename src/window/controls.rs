@@ -4,7 +4,7 @@ use crate::{codec, sun};
 use crate::studio::Ask;
 use crate::style::{self, button, colours, heading, hint, strong, WIDE};
 use eframe::egui::{self, Align, Layout, RichText};
-use super::{App, Note, EDGE, FILM_QUALITIES, QUALITIES, SIZES};
+use super::{App, EDGE, FILM_QUALITIES, QUALITIES, SIZES};
 use super::desk::CONTROLS;
 use super::widgets::{pad, signed, slider};
 
@@ -126,7 +126,7 @@ impl App {
             style::choose(ui, &mut kind, &["MP4 video", "GIF"]);
             self.reel.gif = kind == 1;
             if !self.reel.gif {
-                self.encoder_switch(ui);
+                self.codec_choice(ui);
             }
         }
         let size = if film { &mut self.reel.size } else { &mut self.size };
@@ -143,21 +143,13 @@ impl App {
         ui.add_space(12.0);
     }
 
-    /// Whether the MP4 encoder may be used.
-    fn encoder_switch(&mut self, ui: &mut egui::Ui) {
-        // (Cisco asks for the switch, and for these words beside it: see codec.rs)
-        let says = "It writes the MP4. It's fetched from Cisco the first time you save one, and turning this off takes it away. Its licence is in NOTICES.txt, which came with RenderCraft.";
-        let r = ui.allocate_ui_with_layout(egui::vec2(WIDE, 34.0), Layout::left_to_right(Align::Center), |ui| {
-            ui.label("Cisco's encoder");
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| style::switch(ui, &mut self.encoder, "Cisco's encoder")).inner
-        }).inner;
-        let r = style::says(r, says);
-        if r.changed() {
-            if let Err(e) = codec::allow(self.encoder) {
-                (self.encoder, self.note) = (codec::allowed(), Some(Note::Trouble(format!("{e:#}"))));
-            }
-        }
-        ui.label(RichText::new(codec::CREDIT).size(12.0).color(colours(ui).muted));
+    /// Which encoder packs the MP4: H.264 to play everywhere, or AV1 for patent-free, smaller files.
+    fn codec_choice(&mut self, ui: &mut egui::Ui) {
+        let mut which = usize::from(self.reel.codec == codec::Codec::Av1);
+        ui.scope(|ui| style::choose(ui, &mut which, &["H.264", "AV1"]))
+            .response
+            .on_hover_text("H.264 plays on every phone, computer and app. AV1 is patent-free and makes smaller files, but some older devices can't play it.");
+        self.reel.codec = if which == 1 { codec::Codec::Av1 } else { codec::Codec::H264 };
     }
 }
 

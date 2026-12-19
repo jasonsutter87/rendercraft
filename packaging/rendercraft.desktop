@@ -5,3 +5,9 @@ Comment=Realistic pictures from SketchCraft models
 Exec=rendercraft
 Icon=rendercraft
 Categories=Graphics;3DGraphics;
+# So AppImage managers (AppManager, AppImageUpdate) can name the app and find new
+# releases. X-AppImage-Version is added at build time from the app's own version.
+X-AppImage-Name=RenderCraft
+X-AppImage-Homepage=https://github.com/jasonsutter87/rendercraft
+X-AppImage-Arch=x86_64
+X-AppImage-UpdateURL=gh-releases-zsync|jasonsutter87|rendercraft|latest|RenderCraft-*-x86_64.AppImage.zsync
