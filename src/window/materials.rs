@@ -251,6 +251,73 @@ impl App {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::studio::Plain;
+    use std::path::Path;
+
+    /// In the list: a click picks a material, its settings appear, a double-click and typing renames it, and it can be put back.
+    #[test]
+    fn a_material_is_picked_renamed_and_put_back() {
+        let ctx = egui::Context::default();
+        style::dress(&ctx);
+        let (ask, _asked) = std::sync::mpsc::channel();
+        let (_tell, told) = std::sync::mpsc::channel();
+        let mut app = App::new(&ctx, ask, told);
+        let m = crate::model::open(Path::new("scene/room.sketchcraft")).unwrap();
+        app.model = Some(Plain::of(crate::build::scene(&crate::model::read(&m, glam::DVec3::ZERO))));
+        let frame = |app: &mut App, events: Vec<egui::Event>, words: &str| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 900.0))), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.materials_page(ui));
+            let found = out.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == words => Some(egui::pos2(t.pos.x + 40.0, t.pos.y + t.galley.size().y * 0.5)),
+                _ => None,
+            });
+            // the colour button makes textures nobody here applies; let them go so dropping the context doesn't complain
+            out.textures_delta.clear();
+            found
+        };
+        let click_on = |app: &mut App, p: egui::Pos2| {
+            for pressed in [true, false] {
+                frame(app, vec![egui::Event::PointerMoved(p), egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }], "");
+            }
+            frame(app, vec![], "");
+        };
+        frame(&mut app, vec![], "");
+        // the window glass is in the list; click it
+        let row = frame(&mut app, vec![], "glass").expect("the glass row");
+        click_on(&mut app, row);
+        assert_eq!(app.paint.as_deref(), Some("glass"));
+        // its settings show
+        assert!(frame(&mut app, vec![], "Finish").is_some(), "the finish slider");
+        // make it see-through and check a coat is kept
+        app.change_coat("glass", |c| c.glass = Some(true));
+        assert_eq!(app.coats.get("glass").and_then(|c| c.glass), Some(true));
+        // twice on the name, type a new one, and press Enter
+        let twice = |app: &mut App| {
+            for _ in 0..60 {
+                frame(app, vec![], "");
+            }
+            let row = frame(app, vec![], &app.paint_label("glass").unwrap()).unwrap();
+            click_on(app, row);
+            click_on(app, row);
+            assert!(app.mat_naming.is_some());
+            frame(app, vec![], "");
+        };
+        twice(&mut app);
+        frame(&mut app, vec![egui::Event::Text("Picture window".into())], "");
+        frame(&mut app, vec![egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }], "");
+        frame(&mut app, vec![], "");
+        assert!(app.mat_naming.is_none());
+        assert_eq!(app.coats.get("glass").and_then(|c| c.name.clone()).as_deref(), Some("Picture window"));
+        assert_eq!(app.paint_label("glass").as_deref(), Some("Picture window"));
+        // put it all back
+        app.coats.set.remove("glass");
+        assert!(app.coats.get("glass").is_none() && app.paint_label("glass").as_deref() == Some("glass"));
+    }
+}
+
 /// A fixed-width name, then whatever is put beside it: like `slider`'s layout, for a colour button or a switch.
 fn labelled<R>(ui: &mut egui::Ui, name: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     ui.allocate_ui_with_layout(egui::vec2(WIDE, 26.0), egui::Layout::left_to_right(Align::Center), |ui| {

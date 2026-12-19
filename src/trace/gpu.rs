@@ -347,7 +347,7 @@ impl Job<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Bvh, Corners, Mat, Tri};
+    use super::super::{Bvh, Coat, Corners, Mat, Tri};
     use super::*;
 
     /// What a camera in the middle of a closed white box, or over a sheet, sees on average. Says nothing without a card.
@@ -401,5 +401,39 @@ mod tests {
         let bulb = |z: f32| seen(&card, mats.clone(), &[floor], vec![Lamp::Ball { at: Vec3::Z * z, radius: 0.01, light: Vec3::ONE }], cam(), even_sky(0.0)).x;
         let (near, far) = (bulb(2.0), bulb(4.0));
         assert!((near / far - 4.0).abs() < 0.15 && (near - 0.5 / std::f32::consts::PI / 4.0).abs() < 0.004, "{near} at 2 m, {far} at 4 m");
+    }
+
+    /// A coat changes just its material's rows on the card, at once, and putting it back leaves it as it was. Raw light is
+    /// read, before any exposure, so a real change can't be hidden by the picture adapting to it.
+    #[test]
+    fn a_coat_changes_a_material_on_the_card() {
+        let Ok(card) = Card::open() else { return println!("no graphics card here: not tested") };
+        let (a, e1, e2) = (Vec3::new(-50.0, -50.0, 0.0), Vec3::new(100.0, 0.0, 0.0), Vec3::new(0.0, 100.0, 0.0));
+        let (mut tris, mut corners) = (vec![], vec![]);
+        for (e1, e2) in [(e1, e1 + e2), (e1 + e2, e2)] {
+            tris.push(Tri { a, e1, e2, mat: 0, id: corners.len() as u32 });
+            corners.push(Corners { normals: [Vec3::Z; 3], uv: Default::default() });
+        }
+        let scene = Scene {
+            bvh: Bvh::build(tris), lamps: vec![], things: vec![0; 2], lamp_of: vec![], sketch: Default::default(), fixtures: vec![], part_of: vec![NONE; 2],
+            corners, mats: vec![Mat { color: Vec3::splat(0.5), rough: 1.0, ..Default::default() }], paint: vec![Some("floor".into())], pictures: vec![],
+        };
+        let up = card.upload(&scene).unwrap();
+        let cam = Camera { eye: Vec3::new(0.0, 0.0, 2.0), target: Vec3::ZERO, fov: 40.0, lens: 0.0, focus: None };
+        let light = even_sky(std::f32::consts::PI);
+        let mean = |up: &Uploaded| {
+            let mut job = card.start(up, &cam, &light, &Shot { width: 16, height: 16, bounces: 3, cap: f32::MAX, seed: 1 }).unwrap();
+            job.add(64).unwrap();
+            let s = job.sums().unwrap();
+            s.light.iter().sum::<Vec3>() / (s.light.len() as f32 * s.samples as f32)
+        };
+        let coat = |c: Coat| Coats { set: [("floor".to_string(), c)].into() };
+        let before = mean(&up);
+        card.recoat(&up, &scene, &coat(Coat { color: Some(Vec3::new(1.0, 0.0, 0.0)), glow: Some(6.0), ..Default::default() })).unwrap();
+        let red = mean(&up);
+        assert!(red.x > before.x + 0.2 && red.x > red.z * 4.0, "a red glow should show: {before} -> {red}");
+        card.recoat(&up, &scene, &Coats::default()).unwrap();
+        let back = mean(&up);
+        assert!((back - before).length() < 0.03, "putting it back: {before} -> {back}");
     }
 }

@@ -508,3 +508,44 @@ pub fn scene(from: &model::Scene) -> Scene {
     let Triangles { tris, corners, things, part_of } = out;
     Scene { lamps, lamp_of, fixtures, part_of, bvh: Bvh::build(tris), things, corners, mats, paint, pictures: pics.list, sketch }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn a_colour_with_no_name_is_known_by_its_colour() {
+        assert_eq!(coat_id("walnut", [0.1, 0.2, 0.3]), "walnut");
+        assert_eq!(coat_id("", [1.0, 0.0, 0.0]), "#ff0000");
+        assert_eq!(coat_id("   ", [0.0, 0.5, 0.0]), "#008000");
+    }
+
+    #[test]
+    fn a_person_can_paint_what_the_model_is_made_of() {
+        let s = scene(&model::read(&model::open(Path::new("scene/room.sketchcraft")).unwrap(), DVec3::ZERO));
+        let paints = s.paints();
+        let names: Vec<&str> = paints.iter().map(|(id, _)| *id).collect();
+        assert!(!paints.is_empty());
+        // the window glass is there to change
+        assert!(names.contains(&"glass"), "{names:?}");
+        // each material is listed once, none is a light (those are changed in the lights), and none is nameless
+        assert_eq!(names.iter().collect::<HashSet<_>>().len(), names.len(), "{names:?}");
+        assert!(paints.iter().all(|(id, m)| !id.is_empty() && m.kind != Kind::Light));
+        // the ground isn't a material anyone painted
+        assert_eq!(s.paint.len(), s.mats.len());
+        assert!(s.paint.iter().filter(|p| p.is_none()).count() >= 1);
+        // a ray onto a surface finds the material it's made of
+        let found = s.bvh.tris.iter().filter(|t| s.paint[t.mat as usize].is_some()).take(80).any(|t| {
+            let mid = t.a + (t.e1 + t.e2) / 3.0;
+            let n = t.e1.cross(t.e2).normalize();
+            s.material_at(mid + n * 0.02, -n).is_some()
+        });
+        assert!(found, "a ray at a painted surface should find its material");
+        // a coat changes what the tracer draws, and only what it names
+        let base = paints[0].1.clone();
+        let mut m = base.clone();
+        crate::trace::Coat { metal: Some(1.0), rough: Some(0.0), ..Default::default() }.apply(&mut m);
+        assert_eq!((m.metal, m.rough, m.color), (1.0, 0.0, base.color));
+    }
+}
