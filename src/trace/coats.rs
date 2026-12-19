@@ -22,6 +22,8 @@ pub struct Coat {
     pub color: Option<Vec3>,
     /// how brightly it glows by itself (0: not at all)
     pub glow: Option<f32>,
+    /// make it water: see-through and reflective, with ripples this choppy (0 for a still pond, 1 for rough)
+    pub ripple: Option<f32>,
 }
 
 impl Coat {
@@ -35,6 +37,7 @@ impl Coat {
         let usual = crate::setup::usual;
         self.name.as_ref().is_none_or(|n| n.chars().count() <= 200)
             && [self.rough, self.metal, self.glow].into_iter().flatten().all(|v| v.is_finite() && (0.0..=1e4).contains(&v))
+            && self.ripple.is_none_or(|r| r.is_finite() && (0.0..=1.0).contains(&r))
             && self.color.is_none_or(|c| c.to_array().into_iter().all(|v| usual(v) && v >= 0.0))
     }
 
@@ -54,6 +57,11 @@ impl Coat {
             Some(true) => m.kind = Kind::Glass,
             Some(false) if m.kind == Kind::Glass => m.kind = Kind::Solid,
             _ => {}
+        }
+        if let Some(r) = self.ripple {
+            // water is a see-through, reflective surface that happens to ripple
+            m.kind = Kind::Glass;
+            m.ripple = r;
         }
         if let Some(g) = self.glow.filter(|g| *g > 0.0) {
             (m.kind, m.glow) = (Kind::Light, g);
@@ -106,6 +114,11 @@ mod tests {
         let mut m = base.clone();
         Coat { glow: Some(4.0), ..Default::default() }.apply(&mut m);
         assert_eq!((m.kind, m.glow), (Kind::Light, 4.0));
+
+        // water makes it see-through and rippled
+        let mut m = base.clone();
+        Coat { ripple: Some(0.4), ..Default::default() }.apply(&mut m);
+        assert_eq!((m.kind, m.ripple), (Kind::Glass, 0.4));
     }
 
     #[test]
