@@ -61,9 +61,15 @@ fn bloom(hdr: &mut [Vec3], w: usize, h: usize, amount: f32) {
         }
     }
     let small = blurred(&blurred(&small, sw, sh), sw, sh);
+    // spread it back smoothly (bilinear), so the glow has no blocky edges
+    let g = |x: i32, y: i32| small[y.clamp(0, sh as i32 - 1) as usize * sw + x.clamp(0, sw as i32 - 1) as usize];
     for y in 0..h {
         for x in 0..w {
-            hdr[y * w + x] += small[(y / step) * sw + x / step] * amount * 1.8;
+            let (fx, fy) = ((x as f32 + 0.5) / step as f32 - 0.5, (y as f32 + 0.5) / step as f32 - 0.5);
+            let (x0, y0, tx, ty) = (fx.floor() as i32, fy.floor() as i32, fx - fx.floor(), fy - fy.floor());
+            let top = g(x0, y0) * (1.0 - tx) + g(x0 + 1, y0) * tx;
+            let bottom = g(x0, y0 + 1) * (1.0 - tx) + g(x0 + 1, y0 + 1) * tx;
+            hdr[y * w + x] += (top * (1.0 - ty) + bottom * ty) * amount * 1.8;
         }
     }
 }

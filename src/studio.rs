@@ -653,6 +653,23 @@ mod tests {
         }
     }
 
+    /// Renders the room with and without the finishing touches, to a folder named by RENDERCRAFT_LOOK, to look at by eye.
+    #[test]
+    #[ignore = "writes pictures to look at; run with --ignored and RENDERCRAFT_LOOK set"]
+    fn look_before_and_after() {
+        let Some(dir) = std::env::var_os("RENDERCRAFT_LOOK").map(PathBuf::from) else { return };
+        let Ok(card) = Card::open() else { return println!("no graphics card here") };
+        std::fs::create_dir_all(&dir).unwrap();
+        let stage = Stage::open(&card, Path::new("scene/room.sketchcraft"), None).unwrap();
+        let camera = stage.views[0].1.clone();
+        let base = Setup { sun: [250.0, 30.0], lamps: true, ..Default::default() };
+        let warm = Setup { post: look::Post { warmth: 0.6, contrast: 0.35, bloom: 0.6 }, ..base.clone() };
+        for (name, setup) in [("look-before", &base), ("look-after", &warm)] {
+            let img = still(&card, &stage, &camera, setup, true, [960, 540], 96).unwrap();
+            img.save(dir.join(format!("{name}.png"))).unwrap();
+        }
+    }
+
     /// A film changes smoothly, in light and in view, and one that's stopped leaves nothing.
     #[test]
     fn films_are_shot_and_stopped() {
