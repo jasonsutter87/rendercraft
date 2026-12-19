@@ -2,8 +2,8 @@
 # an upstream LLVM codegen bug that rav1e's generated code triggers. It fires at opt-level 3
 # AND opt-level 2 (STATUS_ILLEGAL_INSTRUCTION / STATUS_ACCESS_VIOLATION), on both rustc 1.98.0
 # and 1.99.1, so it is neither a single-version regression nor specific to opt-level 3.
-# Building windows-msvc at opt-level 1 to see if a lighter pass pipeline sidesteps it; this
-# flag comes after the profile's opt-level, so it wins only for this target. macOS and Linux
-# are untouched and keep the release profile's opt-level 3.
+# opt-level 1 is the lightest pipeline that compiles cleanly, so the windows-msvc target builds
+# at opt-level 1 (whole crate, Windows only). This flag comes after the profile's opt-level, so
+# it wins only for this target; macOS and Linux keep the release profile's opt-level 3.
 [target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "opt-level=1"]
