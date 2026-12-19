@@ -1,7 +1,7 @@
 // The path tracer. It follows light backwards from the camera, as SketchCraft's does (pt/gpu.wgsl), which this grew from.
 
 struct Params {
-  eye: vec4f,      // w: tan of half the view angle, up and down
+  eye: vec4f,      // w: tan of half the view angle, up and down (negative: a 360 panorama)
   fwd: vec4f,      // w: width / height
   right: vec4f,
   up: vec4f,       // w: the sky's strength
@@ -607,13 +607,25 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   var sunlit = 0.0;
   for (var s = P.job.z; s < P.job.z + P.job.w; s++) {
     rng = mix32(i + mix32(s + mix32(P.size.w)));
-    let px = (f32(x) + rnd()) / f32(P.size.x) * 2.0 - 1.0;
-    let py = 1.0 - (f32(y) + rnd()) / f32(P.size.y) * 2.0;
-    let ray = P.fwd.xyz + P.right.xyz * (px * P.eye.w * P.fwd.w) + P.up.xyz * (py * P.eye.w);
-    let r = P.lens.x * sqrt(rnd());
-    let turn = TAU * rnd();
-    let at = P.right.xyz * (r * cos(turn)) + P.up.xyz * (r * sin(turn));
-    let path = trace(P.eye.xyz + at, normalize(ray * P.lens.y - at));
+    var path: Path;
+    if (P.eye.w < 0.0) {
+      // a 360 panorama: every pixel is a direction on the sphere, longitude across and latitude up it (equirectangular)
+      let lon = ((f32(x) + rnd()) / f32(P.size.x) - 0.5) * TAU;
+      let lat = (0.5 - (f32(y) + rnd()) / f32(P.size.y)) * PI;
+      // measured from where the camera looks (its horizontal heading), turning up through world up (z)
+      let fwd_h = normalize(vec2f(P.fwd.x, P.fwd.y));
+      let left_h = vec2f(-fwd_h.y, fwd_h.x);
+      let h = fwd_h * cos(lon) + left_h * sin(lon);
+      path = trace(P.eye.xyz, vec3f(h * cos(lat), sin(lat)));
+    } else {
+      let px = (f32(x) + rnd()) / f32(P.size.x) * 2.0 - 1.0;
+      let py = 1.0 - (f32(y) + rnd()) / f32(P.size.y) * 2.0;
+      let ray = P.fwd.xyz + P.right.xyz * (px * P.eye.w * P.fwd.w) + P.up.xyz * (py * P.eye.w);
+      let r = P.lens.x * sqrt(rnd());
+      let turn = TAU * rnd();
+      let at = P.right.xyz * (r * cos(turn)) + P.up.xyz * (r * sin(turn));
+      path = trace(P.eye.xyz + at, normalize(ray * P.lens.y - at));
+    }
     // a number that is none would spread over the picture
     if (all(path.light < vec3f(1e20)) && all(path.light >= vec3f(0.0))) { light += vec4f(path.light, path.missed); }
     albedo += path.albedo;
