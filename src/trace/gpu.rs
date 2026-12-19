@@ -350,6 +350,14 @@ mod tests {
     use super::super::{Bvh, Coat, Corners, Mat, Tri};
     use super::*;
 
+    #[test]
+    fn trace_shader_parses_without_a_graphics_card() {
+        let source = include_str!("trace.wgsl");
+        if let Err(error) = wgpu::naga::front::wgsl::parse_str(source) {
+            panic!("{}", error.emit_to_string(source));
+        }
+    }
+
     /// What a camera in the middle of a closed white box, or over a sheet, sees on average. Says nothing without a card.
     type Quad = ([f32; 3], [f32; 3], [f32; 3], u32);
     fn seen(card: &Card, mats: Vec<Mat>, quads: &[Quad], lamps: Vec<Lamp>, camera: Camera, light: Light) -> Vec3 {

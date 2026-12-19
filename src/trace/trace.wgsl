@@ -609,7 +609,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     rng = mix32(i + mix32(s + mix32(P.size.w)));
     // one ray per pixel: where it starts and which way it points. (A struct `var` here, assigned
     // in both arms, crashed the D3D12 driver on Windows; a plain origin + direction translates cleanly.)
-    var from = P.eye.xyz;
+    var rayOrigin = P.eye.xyz;
     var dir = vec3f(0.0, 0.0, 1.0);
     if (P.eye.w < 0.0) {
       // a 360 panorama: every pixel is a direction on the sphere, longitude across and latitude up it (equirectangular)
@@ -627,10 +627,10 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
       let r = P.lens.x * sqrt(rnd());
       let turn = TAU * rnd();
       let at = P.right.xyz * (r * cos(turn)) + P.up.xyz * (r * sin(turn));
-      from = P.eye.xyz + at;
+      rayOrigin = P.eye.xyz + at;
       dir = normalize(ray * P.lens.y - at);
     }
-    let path = trace(from, dir);
+    let path = trace(rayOrigin, dir);
     // a number that is none would spread over the picture
     if (all(path.light < vec3f(1e20)) && all(path.light >= vec3f(0.0))) { light += vec4f(path.light, path.missed); }
     albedo += path.albedo;
