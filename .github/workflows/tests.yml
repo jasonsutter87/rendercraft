@@ -27,6 +27,12 @@ jobs:
       - name: A stand-in for a graphics card, and ffmpeg for the H.264 encoder
         if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -yq mesa-vulkan-drivers ffmpeg
+      # TEMP diagnostic (feature/look-controls only): does the shipped binary itself
+      # crash rustc's Windows codegen at opt-level 3, or is it only the test binary?
+      - name: TEMP — shipped Windows binary at opt-level 3
+        if: runner.os == 'Windows'
+        run: cargo build --release --locked --bin rendercraft
+        env: { RENDERCRAFT_NO_UPDATES: "1" }
       # (one at a time: without a graphics card they're slow enough by themselves)
       - run: cargo test --workspace --release --locked -- --test-threads=1
         env: { RENDERCRAFT_NO_UPDATES: "1" }
