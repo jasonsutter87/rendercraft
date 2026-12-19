@@ -46,7 +46,3 @@ winresource = "0.1"
 [profile.dev]
 opt-level = 1
 
-[profile.release]
-# One codegen unit: sidesteps a rustc/LLVM codegen crash on windows-msvc that the default 16 triggers, and optimises a touch better.
-codegen-units = 1
-
