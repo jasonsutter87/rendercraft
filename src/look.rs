@@ -2,9 +2,107 @@
 
 use glam::{Mat3, Vec3};
 use image::{Rgb, RgbImage};
+use serde::{Deserialize, Serialize};
 
 pub fn luminance(c: Vec3) -> f32 {
     c.dot(Vec3::new(0.2126, 0.7152, 0.0722))
+}
+
+/// A few touches that finish a picture without re-lighting it: warm or cool it, give it more or less contrast, and let a
+/// gentle bloom off its bright spots. Nothing here is baked in — set any of it back to the middle and the picture is as it was.
+#[derive(Clone, Copy, PartialEq, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Post {
+    /// cool (−1) to warm (+1)
+    pub warmth: f32,
+    /// flatter (−1) to punchier (+1)
+    pub contrast: f32,
+    /// how much the bright spots bloom, 0 to 1
+    pub bloom: f32,
+}
+
+impl Post {
+    /// Does it change nothing? Then there's no work to do.
+    pub fn neutral(&self) -> bool {
+        *self == Post::default()
+    }
+
+    /// Could a person have meant it? A kept file can be damaged or changed by hand.
+    pub fn sane(&self) -> bool {
+        [self.warmth, self.contrast, self.bloom].into_iter().all(|v| v.is_finite() && v.abs() <= 4.0)
+    }
+
+    /// A warm or cool tint that leaves the picture as bright as it was.
+    pub fn tint(&self) -> Vec3 {
+        let w = self.warmth.clamp(-1.0, 1.0);
+        let t = Vec3::new(1.0 + 0.22 * w, 1.0 + 0.02 * w, 1.0 - 0.22 * w);
+        t / luminance(t).max(1e-4)
+    }
+}
+
+/// More or less contrast about the middle grey, on a colour that's already 0..1 for the screen.
+fn contrasted(c: Vec3, by: f32) -> Vec3 {
+    ((c - Vec3::splat(0.5)) * (1.0 + by.clamp(-1.0, 1.0)) + Vec3::splat(0.5)).clamp(Vec3::ZERO, Vec3::ONE)
+}
+
+/// Adds a soft glow off the brightest parts: their light, blurred wide and laid back over the picture.
+fn bloom(hdr: &mut [Vec3], w: usize, h: usize, amount: f32) {
+    if w < 4 || h < 4 {
+        return;
+    }
+    // what's brighter than the screen can show, which is what blooms
+    let mut bright = vec![Vec3::ZERO; w * h];
+    for (b, c) in bright.iter_mut().zip(hdr.iter()) {
+        *b = *c * ((luminance(*c) - 1.0) / luminance(*c).max(1e-3)).clamp(0.0, 1.0);
+    }
+    // small, so a wide blur is cheap: average 4x4 blocks, blur that, then spread it back
+    let (sw, sh, step) = (w.div_ceil(4), h.div_ceil(4), 4);
+    let mut small = vec![Vec3::ZERO; sw * sh];
+    for y in 0..h {
+        for x in 0..w {
+            small[(y / step) * sw + x / step] += bright[y * w + x] / (step * step) as f32;
+        }
+    }
+    let small = blurred(&blurred(&small, sw, sh), sw, sh);
+    // spread it back smoothly (bilinear), so the glow has no blocky edges
+    let g = |x: i32, y: i32| small[y.clamp(0, sh as i32 - 1) as usize * sw + x.clamp(0, sw as i32 - 1) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let (fx, fy) = ((x as f32 + 0.5) / step as f32 - 0.5, (y as f32 + 0.5) / step as f32 - 0.5);
+            let (x0, y0, tx, ty) = (fx.floor() as i32, fy.floor() as i32, fx - fx.floor(), fy - fy.floor());
+            let top = g(x0, y0) * (1.0 - tx) + g(x0 + 1, y0) * tx;
+            let bottom = g(x0, y0 + 1) * (1.0 - tx) + g(x0 + 1, y0 + 1) * tx;
+            hdr[y * w + x] += (top * (1.0 - ty) + bottom * ty) * amount * 1.8;
+        }
+    }
+}
+
+/// A separable five-tap blur, run across then down.
+fn blurred(of: &[Vec3], w: usize, h: usize) -> Vec<Vec3> {
+    const K: [f32; 5] = [0.0625, 0.25, 0.375, 0.25, 0.0625];
+    let at = |v: &[Vec3], x: i32, y: i32| v[y.clamp(0, h as i32 - 1) as usize * w + x.clamp(0, w as i32 - 1) as usize];
+    // plain loops, not nested iterator reductions: the same maths, but kind to the optimiser (an MSVC codegen crash)
+    let mut across = vec![Vec3::ZERO; w * h];
+    for y in 0..h as i32 {
+        for x in 0..w as i32 {
+            let mut sum = Vec3::ZERO;
+            for k in 0..5i32 {
+                sum += at(of, x + k - 2, y) * K[k as usize];
+            }
+            across[y as usize * w + x as usize] = sum;
+        }
+    }
+    let mut out = vec![Vec3::ZERO; w * h];
+    for y in 0..h as i32 {
+        for x in 0..w as i32 {
+            let mut sum = Vec3::ZERO;
+            for k in 0..5i32 {
+                sum += at(&across, x, y + k - 2) * K[k as usize];
+            }
+            out[y as usize * w + x as usize] = sum;
+        }
+    }
+    out
 }
 
 /// The exposure that suits a picture: its middle tones come out as a photographer would have them. The brightest and the
@@ -68,9 +166,15 @@ fn film(light: Vec3) -> Vec3 {
     (OUT * (grey + (x - grey) * 1.02)).clamp(Vec3::ZERO, Vec3::ONE)
 }
 
-pub fn picture(light: &[Vec3], width: u32, height: u32, exposure: Vec3) -> RgbImage {
-    // (AgX's curve is already bent for a screen)
-    let px = light.iter().flat_map(|l| film(*l * exposure).to_array()).map(|c| (c * 255.0 + 0.5) as u8);
+pub fn picture(light: &[Vec3], width: u32, height: u32, exposure: Vec3, post: &Post) -> RgbImage {
+    let (w, h) = (width as usize, height as usize);
+    let mut hdr: Vec<Vec3> = light.iter().map(|l| *l * exposure).collect();
+    if post.bloom > 0.0 {
+        bloom(&mut hdr, w, h, post.bloom);
+    }
+    // (AgX's curve is already bent for a screen; contrast is a touch after it)
+    let con = post.contrast;
+    let px = hdr.iter().flat_map(|l| if con != 0.0 { contrasted(film(*l), con) } else { film(*l) }.to_array()).map(|c| (c * 255.0 + 0.5) as u8);
     RgbImage::from_raw(width, height, px.collect()).unwrap_or_else(|| RgbImage::from_pixel(width, height, Rgb([0; 3])))
 }
 
@@ -88,6 +192,38 @@ mod tests {
             assert!(c.x >= last && c.max_element() - c.min_element() < 0.02, "{c}");
             last = c.x;
         }
+    }
+
+    #[test]
+    fn warmth_keeps_a_picture_as_bright_but_shifts_its_colour() {
+        let (warm, cool, none) = (Post { warmth: 1.0, ..Default::default() }, Post { warmth: -1.0, ..Default::default() }, Post::default());
+        assert!((luminance(warm.tint()) - 1.0).abs() < 1e-3 && (luminance(cool.tint()) - 1.0).abs() < 1e-3);
+        assert_eq!(none.tint(), Vec3::ONE);
+        assert!(warm.tint().x > warm.tint().z && cool.tint().z > cool.tint().x);
+    }
+
+    #[test]
+    fn contrast_pushes_light_and_dark_apart() {
+        let more = |c| contrasted(c, 1.0);
+        assert!(more(Vec3::splat(0.2)).x < 0.2 && more(Vec3::splat(0.8)).x > 0.8);
+        assert_eq!(contrasted(Vec3::splat(0.5), 1.0), Vec3::splat(0.5));
+        assert_eq!(contrasted(Vec3::splat(0.3), 0.0), Vec3::splat(0.3));
+    }
+
+    #[test]
+    fn bloom_spreads_a_bright_spot_onto_its_neighbours() {
+        let (w, h) = (16, 16);
+        let mut hdr = vec![Vec3::splat(0.1); w * h];
+        hdr[8 * w + 8] = Vec3::splat(40.0);
+        let before = hdr[8 * w + 2];
+        bloom(&mut hdr, w, h, 1.0);
+        // a dim pixel some way off is lifted, but not as much as one near the spot
+        assert!(hdr[8 * w + 2].x > before.x, "a neighbour should catch some glow");
+        assert!(hdr[8 * w + 5].x > hdr[8 * w + 2].x);
+        // nothing blooms with no bright spot
+        let mut flat = vec![Vec3::splat(0.2); w * h];
+        bloom(&mut flat, w, h, 1.0);
+        assert!(flat.iter().all(|c| (c.x - 0.2).abs() < 1e-4));
     }
 
     #[test]
