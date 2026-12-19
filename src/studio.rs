@@ -63,6 +63,7 @@ impl Stage {
             views.push(("From the corner".into(), from_the_corner(&m).into()));
         }
         let mut from = model::read(&m, eye.map_or(views[0].1.eye.as_dvec3(), DVec3::from));
+        let environment = card.environment(m.hdri.as_ref())?;
         // (a big one takes as much memory again as what's made of it)
         drop(m);
         let mut scene = build::scene(&from);
@@ -81,10 +82,10 @@ impl Stage {
             scene = build::scene(&from);
             let inside = rooms.iter().filter(|_| !saved).enumerate().filter_map(|(i, r)| Some((if i == 0 { "Inside".into() } else { format!("Inside {}", i + 1) }, r.view(&whole)?)));
             views = inside.collect::<Vec<_>>().into_iter().chain(views).collect();
-            let up = card.upload(&whole)?;
+            let up = card.upload(&whole, &environment)?;
             closed = Some((Arc::new(whole), up, rooms.iter().map(|r| r.top).fold(f64::NEG_INFINITY, f64::max) as f32));
         }
-        let up = card.upload(&scene)?;
+        let up = card.upload(&scene, &environment)?;
         Ok(Stage { scene: Arc::new(scene), up, closed, views })
     }
 }
