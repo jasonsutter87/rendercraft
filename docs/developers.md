@@ -9,6 +9,10 @@ rendercraft model.skp -o day.mp4 --day --move track-right --seconds 8
 
 `rendercraft --help` lists the rest: your own camera, size, sun and brightness. A file that's there already is only written over with `--replace`.
 
+A .sketchcraft model with an embedded HDRI uses that picture for its sky, lighting and reflections.
+The map's rotation and strength come from the model. It replaces the procedural sky and direct sun,
+so the sun angle still affects night exposure but won't add a second light. Lamps work as usual.
+
 On a Mac, the program is inside the app: `/Applications/RenderCraft.app/Contents/MacOS/rendercraft`.
 
 Set `RENDERCRAFT_NO_UPDATES=1` and it never asks GitHub for a newer version.
