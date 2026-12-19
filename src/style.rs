@@ -396,6 +396,28 @@ pub fn light(ui: &mut Ui, name: &str, colour: Color32, on: &mut bool, picked: bo
     (r.on_hover_cursor(egui::CursorIcon::PointingHand), turned)
 }
 
+/// A material in the list: a chip of the colour it is, and its name. Gives the row. `changed`: it's been taken over.
+pub fn material(ui: &mut Ui, name: &str, colour: Color32, changed: bool, picked: bool, under: bool) -> Response {
+    let c = colours(ui);
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 34.0), Sense::click());
+    r.widget_info(|| WidgetInfo::selected(Role::RadioButton, ui.is_enabled(), picked, name));
+    if picked || under || r.hovered() || r.has_focus() {
+        ui.painter().rect_filled(rect, ROUND, if picked { c.brand.gamma_multiply(0.22) } else { c.brand.gamma_multiply(0.1) });
+    }
+    let chip = Rect::from_center_size(egui::pos2(rect.left() + 16.0, rect.center().y), Vec2::splat(16.0));
+    ui.painter().rect(chip, 3.0, colour, Stroke::new(1.0, c.control), StrokeKind::Middle);
+    let mut words = egui::text::LayoutJob::simple_singleline(name.into(), if picked { strong(14.0) } else { FontId::proportional(14.0) }, c.text);
+    words.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - 72.0);
+    let words = ui.painter().layout_job(words);
+    ui.painter().galley(egui::pos2(rect.left() + 34.0, rect.center().y - words.size().y * 0.5), words, c.text);
+    // a dot to say a person has changed it from how it came
+    if changed {
+        ui.painter().circle_filled(egui::pos2(rect.right() - 14.0, rect.center().y), 3.0, c.brand);
+    }
+    focus(ui, &r);
+    r.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 /// One of a list that drops down: a name, and what it is.
 pub fn choice(ui: &mut Ui, name: &str, what: &str) -> Response {
     let c = colours(ui);

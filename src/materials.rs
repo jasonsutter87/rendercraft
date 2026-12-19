@@ -87,7 +87,7 @@ impl Finish {
 }
 
 /// How much lighter than its average a grain's lightest spot may be.
-pub const GRAIN_TOP: f32 = 3.0;
+pub use crate::trace::GRAIN_TOP;
 
 impl Grain {
     /// The picture with its own colour taken out: what's left multiplies the model's. `GRAIN_TOP` times too dark, to fit in 0..1.

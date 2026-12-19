@@ -166,7 +166,12 @@ impl App {
             if !self.pull(ui, &r, space) {
                 self.look_around(ui, &r, frame);
             }
-            self.lights(ui, &r, space);
+            // on the Materials page a click picks a surface to change; otherwise it's for the lights
+            if self.tab == 2 {
+                self.pick_material(ui, &r, space);
+            } else {
+                self.lights(ui, &r, space);
+            }
             let keys = r.has_focus();
             if keys {
                 // (the arrows are for looking round here, not for going on to the next thing)
@@ -174,7 +179,10 @@ impl App {
                 ui.painter().rect_stroke(space.shrink(2.0), 0.0, Stroke::new(3.0, style::SUN), egui::StrokeKind::Inside);
                 ui.painter().circle(space.center(), 4.0, Color32::WHITE, Stroke::new(1.5, style::NIGHT));
             }
+            let materials = self.tab == 2;
             let say = match self.click {
+                Click::Look if materials && keys => "Bring a surface to the dot in the middle with the arrows, and press Enter to change it",
+                Click::Look if materials => "Click a surface to change what it's made of",
                 Click::Look if keys => "Arrows look around (shift: step aside), + and - walk, Enter picks the light in the middle",
                 _ if keys => "Bring the place to the dot in the middle with the arrows, and press Enter",
                 Click::Look if self.seen().is_some_and(|s| !s.fixtures.is_empty()) => "Drag to look around, scroll to walk, click a lamp to change it",
@@ -185,7 +193,7 @@ impl App {
                 Click::Panel => "Drag out a rectangle on a wall, a ceiling or the floor",
                 Click::Add => "Click what the new spotlight should shine on",
             };
-            let shown = ui.ctx().animate_bool_with_time(egui::Id::unique("how to look round"), !self.knows || keys || self.click != Click::Look, 0.4);
+            let shown = ui.ctx().animate_bool_with_time(egui::Id::unique("how to look round"), !self.knows || keys || self.click != Click::Look || materials, 0.4);
             if shown > 0.0 {
                 let words = ui.painter().layout_no_wrap(say.into(), egui::FontId::proportional(14.0), Color32::WHITE.gamma_multiply(shown));
                 let at = egui::Rect::from_center_size(egui::pos2(space.center().x, space.bottom() - 34.0), words.size() + egui::vec2(28.0, 16.0));
@@ -219,7 +227,7 @@ impl App {
         if !(about && (!settled || self.sketch)) {
             let size = if settled { full } else { full.map(|s| s.div_ceil(QUICK_SHRINK)) };
             let plain = if self.reel.on { self.reel.film.plain_at(self.reel.at, &self.fixtures()).map(|s| s.dials) } else { None }.unwrap_or_default();
-            let w = Wish { camera: camera.clone(), light: self.light(), lamps: self.dials.clone(), plain, ceiling: self.ceiling, gain: self.brighter.exp2(), size, samples: if settled { SAMPLES_AT_REST } else { SAMPLES_ON_THE_MOVE }, moving: !settled, save: None };
+            let w = Wish { camera: camera.clone(), light: self.light(), lamps: self.dials.clone(), plain, coats: self.coats.clone(), post: self.post, ceiling: self.ceiling, gain: self.brighter.exp2(), size, samples: if settled { SAMPLES_AT_REST } else { SAMPLES_ON_THE_MOVE }, moving: !settled, save: None };
             let _ = self.ask.send(Ask::Draw(Box::new(w)));
             self.asked = Some(camera);
         }

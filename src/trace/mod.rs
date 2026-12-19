@@ -1,14 +1,20 @@
 //! The path tracer: follows light from the camera back to the sun and the sky, on the graphics card.
 
 mod bvh;
+mod coats;
 mod gpu;
 mod lights;
 
 pub use bvh::{Bvh, Tri};
+pub use coats::{Coat, Coats};
 pub use gpu::{Card, Uploaded};
 #[cfg(test)]
 pub use lights::Within;
 pub use lights::{lamp_toward, is_mouth, opaque, shade, Dial, Dials, Fixture, Own, white, BULB, MOST_OWN, WARM};
+
+/// How much lighter than its average a grain's lightest spot may be: a picture's colours are kept this many times too dark,
+/// so the model's own colour (multiplied back in) has room above 1. Lives here so a `Coat` can put a colour back the same way.
+pub const GRAIN_TOP: f32 = 3.0;
 
 use glam::{Vec2, Vec3};
 
@@ -36,6 +42,8 @@ pub struct Mat {
     pub through: f32,
     /// the pale rim of cloth seen edge on
     pub sheen: f32,
+    /// water (a glass surface): how choppy its ripples are, 0 for none
+    pub ripple: f32,
     /// indices into `Scene::pictures`
     pub picture: Option<u32>,
     pub rough_map: Option<u32>,
@@ -48,7 +56,7 @@ pub struct Mat {
 
 impl Default for Mat {
     fn default() -> Self {
-        Mat { kind: Kind::Solid, color: Vec3::splat(0.8), rough: 0.6, metal: 0.0, glow: 0.0, through: 0.0, sheen: 0.0, picture: None, rough_map: None, metal_map: None, normal_map: None, bumps: 1.0, fixture: None }
+        Mat { kind: Kind::Solid, color: Vec3::splat(0.8), rough: 0.6, metal: 0.0, glow: 0.0, through: 0.0, sheen: 0.0, ripple: 0.0, picture: None, rough_map: None, metal_map: None, normal_map: None, bumps: 1.0, fixture: None }
     }
 }
 
@@ -108,6 +116,9 @@ pub struct Scene {
     /// which thing each triangle is part of (or `GROUND`), by `Tri::id`
     pub things: Vec<u32>,
     pub mats: Vec<Mat>,
+    /// what a person can take over and change, for each of `mats`: a name they'd know it by (a material's, or a colour's),
+    /// or None for a light, the ground, or anything not theirs to paint. A `Coat` in `Coats` is matched to it by this name.
+    pub paint: Vec<Option<String>>,
     pub pictures: Vec<Picture>,
     /// the same as a drawing
     pub sketch: std::sync::Arc<crate::sketch::Mesh>,
@@ -118,6 +129,18 @@ impl Scene {
     pub fn extent(&self) -> (Vec3, Vec3) {
         let of = self.bvh.tris.iter().filter(|t| self.things[t.id as usize] != GROUND).flat_map(|t| [t.a, t.a + t.e1, t.a + t.e2]);
         of.fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(lo, hi), p| (lo.min(p), hi.max(p)))
+    }
+
+    /// What the surface a ray meets is made of: the name of its material, if it's one a person can change.
+    pub fn material_at(&self, eye: Vec3, dir: Vec3) -> Option<&str> {
+        let (_, hit) = self.bvh.hit(eye, dir)?;
+        self.paint.get(self.bvh.tris[hit].mat as usize)?.as_deref()
+    }
+
+    /// Each material a person can change, once, in the order they're first seen: its name, and how it looks before any `Coat`.
+    pub fn paints(&self) -> Vec<(&str, &Mat)> {
+        let mut seen = std::collections::HashSet::new();
+        self.paint.iter().zip(&self.mats).filter_map(|(id, m)| Some((id.as_deref()?, m))).filter(|(id, _)| seen.insert(*id)).collect()
     }
 }
 
@@ -148,11 +171,15 @@ pub struct Light {
     pub haze: f32,
     /// 0 by day, 1 at night
     pub dark: f32,
+    /// how much cloud is in the sky, 0 (clear) to 1 (covered); the clouds drift with the shot's time
+    pub clouds: f32,
+    /// overcast: 0 clear, 1 a flat grey dome; it softens and dims the sun and fills the scene with sky light
+    pub grey: f32,
 }
 
 impl Default for Light {
     fn default() -> Self {
-        Light { sun: Vec3::new(0.4, -0.6, 0.7).normalize(), sun_strength: Vec3::new(1.0, 0.92, 0.82) * 6.0, sun_size: 1.0, sky: 1.0, air: 600.0, lamps: true, haze: 0.0, dark: 0.0 }
+        Light { sun: Vec3::new(0.4, -0.6, 0.7).normalize(), sun_strength: Vec3::new(1.0, 0.92, 0.82) * 6.0, sun_size: 1.0, sky: 1.0, air: 600.0, lamps: true, haze: 0.0, dark: 0.0, clouds: 0.0, grey: 0.0 }
     }
 }
 
@@ -165,6 +192,10 @@ pub struct Shot {
     pub cap: f32,
     /// which grain: another number, another
     pub seed: u32,
+    /// seconds, for things that move while a film plays: water ripples drift with it
+    pub time: f32,
+    /// a 360 panorama (equirectangular) instead of an ordinary view; the width should be twice the height
+    pub pano: bool,
 }
 
 /// Every sample so far, added up for each pixel.

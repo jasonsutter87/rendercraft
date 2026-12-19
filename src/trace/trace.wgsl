@@ -1,16 +1,16 @@
 // The path tracer. It follows light backwards from the camera, as SketchCraft's does (pt/gpu.wgsl), which this grew from.
 
 struct Params {
-  eye: vec4f,      // w: tan of half the view angle, up and down
+  eye: vec4f,      // w: tan of half the view angle, up and down (negative: a 360 panorama)
   fwd: vec4f,      // w: width / height
   right: vec4f,
   up: vec4f,       // w: the sky's strength
   sun: vec4f,      // w: cosine of half the angle it covers
   sun_e: vec4f,    // w: the most light one path may bring (keeps bright specks out)
-  air: vec4f,      // x: how far one sees through the haze (metres); y: how much light a metre of smoke near by catches
+  air: vec4f,      // x: how far one sees through the haze (metres); y: light a metre of smoke catches; z: the time (s); w: cloud in the sky
   size: vec4u,     // width, height, bounces, seed
   job: vec4u,      // first row, rows, first sample, samples
-  lens: vec4f,     // radius, distance in focus, _, triangles (bits)
+  lens: vec4f,     // radius, distance in focus, how overcast (0..1), triangles (bits)
   lamps: vec4u,    // how many, and where in `mats`; _; how many of them, the first, are seen themselves
 }
 
@@ -154,6 +154,7 @@ struct Surf {
   n: vec3f, ns: vec3f, kind: u32, albedo: vec3f, rough: f32, metal: f32, glow: f32,
   through: f32, // the part of its scattered light that comes out on the other side: thin cloth, paper, leaves
   sheen: f32,   // the pale rim of cloth seen edge on
+  ripple: f32,  // water: how choppy, 0 for none
 }
 
 fn texel(i: u32, uv: vec2f) -> vec3f {
@@ -187,6 +188,7 @@ fn surface(h: Hit, d: vec3f) -> Surf {
   s.glow = mats[m + 3u].y;
   s.through = mats[m + 2u].w;
   s.sheen = mats[m + 3u].x;
+  s.ripple = mats[m + 3u].z;
   let tex = bitcast<u32>(mats[m + 1u].z);
   let maps = bitcast<vec3u>(mats[m + 2u].xyz);
   if (tex == NONE) { return s; }
@@ -251,6 +253,40 @@ fn bsdf(s: Surf, wo: vec3f, wi: vec3f, p_spec: f32) -> vec4f {
   return vec4f((1.0 - fr) * diffuse * (1.0 - s.through) + spec + rim, p_spec * dist * nh / (4.0 * hw) + (1.0 - p_spec) * (1.0 - s.through) * ci / PI);
 }
 
+// ---- clouds: a drifting field over the sky dome
+fn hash2(p: vec2f) -> f32 {
+  let h = fract(p * vec2f(0.1031, 0.1030));
+  let q = h + dot(h, h.yx + 33.33);
+  return fract((q.x + q.y) * q.x * 2.0);
+}
+fn vnoise(p: vec2f) -> f32 {
+  let i = floor(p);
+  let f = fract(p);
+  let u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash2(i), hash2(i + vec2f(1.0, 0.0)), u.x), mix(hash2(i + vec2f(0.0, 1.0)), hash2(i + vec2f(1.0, 1.0)), u.x), u.y);
+}
+fn fbm(p0: vec2f) -> f32 {
+  var v = 0.0;
+  var a = 0.5;
+  var p = p0;
+  for (var i = 0; i < 5; i++) {
+    v += a * vnoise(p);
+    p = p * 2.02 + vec2f(1.7, 9.2);
+    a *= 0.5;
+  }
+  return v;
+}
+/// How much cloud lies along `d`: where the ray meets a layer overhead, drifting with the time. 0 below the horizon.
+fn cloudiness(d: vec3f, amount: f32) -> f32 {
+  if (amount <= 0.0 || d.z <= 0.03) { return 0.0; }
+  let at = d.xy / d.z * 1.1 + vec2f(P.air.z * 0.02, P.air.z * 0.012); // the cloud layer, drifting
+  let n = fbm(at);
+  // more cloud lowers the bar for what counts as covered
+  let cover = mix(0.72, 0.18, clamp(amount, 0.0, 1.0));
+  let c = smoothstep(cover, cover + 0.22, n);
+  return c * smoothstep(0.03, 0.22, d.z); // thinner toward the horizon
+}
+
 fn sky(d: vec3f) -> vec3f {
   // pale at the horizon, where there is most air to look through, and deep blue overhead
   let z = max(d.z, 0.0);
@@ -259,11 +295,23 @@ fn sky(d: vec3f) -> vec3f {
   let night = mix(vec3f(0.09, 0.14, 0.40), vec3f(0.34, 0.42, 0.70), exp(-3.0 * z));
   let g = max(dot(d, P.sun.xyz), 0.0);
   let low = 1.0 - clamp(P.sun.z * 1.6, 0.0, 1.0);
-  let glow = pow(g, 6.0) * 0.28 + pow(g, 90.0) * 1.1;
+  let grey = P.lens.z;
+  // overcast hides the sun's glow behind the cloud
+  let glow = (pow(g, 6.0) * 0.28 + pow(g, 90.0) * 1.1) * (1.0 - 0.9 * grey);
   // the last of the sun lies along the horizon, on the side where it went
   let dusk = clamp(-P.sun.z * 14.0, 0.0, 1.0);
-  let ember = vec3f(1.0, 0.42, 0.16) * (dusk * (0.35 + 1.4 * pow(g, 3.0)) * exp(-9.0 * z));
-  return (mix(base, night, max(dark, dusk * 0.75)) + ember + mix(vec3f(1.0, 0.95, 0.85), vec3f(1.0, 0.75, 0.45), low) * glow * (1.0 - 0.9 * dark)) * 0.75 * P.up.w;
+  let ember = vec3f(1.0, 0.42, 0.16) * (dusk * (0.35 + 1.4 * pow(g, 3.0)) * exp(-9.0 * z)) * (1.0 - 0.9 * grey);
+  var col = mix(base, night, max(dark, dusk * 0.75)) + ember + mix(vec3f(1.0, 0.95, 0.85), vec3f(1.0, 0.75, 0.45), low) * glow * (1.0 - 0.9 * dark);
+  // a flat grey dome for overcast
+  let flat = mix(vec3f(0.80, 0.82, 0.86), vec3f(0.62, 0.64, 0.70), exp(-2.2 * z)) * (1.0 - 0.75 * dark);
+  col = mix(col, flat, grey);
+  // clouds over it: brighter where the sun lights their edge, dimmer at night
+  let cl = cloudiness(d, P.air.w);
+  if (cl > 0.0) {
+    let lit = mix(vec3f(0.62, 0.64, 0.70), vec3f(1.05, 1.02, 0.96), pow(g, 2.0) * (1.0 - grey));
+    col = mix(col, lit * (1.0 - 0.85 * dark), cl);
+  }
+  return col * 0.75 * P.up.w;
 }
 
 // ---- lamps: 4 entries each in `mats`
@@ -387,6 +435,24 @@ fn bare(o: vec3f, d: vec3f, far: f32) -> Bare {
 /// Smoke doesn't reach further than this.
 const SMOKE: f32 = 30.0;
 
+/// The slope of gentle water ripples at a world spot, from a few crossing waves that drift with the time (P.air.z). `choppy`
+/// (0..1) how rough the water is. Returned as tangent-plane slopes, to tilt the surface normal by.
+fn ripple_slope(xy: vec2f, choppy: f32, time: f32) -> vec2f {
+  var grad = vec2f(0.0);
+  var amp = 1.0;
+  var freq = 0.9;
+  var dir = normalize(vec2f(0.8, 0.5));
+  for (var i = 0; i < 4; i++) {
+    let ph = dot(xy, dir) * freq + time * (0.9 + f32(i) * 0.35);
+    grad += dir * cos(ph) * amp * freq;
+    amp *= 0.55;
+    freq *= 1.9;
+    // turn each wave to a new heading so they cross
+    dir = vec2f(dir.x * 0.60 - dir.y * 0.80, dir.x * 0.80 + dir.y * 0.60);
+  }
+  return grad * choppy * 0.09;
+}
+
 fn trace(o0: vec3f, d0: vec3f) -> Path {
   var o = o0;
   var d = d0;
@@ -422,12 +488,19 @@ fn trace(o0: vec3f, d0: vec3f) -> Path {
       if (step == 0u) { out.missed = 1.0; }
       var l = sky(d);
       if (first) { out.albedo = min(l, vec3f(1.0)); }
-      if (sees_lights && dot(d, P.sun.xyz) > P.sun.w) { l += P.sun_e.xyz * 2000.0; }
+      if (sees_lights && dot(d, P.sun.xyz) > P.sun.w) { l += P.sun_e.xyz * 2000.0 * (1.0 - P.lens.z); }
       out.light += capped(beta * l);
       break;
     }
     let p = o + d * t;
     if (s.kind == GLASS) {
+      // water: tilt the surface by its ripples (which drift with the time), so the reflections dance
+      if (s.ripple > 0.0) {
+        let slope = ripple_slope(p.xy, s.ripple, P.air.z);
+        let fr = basis(s.n);
+        s.n = normalize(s.n + fr.t * slope.x + fr.b * slope.y);
+        if (dot(s.n, d) > 0.0) { s.n = -s.n; }
+      }
       let f = mirrored(abs(dot(s.n, d)));
       if (rnd() < f) {
         d = reflect(d, s.n);
@@ -534,13 +607,30 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   var sunlit = 0.0;
   for (var s = P.job.z; s < P.job.z + P.job.w; s++) {
     rng = mix32(i + mix32(s + mix32(P.size.w)));
-    let px = (f32(x) + rnd()) / f32(P.size.x) * 2.0 - 1.0;
-    let py = 1.0 - (f32(y) + rnd()) / f32(P.size.y) * 2.0;
-    let ray = P.fwd.xyz + P.right.xyz * (px * P.eye.w * P.fwd.w) + P.up.xyz * (py * P.eye.w);
-    let r = P.lens.x * sqrt(rnd());
-    let turn = TAU * rnd();
-    let at = P.right.xyz * (r * cos(turn)) + P.up.xyz * (r * sin(turn));
-    let path = trace(P.eye.xyz + at, normalize(ray * P.lens.y - at));
+    // one ray per pixel: where it starts and which way it points. (A struct `var` here, assigned
+    // in both arms, crashed the D3D12 driver on Windows; a plain origin + direction translates cleanly.)
+    var from = P.eye.xyz;
+    var dir = vec3f(0.0, 0.0, 1.0);
+    if (P.eye.w < 0.0) {
+      // a 360 panorama: every pixel is a direction on the sphere, longitude across and latitude up it (equirectangular)
+      let lon = ((f32(x) + rnd()) / f32(P.size.x) - 0.5) * TAU;
+      let lat = (0.5 - (f32(y) + rnd()) / f32(P.size.y)) * PI;
+      // measured from where the camera looks (its horizontal heading), turning up through world up (z)
+      let fwd_h = normalize(vec2f(P.fwd.x, P.fwd.y));
+      let left_h = vec2f(-fwd_h.y, fwd_h.x);
+      let h = fwd_h * cos(lon) + left_h * sin(lon);
+      dir = vec3f(h * cos(lat), sin(lat));
+    } else {
+      let px = (f32(x) + rnd()) / f32(P.size.x) * 2.0 - 1.0;
+      let py = 1.0 - (f32(y) + rnd()) / f32(P.size.y) * 2.0;
+      let ray = P.fwd.xyz + P.right.xyz * (px * P.eye.w * P.fwd.w) + P.up.xyz * (py * P.eye.w);
+      let r = P.lens.x * sqrt(rnd());
+      let turn = TAU * rnd();
+      let at = P.right.xyz * (r * cos(turn)) + P.up.xyz * (r * sin(turn));
+      from = P.eye.xyz + at;
+      dir = normalize(ray * P.lens.y - at);
+    }
+    let path = trace(from, dir);
     // a number that is none would spread over the picture
     if (all(path.light < vec3f(1e20)) && all(path.light >= vec3f(0.0))) { light += vec4f(path.light, path.missed); }
     albedo += path.albedo;

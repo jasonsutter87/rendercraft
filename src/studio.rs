@@ -1,6 +1,6 @@
 //! Opens a model and draws it, over and over as it is looked at, on a thread of its own: the window only says what it wants.
 
-use crate::trace::{Camera, Card, Dials, Light, Scene, Shot, Sums, Uploaded};
+use crate::trace::{Camera, Card, Coats, Dials, Light, Scene, Shot, Sums, Uploaded};
 use crate::film::Film;
 use crate::setup::Setup;
 use crate::steady::{Seen, Steady};
@@ -132,11 +132,11 @@ pub struct Metered {
     white: Vec3,
 }
 
-/// The picture so far. `gain`: 2 is twice as bright as it would be.
-pub fn develop(sums: &Sums, gain: f32, dark: f32, by: Option<Metered>) -> RgbImage {
+/// The picture so far. `gain`: 2 is twice as bright as it would be. `post`: the finishing touches.
+pub fn develop(sums: &Sums, gain: f32, dark: f32, by: Option<Metered>, post: &look::Post) -> RgbImage {
     let clean = sums.clean();
     let by = by.unwrap_or_else(|| look_at(&clean, sums, dark));
-    look::picture(&clean, sums.width, sums.height, by.white * by.exposure * gain)
+    look::picture(&clean, sums.width, sums.height, by.white * by.exposure * gain * post.tint(), post)
 }
 
 fn look_at(clean: &[Vec3], sums: &Sums, dark: f32) -> Metered {
@@ -147,14 +147,14 @@ fn look_at(clean: &[Vec3], sums: &Sums, dark: f32) -> Metered {
 
 /// How bright a scene is, from a small quick picture of it.
 pub fn meter(card: &Card, up: &Uploaded, camera: &Camera, light: &Light, size: [u32; 2]) -> Result<Metered> {
-    let mut quick = card.start(up, camera, light, &Shot { width: size[0].div_ceil(5), height: size[1].div_ceil(5), bounces: BOUNCES, cap: f32::MAX, seed: 1 })?;
+    let mut quick = card.start(up, camera, light, &Shot { width: size[0].div_ceil(5), height: size[1].div_ceil(5), bounces: BOUNCES, cap: f32::MAX, seed: 1, time: 0.0, pano: false })?;
     quick.add(48)?;
     let sums = quick.sums()?;
     Ok(look_at(&sums.clean(), &sums, light.dark))
 }
 
 pub fn shot(size: [u32; 2], exposure: f32) -> Shot {
-    Shot { width: size[0], height: size[1], bounces: BOUNCES, cap: 12.0 / exposure, seed: 1 }
+    Shot { width: size[0], height: size[1], bounces: BOUNCES, cap: 12.0 / exposure, seed: 1, time: 0.0, pano: false }
 }
 
 /// What to draw.
@@ -165,6 +165,10 @@ pub struct Wish {
     pub lamps: Dials,
     /// what it's exposed for: the lights as they came, or in a film, as far as they've come on
     pub plain: Dials,
+    /// the materials a person has changed
+    pub coats: Coats,
+    /// the finishing touches: warmth, contrast, bloom
+    pub post: look::Post,
     pub ceiling: bool,
     pub gain: f32,
     pub size: [u32; 2],
@@ -179,12 +183,59 @@ pub struct Wish {
 pub fn still(card: &Card, stage: &Stage, camera: &Camera, setup: &Setup, ceiling: bool, size: [u32; 2], samples: u32) -> Result<RgbImage> {
     let (scene, up) = stage.seen(camera, ceiling);
     let light = setup.light();
+    card.recoat(up, scene, &setup.coats)?;
     card.relight(up, scene, &Dials::default())?;
     let by = meter(card, up, camera, &Light { haze: 0.0, ..light.clone() }, size)?;
     card.relight(up, scene, &setup.dials)?;
     let mut job = card.start(up, camera, &light, &shot(size, by.exposure / setup.dials.loudest()))?;
     job.add(samples)?;
-    Ok(develop(&job.sums()?, setup.brighter.exp2(), light.dark, Some(by)))
+    Ok(develop(&job.sums()?, setup.brighter.exp2(), light.dark, Some(by), &setup.post))
+}
+
+/// A 360 panorama from where the camera stands: a 2:1 equirectangular picture of all around, so many pixels tall.
+pub fn panorama(card: &Card, stage: &Stage, camera: &Camera, setup: &Setup, height: u32, samples: u32) -> Result<RgbImage> {
+    let size = [height * 2, height];
+    let (scene, up) = stage.seen(camera, true);
+    let light = setup.light();
+    card.recoat(up, scene, &setup.coats)?;
+    card.relight(up, scene, &Dials::default())?;
+    // meter across the whole sphere, not just the forward view
+    let pano = |w: u32, h: u32, cap: f32| Shot { width: w, height: h, bounces: BOUNCES, cap, seed: 1, time: 0.0, pano: true };
+    let mut quick = card.start(up, camera, &Light { haze: 0.0, ..light.clone() }, &pano(256, 128, f32::MAX))?;
+    quick.add(48)?;
+    let qsums = quick.sums()?;
+    let by = look_at(&qsums.clean(), &qsums, light.dark);
+    card.relight(up, scene, &setup.dials)?;
+    let mut job = card.start(up, camera, &light, &pano(size[0], size[1], 12.0 / (by.exposure / setup.dials.loudest())))?;
+    job.add(samples)?;
+    Ok(develop(&job.sums()?, setup.brighter.exp2(), light.dark, Some(by), &setup.post))
+}
+
+/// Renders a panorama a few samples at a time, saying how far it's come, and writes the web page. `on(done)` returns false to stop.
+fn save_pano(card: &Card, stage: &Stage, pan: &Pan, mut on: impl FnMut(u32) -> bool) -> Result<bool> {
+    let (scene, up) = stage.seen(&pan.camera, pan.ceiling);
+    let light = pan.setup.light();
+    card.recoat(up, scene, &pan.setup.coats)?;
+    card.relight(up, scene, &Dials::default())?;
+    let pano = |w: u32, h: u32, cap: f32| Shot { width: w, height: h, bounces: BOUNCES, cap, seed: 1, time: 0.0, pano: true };
+    let mut quick = card.start(up, &pan.camera, &Light { haze: 0.0, ..light.clone() }, &pano(256, 128, f32::MAX))?;
+    quick.add(48)?;
+    let qsums = quick.sums()?;
+    let by = look_at(&qsums.clean(), &qsums, light.dark);
+    card.relight(up, scene, &pan.setup.dials)?;
+    let mut job = card.start(up, &pan.camera, &light, &pano(pan.height * 2, pan.height, 12.0 / (by.exposure / pan.setup.dials.loudest())))?;
+    let mut done = 0;
+    while done < pan.samples {
+        let n = (done / 2).clamp(2, 32).min(pan.samples - done);
+        job.add(n)?;
+        done += n;
+        if !on(done) {
+            return Ok(false);
+        }
+    }
+    let img = develop(&job.sums()?, pan.setup.brighter.exp2(), light.dark, Some(by), &pan.setup.post);
+    crate::pano::save(&img, &pan.to)?;
+    Ok(true)
 }
 
 /// A film to make.
@@ -223,8 +274,10 @@ impl Take {
     }
 
     fn at(&self, t: f32, all: &[u64]) -> Frame {
-        let setup = self.film.light_at(t, all).unwrap_or_else(|| self.setup.clone());
-        let plain = self.film.plain_at(t, all).unwrap_or_else(|| Setup { dials: Dials::default(), haze: 0.0, ..self.setup.clone() });
+        // (a coat isn't part of a film's keyframes; the model keeps the one it's wearing all the way through)
+        let coats = self.setup.coats.clone();
+        let setup = Setup { coats: coats.clone(), ..self.film.light_at(t, all).unwrap_or_else(|| self.setup.clone()) };
+        let plain = Setup { coats, ..self.film.plain_at(t, all).unwrap_or_else(|| Setup { dials: Dials::default(), haze: 0.0, ..self.setup.clone() }) };
         Frame { camera: self.film.camera_at(t).unwrap_or_else(|| self.camera.clone()), setup, plain }
     }
 }
@@ -257,7 +310,7 @@ fn steady_pictures(take: &Take, drawn: Receiver<Option<(Seen, Vec3)>>, ready: Se
         });
         for p in steady.take(next) {
             let gain = gains.pop_front().unwrap_or(Vec3::ONE);
-            if ready.send(look::picture(&p, take.size[0], take.size[1], gain)).is_err() {
+            if ready.send(look::picture(&p, take.size[0], take.size[1], gain * take.setup.post.tint(), &take.setup.post)).is_err() {
                 return;
             }
         }
@@ -280,6 +333,7 @@ pub fn shoot(card: &Card, stage: &Stage, take: &Take, mut say: impl FnMut(u32, u
     for i in 0..looks {
         let f = take.at(i as f32 * LOOKS, &all);
         let (scene, up) = stage.seen(&f.camera, take.ceiling);
+        card.recoat(up, scene, &f.setup.coats)?;
         card.relight(up, scene, &f.plain.dials)?;
         seen.push(meter(card, up, &f.camera, &f.plain.light(), take.size)?);
         if !say(0, of, None) {
@@ -295,9 +349,10 @@ pub fn shoot(card: &Card, stage: &Stage, take: &Take, mut say: impl FnMut(u32, u
             let t = i as f32 / (n - 1) as f32 * take.film.length;
             let f = take.at(t, &all);
             let (scene, up) = stage.seen(&f.camera, take.ceiling);
+            card.recoat(up, scene, &f.setup.coats)?;
             card.relight(up, scene, &f.setup.dials)?;
             let (by, light) = (exposed_at(&seen, t), f.setup.light());
-            let mut job = card.start(up, &f.camera, &light, &Shot { seed: i + 1, ..shot(take.size, by.exposure / f.setup.dials.loudest()) })?;
+            let mut job = card.start(up, &f.camera, &light, &Shot { seed: i + 1, time: t, ..shot(take.size, by.exposure / f.setup.dials.loudest()) })?;
             for s in 0..take.samples {
                 job.add(1)?;
                 if !say(i * take.samples + s + 1, of, None) {
@@ -335,10 +390,22 @@ pub enum Ask {
     Open(PathBuf),
     Draw(Box<Wish>),
     Film(Box<Take>),
+    /// a 360 panorama to save as a web page
+    Pano(Box<Pan>),
     /// never mind the picture that's being saved
     Stop,
     /// a good place for the sun, seen from here
     Sun { from: Camera, ceiling: bool },
+}
+
+/// A 360 panorama to make: where it's seen from, how it's lit, how tall (the width is twice), how clean, and where it goes.
+pub struct Pan {
+    pub camera: Camera,
+    pub setup: Setup,
+    pub ceiling: bool,
+    pub height: u32,
+    pub samples: u32,
+    pub to: PathBuf,
 }
 
 pub enum Tell {
@@ -364,7 +431,7 @@ fn small(card: &Card, stage: &Stage, view: usize) -> Result<RgbImage> {
     let by = meter(card, up, camera, &light, size)?;
     let mut job = card.start(up, camera, &light, &shot(size, by.exposure))?;
     job.add(16)?;
-    Ok(develop(&job.sums()?, 1.0, light.dark, Some(by)))
+    Ok(develop(&job.sums()?, 1.0, light.dark, Some(by), &look::Post::default()))
 }
 
 /// The next of those, if there is one; a view that can't be drawn just goes without.
@@ -462,6 +529,28 @@ fn hear(ask: Ask, card: &Card, stage: &mut Option<Stage>, wish: &mut Option<Wish
                 hear(ask, card, stage, wish, seen, asks, tell);
             }
         }
+        Ask::Pano(pan) => {
+            let Some(s) = stage else { return };
+            let mut then = vec![];
+            let done = save_pano(card, s, &pan, |done| {
+                loop {
+                    match then_stop(asks, &mut then) {
+                        Some(true) => return false,
+                        Some(false) => continue,
+                        None => break,
+                    }
+                }
+                tell(Tell::Saving { done, of: pan.samples })
+            });
+            tell(match done {
+                Ok(true) => Tell::Saved(pan.to.clone()),
+                Ok(false) => Tell::Stopped,
+                Err(e) => Tell::Trouble(format!("{e:#}")),
+            });
+            for ask in then {
+                hear(ask, card, stage, wish, seen, asks, tell);
+            }
+        }
         Ask::Sun { from, ceiling } => {
             if let Some(s) = stage {
                 tell(Tell::Sun(sun::place(s.seen(&from, ceiling).0, &from, ASPECT).sun));
@@ -486,6 +575,7 @@ fn draw(card: &Card, stage: &Stage, w: &Wish, seen: &mut usize, asks: &Receiver<
     let (scene, up) = stage.seen(&w.camera, w.ceiling);
     // it is exposed for the lights as they came: otherwise turning one down would only turn up all the rest
     let changed = w.lamps != w.plain || w.light.haze > 0.0;
+    card.recoat(up, scene, &w.coats)?;
     card.relight(up, scene, &w.plain)?;
     let by = meter(card, up, &w.camera, &Light { haze: 0.0, ..w.light.clone() }, if w.moving { [400, 240] } else { w.size })?;
     card.relight(up, scene, &w.lamps)?;
@@ -517,7 +607,7 @@ fn draw(card: &Card, stage: &Stage, w: &Wish, seen: &mut usize, asks: &Receiver<
                 continue;
             }
         }
-        let picture = develop(&job.sums()?, w.gain, w.light.dark, (!last || changed).then_some(by));
+        let picture = develop(&job.sums()?, w.gain, w.light.dark, (!last || changed).then_some(by), &w.post);
         if let (true, Some(to)) = (last, &w.save) {
             // (the window has asked, if there was one)
             crate::safe::picture(&picture, to, true)?;
@@ -585,7 +675,7 @@ mod tests {
         assert_eq!((name.as_str(), views[0].0.as_str()), ("room", "Sofa"));
         let Tell::Sun(sun) = next() else { panic!("no sun") };
         let to = std::env::temp_dir().join(format!("rendercraft-test-{}.png", std::process::id()));
-        let wish = |samples, moving, save| Ask::Draw(Box::new(Wish { camera: views[0].1.clone(), light: Light { sun, ..Default::default() }, lamps: Dials::default(), plain: Dials::default(), ceiling: true, gain: 1.0, size: [160, 90], samples, moving, save }));
+        let wish = |samples, moving, save| Ask::Draw(Box::new(Wish { camera: views[0].1.clone(), light: Light { sun, ..Default::default() }, lamps: Dials::default(), plain: Dials::default(), coats: Coats::default(), post: look::Post::default(), ceiling: true, gain: 1.0, size: [160, 90], samples, moving, save }));
         for _ in 0..5 {
             ask.send(wish(2, true, None)).unwrap();
         }
@@ -617,6 +707,151 @@ mod tests {
         ask.send(Ask::Stop).unwrap();
         while !matches!(next(), Tell::Stopped) {}
         assert!(!to.exists());
+    }
+
+    /// Renders the room before and after a few coats, to a folder named by RENDERCRAFT_MATERIALS, to look at by eye.
+    #[test]
+    #[ignore = "writes pictures to look at; run with --ignored and RENDERCRAFT_MATERIALS set"]
+    fn materials_before_and_after() {
+        use crate::trace::{Coat, Coats};
+        let Some(dir) = std::env::var_os("RENDERCRAFT_MATERIALS").map(PathBuf::from) else { return };
+        let Ok(card) = Card::open() else { return println!("no graphics card here") };
+        std::fs::create_dir_all(&dir).unwrap();
+        let stage = Stage::open(&card, Path::new("scene/room.sketchcraft"), None).unwrap();
+        let camera = stage.views[0].1.clone();
+        let names: Vec<&str> = stage.scene.paints().iter().map(|(id, _)| *id).collect();
+        println!("materials: {names:?}");
+        let base = Setup { sun: [250.0, 32.0], lamps: true, ..Default::default() };
+        let coat = |id: &str, c: Coat, s: &mut Coats| if names.contains(&id) { s.set.insert(id.to_string(), c); };
+        let mut coats = Coats::default();
+        coat("fabric", Coat { color: Some(Vec3::new(0.02, 0.18, 0.22)), rough: Some(0.9), ..Default::default() }, &mut coats);
+        coat("glass", Coat { glass: Some(true), color: Some(Vec3::new(0.3, 0.9, 0.8)), ..Default::default() }, &mut coats);
+        coat("brass", Coat { metal: Some(1.0), rough: Some(0.08), ..Default::default() }, &mut coats);
+        for (name, setup) in [("before", &base), ("after", &Setup { coats: coats.clone(), ..base.clone() })] {
+            let img = still(&card, &stage, &camera, setup, true, [960, 540], 96).unwrap();
+            img.save(dir.join(format!("{name}.png"))).unwrap();
+        }
+    }
+
+    /// Renders the room with and without the finishing touches, to a folder named by RENDERCRAFT_LOOK, to look at by eye.
+    #[test]
+    #[ignore = "writes pictures to look at; run with --ignored and RENDERCRAFT_LOOK set"]
+    fn look_before_and_after() {
+        let Some(dir) = std::env::var_os("RENDERCRAFT_LOOK").map(PathBuf::from) else { return };
+        let Ok(card) = Card::open() else { return println!("no graphics card here") };
+        std::fs::create_dir_all(&dir).unwrap();
+        let stage = Stage::open(&card, Path::new("scene/room.sketchcraft"), None).unwrap();
+        let camera = stage.views[0].1.clone();
+        let base = Setup { sun: [250.0, 30.0], lamps: true, ..Default::default() };
+        let warm = Setup { post: look::Post { warmth: 0.6, contrast: 0.35, bloom: 0.6 }, ..base.clone() };
+        for (name, setup) in [("look-before", &base), ("look-after", &warm)] {
+            let img = still(&card, &stage, &camera, setup, true, [960, 540], 96).unwrap();
+            img.save(dir.join(format!("{name}.png"))).unwrap();
+        }
+    }
+
+    /// Renders the room with the floor turned to water, to a folder named by RENDERCRAFT_WATER, to look at by eye.
+    #[test]
+    #[ignore = "writes pictures to look at; run with --ignored and RENDERCRAFT_WATER set"]
+    fn water_before_and_after() {
+        let Some(dir) = std::env::var_os("RENDERCRAFT_WATER").map(PathBuf::from) else { return };
+        let Ok(card) = Card::open() else { return println!("no graphics card here") };
+        std::fs::create_dir_all(&dir).unwrap();
+        let stage = Stage::open(&card, Path::new("scene/room.sketchcraft"), None).unwrap();
+        let camera = stage.views[0].1.clone();
+        let base = Setup { sun: [250.0, 22.0], lamps: true, ..Default::default() };
+        let mut flooded = base.clone();
+        // the oak floor becomes a still-ish pool: see-through, reflective, gently rippled, tinted a watery green
+        flooded.coats.set.insert("oak floor".into(), crate::trace::Coat { ripple: Some(0.3), color: Some(glam::vec3(0.02, 0.06, 0.07)), ..Default::default() });
+        for (name, setup) in [("water-before", &base), ("water-after", &flooded)] {
+            let img = still(&card, &stage, &camera, setup, true, [960, 540], 128).unwrap();
+            img.save(dir.join(format!("{name}.png"))).unwrap();
+        }
+    }
+
+    /// Renders the room under each named sky, to a folder named by RENDERCRAFT_SKY, to look at by eye.
+    #[test]
+    #[ignore = "writes pictures to look at; run with --ignored and RENDERCRAFT_SKY set"]
+    fn weather_before_and_after() {
+        let Some(dir) = std::env::var_os("RENDERCRAFT_SKY").map(PathBuf::from) else { return };
+        let Ok(card) = Card::open() else { return println!("no graphics card here") };
+        std::fs::create_dir_all(&dir).unwrap();
+        let stage = Stage::open(&card, Path::new("scene/room.sketchcraft"), None).unwrap();
+        let camera = stage.views[0].1.clone();
+        for (name, w) in crate::weather::SKIES {
+            let setup = Setup { sun: [250.0, 28.0], lamps: true, weather: w, ..Default::default() };
+            let img = still(&card, &stage, &camera, &setup, true, [960, 540], 128).unwrap();
+            img.save(dir.join(format!("sky-{}.png", name.replace(' ', "-")))).unwrap();
+        }
+    }
+
+    /// Renders the open sky from outside under each sky, to RENDERCRAFT_SKY, so the clouds themselves can be looked at.
+    #[test]
+    #[ignore = "writes pictures to look at; run with --ignored and RENDERCRAFT_SKY set"]
+    fn sky_dome() {
+        let Some(dir) = std::env::var_os("RENDERCRAFT_SKY").map(PathBuf::from) else { return };
+        let Ok(card) = Card::open() else { return println!("no graphics card here") };
+        std::fs::create_dir_all(&dir).unwrap();
+        let stage = Stage::open(&card, Path::new("scene/room.sketchcraft"), None).unwrap();
+        let eye = glam::vec3(26.0, -26.0, 10.0);
+        let camera = Camera { eye, target: eye + glam::vec3(-0.5, 0.5, 0.25), fov: 60.0, lens: 0.0, focus: None };
+        for (name, w) in crate::weather::SKIES {
+            let setup = Setup { sun: [250.0, 30.0], weather: w, ..Default::default() };
+            let img = still(&card, &stage, &camera, &setup, true, [960, 540], 64).unwrap();
+            img.save(dir.join(format!("dome-{}.png", name.replace(' ', "-")))).unwrap();
+        }
+    }
+
+    /// A panorama is a 2:1 picture whose left and right edges meet, so it wraps all the way round with no seam.
+    #[test]
+    fn a_panorama_wraps_all_the_way_round() {
+        let Ok(card) = Card::open() else { return println!("no graphics card here") };
+        let stage = Stage::open(&card, Path::new("scene/room.sketchcraft"), None).unwrap();
+        let camera = stage.views[0].1.clone();
+        let setup = Setup { sun: [250.0, 28.0], lamps: true, ..Default::default() };
+        let img = panorama(&card, &stage, &camera, &setup, 128, 24).unwrap();
+        assert_eq!((img.width(), img.height()), (256, 128));
+        // the first and last columns are neighbours on the sphere, so they look about the same
+        let diff: f32 = (0..img.height())
+            .map(|y| img.get_pixel(0, y).0.iter().zip(&img.get_pixel(img.width() - 1, y).0).map(|(p, q)| (f32::from(*p) - f32::from(*q)).abs()).sum::<f32>())
+            .sum::<f32>()
+            / (img.height() * 3) as f32;
+        assert!(diff < 16.0, "the panorama's edges should meet, but the mean difference across them was {diff}");
+    }
+
+    /// Renders a panorama of the room and writes the web page beside it, under RENDERCRAFT_PANO, to open and look around.
+    #[test]
+    #[ignore = "writes a panorama to look at; run with --ignored and RENDERCRAFT_PANO set"]
+    fn panorama_to_look_at() {
+        let Some(dir) = std::env::var_os("RENDERCRAFT_PANO").map(PathBuf::from) else { return };
+        let Ok(card) = Card::open() else { return println!("no graphics card here") };
+        std::fs::create_dir_all(&dir).unwrap();
+        let stage = Stage::open(&card, Path::new("scene/room.sketchcraft"), None).unwrap();
+        let camera = stage.views[0].1.clone();
+        let setup = Setup { sun: [250.0, 28.0], lamps: true, ..Default::default() };
+        let img = panorama(&card, &stage, &camera, &setup, 1024, 128).unwrap();
+        img.save(dir.join("pano.png")).unwrap();
+        crate::pano::save(&img, &dir.join("pano.html")).unwrap();
+    }
+
+    /// Water ripples drift with the time, so the same view a moment later is not the same picture.
+    #[test]
+    fn water_ripples_move_with_time() {
+        let Ok(card) = Card::open() else { return println!("no graphics card here") };
+        let stage = Stage::open(&card, Path::new("scene/room.sketchcraft"), None).unwrap();
+        let camera = stage.views[0].1.clone();
+        let (scene, up) = stage.seen(&camera, true);
+        let setup = Setup { sun: [250.0, 22.0], lamps: true, coats: Coats { set: [("oak floor".into(), crate::trace::Coat { ripple: Some(0.6), ..Default::default() })].into() }, ..Default::default() };
+        card.recoat(up, scene, &setup.coats).unwrap();
+        let light = setup.light();
+        let frame = |time: f32| {
+            let mut job = card.start(up, &camera, &light, &Shot { width: 240, height: 135, bounces: 6, cap: f32::MAX, seed: 1, time, pano: false }).unwrap();
+            job.add(24).unwrap();
+            job.sums().unwrap().clean()
+        };
+        let (a, b) = (frame(0.0), frame(2.5));
+        let moved = a.iter().zip(&b).filter(|(x, y)| (**x - **y).length() > 0.05).count();
+        assert!(moved > 200, "the water should look different as it ripples over time, but only {moved} pixels changed");
     }
 
     /// A film changes smoothly, in light and in view, and one that's stopped leaves nothing.
@@ -673,7 +908,7 @@ mod tests {
         let camera = &stage.views[0].1;
         let shown = |name: &str, dials: Dials, haze: f32, height: f32| {
             let light = Light { haze, ..sun::light(250.0, height) };
-            let w = Wish { camera: camera.clone(), light, lamps: dials, plain: Dials::default(), ceiling: true, gain: 1.0, size, samples: if keep.is_some() { 64 } else { 16 }, moving: false, save: None };
+            let w = Wish { camera: camera.clone(), light, lamps: dials, plain: Dials::default(), coats: Coats::default(), post: look::Post::default(), ceiling: true, gain: 1.0, size, samples: if keep.is_some() { 64 } else { 16 }, moving: false, save: None };
             let (_tx, asks) = std::sync::mpsc::channel();
             let last = std::cell::RefCell::new(None);
             let mut seen = usize::MAX;

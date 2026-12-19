@@ -1,6 +1,6 @@
 [package]
 name = "rendercraft"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/jasonsutter87/rendercraft"
@@ -36,5 +36,15 @@ libc = "0.2"
 winresource = "0.1"
 
 [profile.dev]
+opt-level = 1
+
+# CI tests only. A windows-msvc rustc codegen crash (exit 0xc000001d, STATUS_ILLEGAL_INSTRUCTION)
+# hits the optimised *test* binary at opt-level 3 — the same family of windows-msvc codegen crash
+# noted on rendercraft-codec above. The shipped app (profile.release, opt-level 3) is unaffected and
+# builds fine on Windows; only the test binary, which also compiles the #[test] code, tips it over.
+# Tests don't need opt-level 3, so build them a notch down, which steps around the crash. Inherits
+# release otherwise, so tests keep running with the same assertions as a release build.
+[profile.citest]
+inherits = "release"
 opt-level = 1
 
