@@ -171,11 +171,15 @@ pub struct Light {
     pub haze: f32,
     /// 0 by day, 1 at night
     pub dark: f32,
+    /// how much cloud is in the sky, 0 (clear) to 1 (covered); the clouds drift with the shot's time
+    pub clouds: f32,
+    /// overcast: 0 clear, 1 a flat grey dome; it softens and dims the sun and fills the scene with sky light
+    pub grey: f32,
 }
 
 impl Default for Light {
     fn default() -> Self {
-        Light { sun: Vec3::new(0.4, -0.6, 0.7).normalize(), sun_strength: Vec3::new(1.0, 0.92, 0.82) * 6.0, sun_size: 1.0, sky: 1.0, air: 600.0, lamps: true, haze: 0.0, dark: 0.0 }
+        Light { sun: Vec3::new(0.4, -0.6, 0.7).normalize(), sun_strength: Vec3::new(1.0, 0.92, 0.82) * 6.0, sun_size: 1.0, sky: 1.0, air: 600.0, lamps: true, haze: 0.0, dark: 0.0, clouds: 0.0, grey: 0.0 }
     }
 }
 

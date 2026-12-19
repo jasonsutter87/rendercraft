@@ -52,8 +52,24 @@ impl App {
         ui.set_width(WIDE);
         self.views_and_lens(ui);
         self.time_of_day(ui);
+        self.weather_controls(ui);
         self.look_controls(ui);
         self.output(ui);
+    }
+
+    /// The sky to pick: clear, a few clouds, cloudy or overcast. Both the sky and the light change to match.
+    fn weather_controls(&mut self, ui: &mut egui::Ui) {
+        heading(ui, "Weather");
+        ui.add_space(2.0);
+        let now = self.weather.nearest();
+        ui.horizontal_wrapped(|ui| {
+            for (i, (name, w)) in crate::weather::SKIES.iter().enumerate() {
+                if style::says(button(ui, None, name, i == now, None), "The sky and the light in the scene change to match.").clicked() {
+                    self.weather = *w;
+                    self.touch(true);
+                }
+            }
+        });
     }
 
     /// Finishing touches over the picture, changing nothing in the scene: warmth, contrast, a gentle bloom.
