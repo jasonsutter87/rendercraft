@@ -12,7 +12,6 @@ struct Params {
   job: vec4u,      // first row, rows, first sample, samples
   lens: vec4f,     // radius, distance in focus, how overcast (0..1), triangles (bits)
   lamps: vec4u,    // how many, and where in `mats`; _; how many of them, the first, are seen themselves
-  env: vec4f,      // width (0 for procedural sky), height, rotation in radians, unused
 }
 
 @group(0) @binding(0) var<uniform> P: Params;
@@ -22,8 +21,6 @@ struct Params {
 @group(0) @binding(4) var<storage, read> mats: array<vec4f>;    // MAT each, then one per picture: offset, w, h (bits)
 @group(0) @binding(5) var<storage, read> texels: array<vec2u>;  // three 16-bit parts
 @group(0) @binding(6) var<storage, read_write> sums: array<vec4f>; // 3 each: light + saw the sky, albedo, normal
-
-@group(0) @binding(7) var<storage, read> environment: array<vec4f>; // radiance + cumulative probability
 
 const PI = 3.14159265358979;
 const TAU = 6.28318530717959;
@@ -290,41 +287,7 @@ fn cloudiness(d: vec3f, amount: f32) -> f32 {
   return c * smoothstep(0.03, 0.22, d.z); // thinner toward the horizon
 }
 
-// ---- the model's latitude-longitude sky, with SketchCraft's counter-clockwise rotation
-fn sky_cell(d: vec3f) -> u32 {
-  let size = vec2u(P.env.xy);
-  let longitude = select(atan2(d.y, d.x), 0.0, d.x == 0.0 && d.y == 0.0);
-  let uv = vec2f(fract(0.5 - (longitude - P.env.z) / TAU), acos(clamp(d.z, -1.0, 1.0)) / PI);
-  let cell = min(vec2u(uv * P.env.xy), size - 1u);
-  return cell.y * size.x + cell.x;
-}
-
-fn sky_pdf(i: u32) -> f32 {
-  var mass = environment[i].w;
-  if (i > 0u) { mass -= environment[i - 1u].w; }
-  let row = f32(i / u32(P.env.x));
-  let area = TAU / P.env.x * 2.0 * sin(PI * (row + 0.5) / P.env.y) * sin(0.5 * PI / P.env.y);
-  return mass / area;
-}
-
-// Pick a bright pixel, then a direction uniform in solid angle within that pixel.
-fn sky_sample() -> vec4f {
-  let pick = rnd();
-  var lo = 0u;
-  var hi = u32(P.env.x * P.env.y) - 1u;
-  while (lo < hi) {
-    let mid = (lo + hi) / 2u;
-    if (environment[mid].w <= pick) { lo = mid + 1u; } else { hi = mid; }
-  }
-  let row = f32(lo / u32(P.env.x));
-  let lon = P.env.z + TAU * (0.5 - (f32(lo % u32(P.env.x)) + rnd()) / P.env.x);
-  let z = mix(cos(PI * row / P.env.y), cos(PI * (row + 1.0) / P.env.y), rnd());
-  let r = sqrt(max(0.0, 1.0 - z * z));
-  return vec4f(r * cos(lon), r * sin(lon), z, f32(lo));
-}
-
 fn sky(d: vec3f) -> vec3f {
-  if (P.env.x > 0.0) { return environment[sky_cell(d)].xyz; }
   // pale at the horizon, where there is most air to look through, and deep blue overhead
   let z = max(d.z, 0.0);
   let base = mix(vec3f(0.10, 0.22, 0.56), vec3f(0.80, 0.88, 1.0), exp(-4.2 * z));
@@ -495,7 +458,6 @@ fn trace(o0: vec3f, d0: vec3f) -> Path {
   var d = d0;
   var out = Path(vec3f(0.0), vec3f(0.0), vec3f(0.0), 0.0, 1e4, 0.0);
   var beta = vec3f(1.0);
-  var bounce_pdf = 0.0;
   var sees_lights = true; // false: the sun and the lamps were asked for directly, so finding one by luck doesn't count
   var first = true; // nothing but glass so far: the denoiser is told what is behind a window, not the pane
   var bounce = 0u;
@@ -526,9 +488,6 @@ fn trace(o0: vec3f, d0: vec3f) -> Path {
       if (step == 0u) { out.missed = 1.0; }
       var l = sky(d);
       if (first) { out.albedo = min(l, vec3f(1.0)); }
-      if (P.env.x > 0.0 && bounce_pdf > 0.0) {
-        l *= bounce_pdf / (bounce_pdf + sky_pdf(sky_cell(d)));
-      }
       if (sees_lights && dot(d, P.sun.xyz) > P.sun.w) { l += P.sun_e.xyz * 2000.0 * (1.0 - P.lens.z); }
       out.light += capped(beta * l);
       break;
@@ -545,7 +504,6 @@ fn trace(o0: vec3f, d0: vec3f) -> Path {
       let f = mirrored(abs(dot(s.n, d)));
       if (rnd() < f) {
         d = reflect(d, s.n);
-        bounce_pdf = 0.0;
         first = false;
         if (step == 0u) { out.normal = s.n; out.albedo = vec3f(1.0); out.far = t; }
       } else { beta *= pane(s.albedo); }
@@ -575,35 +533,19 @@ fn trace(o0: vec3f, d0: vec3f) -> Path {
     let mirror = s.rough < 0.12;
     var dull = s;
     if (mirror) { dull.rough = 1.0; dull.albedo *= 1.0 - s.metal; dull.metal = 0.0; }
-    // Balance a sample of the map against the surface's own sample. A mirror can find
-    // a small reflection much more easily than a random point in the sky can.
-    if (P.env.x > 0.0) {
-      let sample = sky_sample();
-      let to = sample.xyz;
-      let i = u32(sample.w);
-      let pdf = sky_pdf(i);
-      let side = select(-1.0, 1.0, dot(s.n, to) > 0.0);
+    // straight from the sun, somewhere on its disk
+    let side = select(-1.0, 1.0, dot(s.n, P.sun.xyz) > 0.0);
+    if (side > 0.0 || s.through > 0.0) {
+      let f = basis(P.sun.xyz);
+      let r = sqrt(rnd() * (1.0 - P.sun.w * P.sun.w));
+      let turn = TAU * rnd();
+      let to = normalize(P.sun.xyz + (f.t * cos(turn) + f.b * sin(turn)) * r);
       let ci = dot(s.ns, to) * side;
-      if (pdf > 0.0 && ci > 0.0 && (side > 0.0 || s.through > 0.0)) {
-        let response = bsdf(s, wo, to, p_spec);
-        let light = environment[i].xyz * response.xyz * (ci / (pdf + response.w));
-        out.light += capped(beta * light * visible(p + s.n * (1e-3 * side), to, FAR));
-      }
-    } else {
-      // straight from the sun, somewhere on its disk
-      let side = select(-1.0, 1.0, dot(s.n, P.sun.xyz) > 0.0);
-      if (side > 0.0 || s.through > 0.0) {
-        let f = basis(P.sun.xyz);
-        let r = sqrt(rnd() * (1.0 - P.sun.w * P.sun.w));
-        let turn = TAU * rnd();
-        let to = normalize(P.sun.xyz + (f.t * cos(turn) + f.b * sin(turn)) * r);
-        let ci = dot(s.ns, to) * side;
-        if (ci > 0.0) {
-          let light = P.sun_e.xyz * bsdf(dull, wo, to, p_spec).xyz * ci;
-          let open = vec3f(visible(p + s.n * (1e-3 * side), to, FAR));
-          if (bounce == 0u) { out.sunlit = max(open.x, max(open.y, open.z)); }
-          out.light += capped(beta * light * open);
-        }
+      if (ci > 0.0) {
+        let light = P.sun_e.xyz * bsdf(dull, wo, to, p_spec).xyz * ci;
+        let open = vec3f(visible(p + s.n * (1e-3 * side), to, FAR));
+        if (bounce == 0u) { out.sunlit = max(open.x, max(open.y, open.z)); }
+        out.light += capped(beta * light * open);
       }
     }
     if (P.lamps.x > 0u) {
@@ -638,7 +580,6 @@ fn trace(o0: vec3f, d0: vec3f) -> Path {
     if (ci <= 0.0 || dot(s.n, wi) * goes <= 0.0) { break; }
     let r = bsdf(s, wo, wi, p_spec);
     if (r.w < 1e-8) { break; }
-    bounce_pdf = r.w;
     beta *= r.xyz * (ci / r.w);
     // most paths with little left to bring stop here; the rest stand in for them
     if (bounce >= 3u) {

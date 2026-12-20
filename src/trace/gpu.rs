@@ -28,7 +28,6 @@ pub struct Card {
 
 /// A scene in the card's memory.
 pub struct Uploaded {
-    environment: Environment,
     tables: [wgpu::Buffer; 5],
     triangles: u32,
     /// how many, and where in the table of materials
@@ -116,36 +115,6 @@ fn lamp_rows(of: &[Lamp]) -> (u32, Vec<[f32; 4]>) {
     (lamps.len() as u32, rows)
 }
 
-/// Shared by the open and closed versions of a room. A zero width selects the procedural sky.
-#[derive(Clone)]
-pub struct Environment {
-    pixels: wgpu::Buffer,
-    params: [f32; 4],
-}
-
-/// Linear radiance and a cumulative distribution over pixels. Weight each latitude by its solid
-/// angle so a bright patch near a pole doesn't get sampled as often as one on the equator.
-fn sky_pixels(hdr: sketchcraft::hdri::Hdr, strength: f32) -> Vec<[f32; 4]> {
-    let mut pixels = Vec::with_capacity(hdr.px.len());
-    let mut total = 0.0;
-    for (y, row) in hdr.px.chunks_exact(hdr.w).enumerate() {
-        let area = (std::f64::consts::PI * (y as f64 + 0.5) / hdr.h as f64).sin();
-        for c in row {
-            // Keep extreme RGBE exponents finite through weighting and shading.
-            let rgb = (Vec3::from_array(c.to_array()) * strength).min(Vec3::splat(1e15));
-            total += area * rgb.dot(Vec3::new(0.2126, 0.7152, 0.0722)) as f64;
-            pixels.push(v4(rgb, total as f32));
-        }
-    }
-    let end = total as f32;
-    if end > 0.0 {
-        for pixel in &mut pixels {
-            pixel[3] /= end;
-        }
-    }
-    pixels
-}
-
 impl Card {
     /// The fastest card here; a computer without one has a (slow) stand-in on most systems.
     pub fn open() -> Result<Card> {
@@ -191,22 +160,7 @@ impl Card {
         Ok(b)
     }
 
-    pub fn environment(&self, map: Option<&sketchcraft::model::Hdri>) -> Result<Environment> {
-        use sketchcraft::hdri::{decode_data, parse};
-        let (pixels, params) = if let Some(map) = map {
-            let hdr = decode_data(&map.data).and_then(|data| parse(&data)).context("could not read the model’s HDRI")?;
-            // Guard a degenerate map: sky_pixels would otherwise divide by the height and
-            // chunk the pixels by a zero width (which panics). A clear error beats a crash.
-            ensure!(hdr.w > 0 && hdr.h > 0, "the model’s HDRI has no pixels");
-            let params = [hdr.w as f32, hdr.h as f32, map.rotation.to_radians(), 0.0];
-            (sky_pixels(hdr, map.strength), params)
-        } else {
-            (vec![[0.0; 4]], [0.0; 4])
-        };
-        Ok(Environment { pixels: self.buffer(&bytes(&pixels), wgpu::BufferUsages::STORAGE)?, params })
-    }
-
-    pub fn upload(&self, s: &Scene, environment: &Environment) -> Result<Uploaded> {
+    pub fn upload(&self, s: &Scene) -> Result<Uploaded> {
         ensure!(s.bvh.depth() <= STACK, "this model is nested too deep to draw");
         let nodes: Vec<[f32; 4]> = s.bvh.nodes.iter().flat_map(|n| [v4(n.b.lo, bits(n.start)), v4(n.b.hi, bits(n.count))]).collect();
         let tris: Vec<[f32; 4]> = s.bvh.tris.iter().flat_map(|t| [v4(t.a, bits(t.mat)), v4(t.e1, 0.0), v4(t.e2, 0.0)]).collect();
@@ -234,7 +188,7 @@ impl Card {
         let st = wgpu::BufferUsages::STORAGE;
         let tables = [self.buffer(&bytes(&nodes), st)?, self.buffer(&bytes(&tris), st)?, self.buffer(&bytes(&corners), st)?, self.buffer(&bytes(&mats), st)?, self.buffer(&texels, st)?];
         self.fine()?;
-        Ok(Uploaded { environment: environment.clone(), tables, triangles: s.bvh.tris.len() as u32, lamps: [Cell::new(lamps), Cell::new(lamps_at)], bare: Cell::new(0), dials: Default::default(), coats: Default::default(), shades: Default::default() })
+        Ok(Uploaded { tables, triangles: s.bvh.tris.len() as u32, lamps: [Cell::new(lamps), Cell::new(lamps_at)], bare: Cell::new(0), dials: Default::default(), coats: Default::default(), shades: Default::default() })
     }
 
     /// Puts a person's changed materials over a scene that's already on the card. Only the rows that differ are rewritten,
@@ -305,8 +259,8 @@ impl Card {
         let make = |usage| self.device.create_buffer(&wgpu::BufferDescriptor { label: None, size, usage, mapped_at_creation: false });
         let sums = make(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
         let back = make(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
-        let params = self.buffer(&[0; 192], wgpu::BufferUsages::UNIFORM)?;
-        let parts: Vec<&wgpu::Buffer> = std::iter::once(&params).chain(&up.tables).chain([&sums, &up.environment.pixels]).collect();
+        let params = self.buffer(&[0; 176], wgpu::BufferUsages::UNIFORM)?;
+        let parts: Vec<&wgpu::Buffer> = std::iter::once(&params).chain(&up.tables).chain([&sums]).collect();
         let entries: Vec<_> = parts.iter().enumerate().map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32, resource: b.as_entire_binding() }).collect();
         let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &self.pipeline.get_bind_group_layout(0), entries: &entries });
 
@@ -319,11 +273,11 @@ impl Card {
             v4(right, 0.0),
             v4(up_, light.sky),
             v4(light.sun.normalize(), (light.sun_size.to_radians() * 0.5).cos()),
-            v4(if up.environment.params[0] > 0.0 { Vec3::ZERO } else { light.sun_strength }, shot.cap),
+            v4(light.sun_strength, shot.cap),
             [light.air, light.haze, shot.time, light.clouds],
         ];
         let lens = [camera.lens, camera.focus.unwrap_or(camera.eye.distance(camera.target)).max(0.01), light.grey, bits(up.triangles)];
-        let fixed = [fixed, vec![lens, [bits(if light.lamps { up.lamps[0].get() } else { 0 }), bits(up.lamps[1].get()), light.dark, bits(if light.lamps { up.bare.get() } else { 0 })], up.environment.params]].concat();
+        let fixed = [fixed, vec![lens, [bits(if light.lamps { up.lamps[0].get() } else { 0 }), bits(up.lamps[1].get()), light.dark, bits(if light.lamps { up.bare.get() } else { 0 })]]].concat();
         self.fine()?;
         Ok(Job { card: self, group, params, sums, back, fixed, shot: shot.clone(), samples: 0, pace: 20_000.0 })
     }
@@ -407,10 +361,6 @@ mod tests {
     /// What a camera in the middle of a closed white box, or over a sheet, sees on average. Says nothing without a card.
     type Quad = ([f32; 3], [f32; 3], [f32; 3], u32);
     fn seen(card: &Card, mats: Vec<Mat>, quads: &[Quad], lamps: Vec<Lamp>, camera: Camera, light: Light) -> Vec3 {
-        seen_with_sky(card, mats, quads, lamps, camera, light, None)
-    }
-
-    fn seen_with_sky(card: &Card, mats: Vec<Mat>, quads: &[Quad], lamps: Vec<Lamp>, camera: Camera, light: Light, sky: Option<&sketchcraft::model::Hdri>) -> Vec3 {
         let (mut tris, mut corners) = (vec![], vec![]);
         for (a, e1, e2, mat) in quads {
             let (a, e1, e2) = (Vec3::from(*a), Vec3::from(*e1), Vec3::from(*e2));
@@ -419,7 +369,7 @@ mod tests {
                 corners.push(Corners { normals: [e1.cross(e2).normalize(); 3], uv: Default::default() });
             }
         }
-        let up = card.upload(&Scene { bvh: Bvh::build(tris), lamps, things: vec![], lamp_of: vec![], sketch: Default::default(), fixtures: vec![], part_of: vec![], corners, mats, paint: vec![], pictures: vec![] }, &card.environment(sky).unwrap()).unwrap();
+        let up = card.upload(&Scene { bvh: Bvh::build(tris), lamps, things: vec![], lamp_of: vec![], sketch: Default::default(), fixtures: vec![], part_of: vec![], corners, mats, paint: vec![], pictures: vec![] }).unwrap();
         let mut job = card.start(&up, &camera, &light, &Shot { width: 32, height: 32, bounces: 40, cap: f32::MAX, seed: 1, time: 0.0, pano: false }).unwrap();
         job.add(256).unwrap();
         let s = job.sums().unwrap();
@@ -428,37 +378,6 @@ mod tests {
 
     fn even_sky(sun: f32) -> Light {
         Light { sun: Vec3::Z, sun_strength: Vec3::splat(sun), sky: 0.0, air: 0.0, ..Default::default() }
-    }
-
-    #[test]
-    fn sky_sampling_accounts_for_solid_angle_and_black_maps() {
-        use sketchcraft::hdri::Hdr;
-        let pixels = |strength| sky_pixels(Hdr { w: 8, h: 4, px: vec![Vec3::ONE; 32] }, strength);
-        let sky = pixels(1.0);
-        assert!((sky[7][3] - 0.146447).abs() < 1e-5);
-        assert!((sky[15][3] - 0.5).abs() < 1e-5);
-        assert_eq!(sky[31][3], 1.0);
-        assert!(pixels(0.0).iter().all(|p| *p == [0.0; 4]));
-    }
-
-    #[test]
-    fn embedded_sky_turns_and_scales_the_light_on_a_wall() {
-        let Ok(card) = Card::open() else { return println!("no graphics card here: not tested") };
-        // A 4 x 2 Radiance image. Both rows are black, blue, blue, black, so only +X is lit.
-        let data = "Iz9SQURJQU5DRQpGT1JNQVQ9MzItYml0X3JsZV9yZ2JlCgotWSAyICtYIDQKAAAAAAAAgIEAAICBAAAAAAAAAAAAAICBAACAgQAAAAA=";
-        let wall = [([0.0, -5.0, -5.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0], 0)];
-        let measure = |rotation, strength| {
-            let sky = sketchcraft::model::Hdri { data: data.into(), rotation, strength };
-            let camera = Camera { eye: Vec3::X, target: Vec3::ZERO, fov: 20.0, lens: 0.0, focus: None };
-            let wall_mat = Mat { color: Vec3::splat(0.5), rough: 1.0, ..Default::default() };
-            let sun = Light { sun: Vec3::X, sun_strength: Vec3::splat(10.0), ..Default::default() };
-            seen_with_sky(&card, vec![wall_mat], &wall, vec![], camera, sun, Some(&sky))
-        };
-        let lit = measure(0.0, 1.0);
-        assert!(lit.x < 0.001 && lit.y < 0.001 && (0.44..0.56).contains(&lit.z), "{lit}");
-        assert!((measure(0.0, 2.0).z - 2.0 * lit.z).abs() < 0.02);
-        assert!(measure(180.0, 1.0).length() < 0.001);
-        assert_eq!(measure(0.0, 0.0), Vec3::ZERO);
     }
 
     /// A lit sheet looks as bright from below as the light it lets through, and what it lets through it doesn't send back.
@@ -507,7 +426,7 @@ mod tests {
             bvh: Bvh::build(tris), lamps: vec![], things: vec![0; 2], lamp_of: vec![], sketch: Default::default(), fixtures: vec![], part_of: vec![NONE; 2],
             corners, mats: vec![Mat { color: Vec3::splat(0.5), rough: 1.0, ..Default::default() }], paint: vec![Some("floor".into())], pictures: vec![],
         };
-        let up = card.upload(&scene, &card.environment(None).unwrap()).unwrap();
+        let up = card.upload(&scene).unwrap();
         let cam = Camera { eye: Vec3::new(0.0, 0.0, 2.0), target: Vec3::ZERO, fov: 40.0, lens: 0.0, focus: None };
         let light = even_sky(std::f32::consts::PI);
         let mean = |up: &Uploaded| {
