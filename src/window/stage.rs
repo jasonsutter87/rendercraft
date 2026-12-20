@@ -97,7 +97,7 @@ impl App {
                 self.sketch = which == 1;
                 if self.sketch {
                     let _ = self.ask.send(Ask::Stop);
-                    self.asked = None;
+                    (self.asked, self.refining) = (None, None);
                 }
                 self.touch(false);
             }
@@ -162,6 +162,7 @@ impl App {
                 ui.painter().rect_filled(r, 0.0, dim);
             }
         }
+        self.rendering(ui, space);
         if !self.saving() && self.reel.playing.is_none() {
             if !self.pull(ui, &r, space) {
                 self.look_around(ui, &r, frame);
@@ -203,6 +204,27 @@ impl App {
         }
     }
 
+    /// In a corner of the picture while the one to look at is still being drawn: that it is, and how far it has come.
+    fn rendering(&self, ui: &mut egui::Ui, space: egui::Rect) {
+        let on = self.refining.filter(|_| !self.saving() && !self.sketch && self.reel.playing.is_none());
+        let shown = ui.ctx().animate_bool_with_time(egui::Id::unique("rendering"), on.is_some(), 0.25);
+        if shown <= 0.0 {
+            return;
+        }
+        let done = on.unwrap_or(1.0);
+        let words = format!("Rendering {:.0}%", done * 100.0);
+        let text = ui.painter().layout_no_wrap(words.clone(), egui::FontId::proportional(14.0), Color32::WHITE.gamma_multiply(shown));
+        let size = egui::vec2(text.size().x + 50.0, 34.0);
+        let at = egui::Rect::from_min_size(egui::pos2(space.max.x - 14.0 - size.x, space.min.y + 14.0), size);
+        ui.painter().rect_filled(at, 17.0, style::NIGHT.gamma_multiply(0.85 * shown));
+        let spin = egui::Rect::from_center_size(egui::pos2(at.min.x + 20.0, at.center().y), egui::vec2(16.0, 16.0));
+        ui.put(spin, egui::Spinner::new().size(16.0).color(style::SUN.gamma_multiply(shown)));
+        ui.painter().galley(egui::pos2(at.min.x + 36.0, at.center().y - text.size().y * 0.5), text, Color32::WHITE);
+        // (told to a screen reader once, as it starts, and not at every step)
+        let r = ui.interact(at, egui::Id::unique("rendering words"), Sense::hover());
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, words.as_str()));
+    }
+
     /// Asks for a new picture when something changed: quick ones while it changes, then one that is left to get better.
     pub(super) fn keep_drawing(&mut self, ctx: &egui::Context, space: egui::Rect) {
         if self.name.is_none() || self.waiting || self.saving() {
@@ -223,13 +245,14 @@ impl App {
         let settled = !playing && (!self.moving || since.elapsed() > STILL_FOR);
         if about && self.asked.take().is_some() {
             let _ = self.ask.send(Ask::Stop);
+            self.refining = None;
         }
         if !(about && (!settled || self.sketch)) {
             let size = if settled { full } else { full.map(|s| s.div_ceil(QUICK_SHRINK)) };
             let plain = if self.reel.on { self.reel.film.plain_at(self.reel.at, &self.fixtures()).map(|s| s.dials) } else { None }.unwrap_or_default();
             let w = Wish { camera: camera.clone(), light: self.light(), lamps: self.dials.clone(), plain, coats: self.coats.clone(), post: self.post, ceiling: self.ceiling, gain: self.brighter.exp2(), size, samples: if settled { SAMPLES_AT_REST } else { SAMPLES_ON_THE_MOVE }, moving: !settled, save: None };
             let _ = self.ask.send(Ask::Draw(Box::new(w)));
-            self.asked = Some(camera);
+            (self.asked, self.refining) = (Some(camera), settled.then_some(0.0));
         }
         self.asked_for = full;
         if playing {
