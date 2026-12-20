@@ -22,8 +22,13 @@ trap 'rm -rf "$work"' EXIT
 gh release download "$tag" -R "$repo" -D "$work" -p "RenderCraft-${tag#v}-*" -p SHA256SUMS
 rm -f "$work"/*.minisig
 (cd "$work" && shasum -a 256 -c SHA256SUMS)
-apps=("$work/RenderCraft-${tag#v}-"*)
-[ ${#apps[@]} = 3 ] || { echo "there should be three apps, and there are ${#apps[@]}"; exit 1; }
+# the three the app updates itself from (src/update.rs, MINE); the AppImage has its own way, with its .zsync
+apps=()
+for kind in mac.dmg windows.zip linux-x86_64.tar.gz; do
+  app="$work/RenderCraft-${tag#v}-$kind"
+  [ -f "$app" ] || { echo "there's no $(basename "$app") in $tag"; exit 1; }
+  apps+=("$app")
+done
 for app in "${apps[@]}"; do
   # (the name is signed along: the app looks for its own there, with the version it was told of)
   minisign -S -s "$key" -m "$app" -t "$(basename "$app")"
