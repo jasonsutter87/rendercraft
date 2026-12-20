@@ -34,6 +34,7 @@ mod lens;
 mod lights;
 mod lights_panel;
 mod materials;
+mod menu;
 mod placing;
 mod reel;
 mod save;
@@ -148,10 +149,13 @@ struct App {
     /// where the picture on the screen is seen from, and the one that's being drawn
     shown: Option<Camera>,
     asked: Option<Camera>,
+    /// how far the picture to look at has come, while it's still getting better
+    refining: Option<f32>,
     desk: Desk,
     /// as it was last kept, and where the windows were when they opened
     desk_kept: Desk,
     opened: [Option<[f32; 4]>; 2],
+    menu: menu::Bar,
 }
 
 /// `follow`: the model is another program's, and is taken in again whenever its file changes.
@@ -167,6 +171,7 @@ pub fn open(model: Option<PathBuf>, follow: bool) -> anyhow::Result<()> {
             heard
         });
         let mut app = App::new(&cc.egui_ctx, ask, told);
+        app.menu = menu::Bar::new(cc);
         app.look_for_newer(&cc.egui_ctx);
         if let Some(d) = setup::layout().and_then(|l| setup::read::<Desk>(&l)) {
             (app.desk, app.desk_kept, app.opened) = (d, d, d.panels.map(|p| p.at));
@@ -190,7 +195,7 @@ impl App {
             art: Art::load(ctx), ask, told, name: None, opening: false, waiting: false, views: vec![], small: vec![], view: None,
             camera: Camera { eye: Vec3::ZERO, target: Vec3::Y, fov: 45.0, lens: 0.0, focus: None },
             sun: [135.0, 35.0], brighter: 0.0, post: Default::default(), weather: Default::default(), lamps: true, dials: Dials::default(), pick: None, under: None, pointed: None, names: HashMap::new(), naming: None, coats: Coats::default(), paint: None, mat_naming: None, mat_find: String::new(), mat_reveal: false, keep: None, kept: Setup::default(), came: Setup::default(), find: String::new(), click: Click::Look, reveal: false, grab: None, update: Update::None, news, tell_news, tab: 0, haze: 0.0, model: None, roofless: false, ceiling: true, size: 1, quality: 1,
-            picture: None, progress: None, stopping: false, note: None, knows: false, changed: None, moving: false, asked_for: [0, 0], reel: Filming { quality: 1, ..Default::default() }, followed: None, changed_there: false, again: None, pen: Arc::default(), sketch: false, shown: None, asked: None, desk: Desk::default(), desk_kept: Desk::default(), opened: [None; 2],
+            picture: None, progress: None, stopping: false, note: None, knows: false, changed: None, moving: false, asked_for: [0, 0], reel: Filming { quality: 1, ..Default::default() }, followed: None, changed_there: false, again: None, pen: Arc::default(), sketch: false, shown: None, asked: None, refining: None, desk: Desk::default(), desk_kept: Desk::default(), opened: [None; 2], menu: menu::Bar::default(),
         }
     }
 
@@ -247,6 +252,7 @@ impl eframe::App for App {
         if let Some(p) = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf())).filter(|_| !self.saving()) {
             self.load(p);
         }
+        self.menu_bar(ui);
         let c = colours(ui);
         egui::Panel::top("top").exact_size(52.0).frame(egui::Frame::NONE.fill(c.surface).inner_margin(pad(EDGE, 0.0))).show(ui, |ui| self.top(ui));
         if self.name.is_none() {

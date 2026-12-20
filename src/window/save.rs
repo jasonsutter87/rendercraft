@@ -35,7 +35,7 @@ fn show_file(at: &Path) {
 }
 
 impl App {
-    fn save_film(&mut self) {
+    pub(super) fn save_film(&mut self) {
         self.settle();
         self.reel.playing = None;
         let name = self.name.clone().unwrap_or_default();
@@ -53,7 +53,7 @@ impl App {
         Take { film: self.reel.film.clone(), camera: self.camera.clone(), setup: self.setup(), ceiling: self.ceiling, size: self.out(), samples: FILM_QUALITIES[self.reel.quality].1, to, replace: true, codec: self.reel.codec }
     }
 
-    fn save(&mut self) {
+    pub(super) fn save(&mut self) {
         let name = self.name.clone().unwrap_or_default();
         if let Some(to) = rfd::FileDialog::new().set_file_name(format!("{name}.png")).add_filter("PNG picture", &["png"]).save_file() {
             let samples = QUALITIES[self.quality].1;
@@ -66,7 +66,7 @@ impl App {
     /// The height of a saved panorama; it is twice as wide, so it wraps the whole way round.
     const PANO_HEIGHT: u32 = 2048;
 
-    fn save_pano(&mut self) {
+    pub(super) fn save_pano(&mut self) {
         let name = self.name.clone().unwrap_or_default();
         if let Some(to) = rfd::FileDialog::new().set_file_name(format!("{name}-360.html")).add_filter("Web page", &["html"]).save_file() {
             let to = if to.extension().is_some_and(|e| e.eq_ignore_ascii_case("html")) { to } else { PathBuf::from(format!("{}.html", to.display())) };

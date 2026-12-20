@@ -411,8 +411,8 @@ pub struct Pan {
 pub enum Tell {
     Opened { name: String, views: Vec<(String, Camera)>, roofless: bool, plain: Plain },
     Sun(Vec3),
-    /// the picture so far, and where it's seen from
-    Drawn(RgbImage, Camera),
+    /// the picture so far, where it's seen from, and how far it has come (1 when it's as good as it will get)
+    Drawn(RgbImage, Camera, f32),
     /// what one of the views looks like
     Small(usize, RgbImage),
     /// how far the picture to keep has come
@@ -517,7 +517,7 @@ fn hear(ask: Ask, card: &Card, stage: &mut Option<Stage>, wish: &mut Option<Wish
                         None => break,
                     }
                 }
-                picture.is_none_or(|p| tell(Tell::Drawn(p, take.camera.clone()))) && tell(Tell::Saving { done, of })
+                picture.is_none_or(|p| tell(Tell::Drawn(p, take.camera.clone(), done as f32 / of.max(1) as f32))) && tell(Tell::Saving { done, of })
             });
             tell(match done {
                 Ok(true) => Tell::Saved(take.to.clone()),
@@ -612,7 +612,7 @@ fn draw(card: &Card, stage: &Stage, w: &Wish, seen: &mut usize, asks: &Receiver<
             // (the window has asked, if there was one)
             crate::safe::picture(&picture, to, true)?;
         }
-        if !tell(Tell::Drawn(picture, w.camera.clone())) {
+        if !tell(Tell::Drawn(picture, w.camera.clone(), done as f32 / w.samples.max(1) as f32)) {
             return Ok(None);
         }
         if w.save.is_none() {
@@ -685,7 +685,7 @@ mod tests {
         let (mut drawn, mut steps) = (0, 0);
         loop {
             match next() {
-                Tell::Drawn(picture, _) => {
+                Tell::Drawn(picture, ..) => {
                     assert_eq!(picture.dimensions(), (160, 90));
                     drawn += 1;
                 }
@@ -913,7 +913,7 @@ mod tests {
             let last = std::cell::RefCell::new(None);
             let mut seen = usize::MAX;
             draw(&card, &stage, &w, &mut seen, &asks, &|t| {
-                if let Tell::Drawn(p, _) = t {
+                if let Tell::Drawn(p, ..) = t {
                     *last.borrow_mut() = Some(p);
                 }
                 true
