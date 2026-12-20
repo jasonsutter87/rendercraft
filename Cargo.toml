@@ -32,6 +32,15 @@ rendercraft-codec = { path = "codec" }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# the menu bar: the system's own on these two (Linux draws its own, since this one needs GTK there)
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+muda = { version = "0.22.3", default-features = false }
+
+# (only so that a Mac doesn't add tabs to the View menu: there's one window)
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSResponder", "NSWindow"] }
+
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
 
