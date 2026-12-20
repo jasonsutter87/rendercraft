@@ -8,6 +8,11 @@
 - Water. Turn any flat surface — a pool, a pond, a lake — into water from the **Materials** panel: a **Water** switch makes it see-through and reflective, and a **Ripples** slider takes it from still to choppy. The colour tints its depth, and in a film the ripples drift, so reflections move.
 - Look controls to finish a picture, in a new **Look** section of the Scene panel: **Warmth** to cool or warm it, **Contrast** to flatten or add punch, and a gentle **Bloom** that glows off the bright spots — windows, lamps, candles. Nothing is baked into the scene; set a slider to the middle and the picture is exactly as it was.
 - Materials you can click and change. Pick a surface in the picture, or from the new **Materials** list beside **Lights**, and make it matte or glossy, metal, see-through like glass or water, a colour of your own, or set it to glow. Each can be renamed, and it's remembered per model on your computer — the model's own file is left alone.
+- A menu bar: **File**, **View** and **Help**, plus the usual **RenderCraft** and **Window** menus on a Mac. Open, save a picture, video or 360° panorama, put the panels back, make everything bigger or smaller, check for updates, or report a problem, with the keys you'd expect (⌘O, ⌘S, ⇧⌘S, ⌘+, ⌘−, ⌘0; Ctrl on Windows and Linux). It's the system's own menu on macOS and Windows.
+
+### Changed
+- On Windows, updating from inside the app now brings the files that come with RenderCraft too, not only `RenderCraft.exe`, so later versions can ship what they need beside it.
+- **Check for updates** says so when you already have the newest version.
 
 ## 0.2.1
 

@@ -4,6 +4,7 @@
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use minisign_verify::{PublicKey, Signature};
 use sha2::{Digest, Sha256};
+use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -89,8 +90,12 @@ fn this(exe: &Path) -> Result<PathBuf> {
     Ok(app.to_path_buf())
 }
 
-/// Takes the new version out of what was downloaded, to `to`.
-fn unpack(file: &Path, work: &Path, to: &Path) -> Result<()> {
+/// The other files that come with a version, by name and what's in them: on Windows the ones beside the program, which it
+/// may need (the shader compiler), and the notices.
+type Others = Vec<(OsString, Vec<u8>)>;
+
+/// Takes the new version out of what was downloaded, to `to`, and on Windows what comes with it.
+fn unpack(file: &Path, work: &Path, to: &Path) -> Result<Others> {
     if cfg!(target_os = "macos") {
         let disk = work.join("disk");
         std::fs::create_dir_all(&disk)?;
@@ -98,14 +103,45 @@ fn unpack(file: &Path, work: &Path, to: &Path) -> Result<()> {
         let copied = run("copying the new version", Command::new("/usr/bin/ditto").arg(disk.join("RenderCraft.app")).arg(to));
         let _ = run("closing the download", Command::new("/usr/bin/hdiutil").args(["detach", "-quiet", "-force"]).arg(&disk));
         copied?;
-        return run("checking the new version", Command::new("/usr/bin/codesign").args(["--verify", "--strict"]).arg(to));
+        return run("checking the new version", Command::new("/usr/bin/codesign").args(["--verify", "--strict"]).arg(to)).map(|()| vec![]);
     }
     // (Windows has had it since 2018, and it opens .zip there)
     let tar = if cfg!(windows) { PathBuf::from(std::env::var_os("SystemRoot").context("no Windows folder")?).join("System32").join("tar.exe") } else { "tar".into() };
     run("opening the download", Command::new(tar).arg("-xf").arg(file).arg("-C").arg(work))?;
     let inside = work.join(if cfg!(windows) { "RenderCraft/RenderCraft.exe" } else { "rendercraft/rendercraft" });
-    std::fs::copy(inside, to)?;
-    Ok(())
+    std::fs::copy(&inside, to)?;
+    if cfg!(windows) { others(inside.parent().context("no folder")?, &inside) } else { Ok(vec![]) }
+}
+
+/// What else is in `folder` beside `program`.
+fn others(folder: &Path, program: &Path) -> Result<Others> {
+    let mut all = vec![];
+    for e in std::fs::read_dir(folder)? {
+        let e = e?;
+        if e.file_type()?.is_file() && e.path() != program {
+            all.push((e.file_name(), std::fs::read(e.path())?));
+        }
+    }
+    Ok(all)
+}
+
+/// Puts each beside the app, with the one that was there kept as `.old-` till `tidy` (one in use can be moved, though it
+/// can't be written over). The new version runs without them, if not as well: so one that can't be put there is left out.
+fn put_others(app: &Path, others: &Others) {
+    for (name, body) in others {
+        let at = app.with_file_name(name);
+        let Ok((next, old)) = beside(&at, "new").and_then(|n| Ok((n, beside(&at, "old")?))) else { continue };
+        remove(&next);
+        remove(&old);
+        let put = std::fs::write(&next, body).and_then(|()| if at.exists() { std::fs::rename(&at, &old) } else { Ok(()) }).and_then(|()| std::fs::rename(&next, &at));
+        if let Err(e) = put {
+            eprintln!("rendercraft: {} wasn't updated: {e}", at.display());
+            remove(&next);
+            if !at.exists() {
+                let _ = std::fs::rename(&old, &at);
+            }
+        }
+    }
 }
 
 fn remove(at: &Path) {
@@ -137,11 +173,15 @@ fn put(new: &Newer, exe: &Path) -> Result<PathBuf> {
     let file = work.join(format!("new{MINE}"));
     let unpacked = std::fs::write(&file, &body).map_err(Into::into).and_then(|()| unpack(&file, &work, &next));
     remove(&work);
-    if let Err(e) = unpacked {
-        remove(&next);
-        return Err(e);
-    }
+    let others = match unpacked {
+        Ok(o) => o,
+        Err(e) => {
+            remove(&next);
+            return Err(e);
+        }
+    };
     swap(&app, &next, &old)?;
+    put_others(&app, &others);
     Ok(app)
 }
 
@@ -225,11 +265,50 @@ fn tidy_up(app: &Path) {
     if let Ok(old) = beside(app, "old") {
         remove(&old);
     }
+    if cfg!(windows) {
+        tidy_others(app);
+    }
+}
+
+/// The files that came with the version before (`put_others`), in the program's own folder.
+fn tidy_others(app: &Path) {
+    let Some(Ok(all)) = app.parent().map(std::fs::read_dir) else { return };
+    for e in all.flatten() {
+        if e.file_type().is_ok_and(|t| t.is_file()) && e.file_name().to_string_lossy().starts_with(".old-") {
+            remove(&e.path());
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_comes_with_it_is_put_beside_it_and_the_old_tidied_away() {
+        let new = private_folder().unwrap();
+        let here = private_folder().unwrap();
+        let program = new.join("RenderCraft.exe");
+        std::fs::write(&program, b"new program").unwrap();
+        std::fs::write(new.join("dxcompiler.dll"), b"new compiler").unwrap();
+        std::fs::write(new.join("NOTICES.txt"), b"new notices").unwrap();
+        let mut o = others(&new, &program).unwrap();
+        o.sort();
+        assert_eq!(o.iter().map(|(n, _)| n.to_string_lossy().into_owned()).collect::<Vec<_>>(), ["NOTICES.txt", "dxcompiler.dll"]);
+
+        let app = here.join("RenderCraft.exe");
+        std::fs::write(&app, b"old program").unwrap();
+        std::fs::write(here.join("NOTICES.txt"), b"old notices").unwrap();
+        put_others(&app, &o);
+        assert_eq!(std::fs::read(here.join("dxcompiler.dll")).unwrap(), b"new compiler");
+        assert_eq!(std::fs::read(here.join("NOTICES.txt")).unwrap(), b"new notices");
+        assert_eq!(std::fs::read(here.join(".old-NOTICES.txt")).unwrap(), b"old notices");
+        assert_eq!(std::fs::read(&app).unwrap(), b"old program", "the program itself is swap's");
+        tidy_others(&app);
+        assert!(!here.join(".old-NOTICES.txt").exists() && here.join("NOTICES.txt").exists() && app.exists());
+        remove(&new);
+        remove(&here);
+    }
 
     fn answer(tag: &str, url: &str) -> serde_json::Value {
         serde_json::json!({ "tag_name": tag, "draft": false, "prerelease": false, "assets": [
