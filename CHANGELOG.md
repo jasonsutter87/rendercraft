@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### New
+- **Help › About RenderCraft** (on a Mac, **RenderCraft › About RenderCraft**): the version, the links, and a thank-you to everyone who has written code for RenderCraft — read from the project's history when the app is built, so nobody is left off by hand.
+
 ## 0.3.0
 
 ### New
