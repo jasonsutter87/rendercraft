@@ -95,7 +95,10 @@ impl App {
                         *s = Some(ctx.load_texture(format!("view {i}"), pixels(&p), TextureOptions::LINEAR));
                     }
                 }
-                Tell::Drawn(picture, from) => {
+                Tell::Drawn(picture, from, done) => {
+                    if self.asked.as_ref() == Some(&from) {
+                        self.refining = self.refining.and((done < 1.0).then_some(done));
+                    }
                     self.shown = Some(from);
                     let img = pixels(&picture);
                     match &mut self.picture {
@@ -118,7 +121,7 @@ impl App {
                     (self.progress, self.stopping) = (None, false);
                     self.touch(false);
                 }
-                Tell::Trouble(what) => (self.note, self.opening, self.progress, self.stopping) = (Some(Note::Trouble(what)), false, None, false),
+                Tell::Trouble(what) => (self.note, self.opening, self.progress, self.stopping, self.refining) = (Some(Note::Trouble(what)), false, None, false, None),
             }
         }
     }
