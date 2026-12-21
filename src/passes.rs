@@ -53,9 +53,9 @@ pub fn save(sums: &Sums, scene: &Scene, camera: &Camera, exposure: Vec3, clear: 
         let v = normal[y as usize * w + x as usize];
         Rgb(if v == Vec3::ZERO { [0; 3] } else { (v * 0.5 + 0.5).to_array().map(|c| (c * 255.0 + 0.5) as u8) })
     });
-    crate::safe::picture(&normals, &names[2], replace)?;
-    crate::safe::picture(&id_picture(&material, w, h), &names[3], replace)?;
-    crate::safe::picture(&id_picture(&object, w, h), &names[4], replace)?;
+    crate::safe::picture_at(&normals, &names[2], replace, None)?;
+    crate::safe::picture_at(&id_picture(&material, w, h), &names[3], replace, None)?;
+    crate::safe::picture_at(&id_picture(&object, w, h), &names[4], replace, None)?;
     Ok(())
 }
 
