@@ -596,8 +596,12 @@ fn draw(card: &Card, stage: &Stage, w: &Wish, seen: &mut usize, asks: &Receiver<
         let n = more.min(w.samples - done);
         job.add(n)?;
         done += n;
-        // pictures come further apart as they change less
+        // pictures come further apart as they change less; with a time limit, not much past it (as fast as they've gone so far)
         more = if w.save.is_some() { 1 } else { (done / 2).clamp(2, 48) };
+        if let (Some(s), None) = (w.seconds, &w.save) {
+            let (gone, each) = (began.elapsed().as_secs_f32(), began.elapsed().as_secs_f32() / done as f32);
+            more = more.min((((s - gone) / each.max(1e-6)).ceil() as u32).max(1));
+        }
         let last = done == w.samples;
         // cleaning up a big picture takes as long as several samples of it: one to keep is cleaned once
         if w.save.is_some() {
