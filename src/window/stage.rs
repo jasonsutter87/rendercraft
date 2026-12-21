@@ -170,7 +170,9 @@ impl App {
                 self.look_around(ui, &r, frame);
             }
             // on the Materials page a click picks a surface to change; otherwise it's for the lights
-            if self.tab == 2 {
+            if self.click == Click::Focus {
+                self.pick_focus(ui, &r, space);
+            } else if self.tab == 2 {
                 self.pick_material(ui, &r, space);
             } else {
                 self.lights(ui, &r, space);
@@ -195,6 +197,7 @@ impl App {
                 Click::Aim => "Click what it should shine on",
                 Click::Panel => "Drag out a rectangle on a wall, a ceiling or the floor",
                 Click::Add => "Click what the new spotlight should shine on",
+                Click::Focus => "Click what should be sharp",
             };
             let shown = ui.ctx().animate_bool_with_time(egui::Id::unique("how to look round"), !self.knows || keys || self.click != Click::Look || materials, 0.4);
             if shown > 0.0 {

@@ -27,6 +27,7 @@ impl App {
         }
         self.keep_setup();
         self.keep = setup::file(&path);
+        (self.mine, self.mine_name, self.mine_renaming, self.mine_trouble) = (vec![], String::new(), None, None);
         self.names.clear();
         self.naming = None;
         (self.coats, self.paint, self.mat_naming, self.mat_find) = (Default::default(), None, None, String::new());
@@ -63,6 +64,7 @@ impl App {
             Some((_, s)) if !self.reel.film.light.is_empty() => Setup { names: self.names.clone(), ..s.clone() },
             _ => self.setup(),
         };
+        self.keep_views();
         let Some(at) = self.keep.as_ref().filter(|_| self.name.is_some() && !self.waiting && now != self.kept) else { return };
         // (it can't be helped, and there's a picture to make: said once, where it can be read)
         if let Err(e) = setup::write(at, &now) {
@@ -149,10 +151,13 @@ impl App {
         views.iter().for_each(|v| style::can_write(ctx, &v.0));
         plain.seen(&views[0].1, true).fixtures.iter().for_each(|f| style::can_write(ctx, &f.name));
         self.model = Some(plain);
+        // (what was saved was in the same file the model came from, and is there as it was)
+        self.mine = self.keep.as_deref().map(|k| crate::views::read(&crate::views::beside(k))).unwrap_or_default();
+        self.mine_kept = self.mine.clone();
         (self.roofless, self.has_sky) = (roofless, sky);
         self.camera = views[0].1.clone();
         self.small = vec![None; views.len()];
-        self.ticked = vec![true; views.len()];
+        self.ticked = vec![true; views.len() + self.mine.len()];
         (self.name, self.views, self.view, self.opening) = (Some(name), views, Some(0), false);
         if let Some(a) = &self.again {
             // (another program writes the same place down a little differently)
