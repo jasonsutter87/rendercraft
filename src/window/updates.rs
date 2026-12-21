@@ -4,7 +4,7 @@ use crate::style::{button, hint, says};
 use crate::update::{self, Newer};
 use eframe::egui;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use super::App;
 
 /// How far a newer version has come.
@@ -16,7 +16,12 @@ pub(super) enum Update {
     /// in place, and to be started
     Done(PathBuf),
     Failed(String),
+    /// they asked, and this is the newest (said for a little while)
+    Newest(Instant),
 }
+
+/// How long it says so.
+const SAYS_NEWEST: Duration = Duration::from_secs(6);
 
 impl App {
     /// Asks, out of the way, whether there is a newer version. Nothing is fetched until they say so.
@@ -30,6 +35,18 @@ impl App {
             // (by then it has shown that it starts)
             std::thread::sleep(Duration::from_secs(10));
             update::tidy();
+        });
+    }
+
+    /// Asks now, because they did: says so too when there's nothing newer.
+    pub(super) fn look_now(&mut self, ctx: &egui::Context) {
+        if !matches!(self.update, Update::None | Update::Newest(_) | Update::Failed(_)) {
+            return;
+        }
+        let (tell, ctx) = (self.tell_news.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let _ = tell.send(update::look().map_or(Update::Newest(Instant::now()), Update::Ready));
+            ctx.request_repaint();
         });
     }
 
@@ -49,6 +66,11 @@ impl App {
     pub(super) fn newer(&mut self, ui: &mut egui::Ui) {
         match self.update.clone() {
             Update::None => {}
+            Update::Newest(at) if at.elapsed() < SAYS_NEWEST => {
+                hint(ui, "This is the newest version");
+                ui.ctx().request_repaint_after(SAYS_NEWEST - at.elapsed());
+            }
+            Update::Newest(_) => self.update = Update::None,
             Update::Ready(n) => {
                 if says(button(ui, None, "Update RenderCraft", false, None), format!("Version {} is out. It takes a moment, and your lights are kept.", n.version)).clicked() {
                     self.update(ui.ctx(), n);
