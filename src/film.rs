@@ -18,21 +18,50 @@ pub struct Film {
     /// by time
     pub camera: Vec<(f32, Camera)>,
     pub light: Vec<(f32, Setup)>,
+    /// how gently it starts and stops (0 is at an even speed, 1 from and to a standstill)
+    #[serde(default = "smooth")]
+    pub ease: f32,
+    /// pictures a second in an .mp4
+    #[serde(default = "usually")]
+    pub fps: f32,
+}
+
+fn smooth() -> f32 {
+    1.0
+}
+
+fn usually() -> f32 {
+    FRAME_RATES[0]
 }
 
 impl Default for Film {
     fn default() -> Film {
-        Film { length: 5.0, camera: vec![], light: vec![] }
+        Film { length: 5.0, camera: vec![], light: vec![], ease: smooth(), fps: usually() }
     }
 }
 
-/// A smooth way through some numbers at some times: it stands still at both ends, and never goes past what it's between.
-fn curve(keys: &[(f32, f32)], t: f32) -> f32 {
-    through(keys, t, false)
+/// Pictures a second to choose from.
+pub const FRAME_RATES: [f32; 3] = [24.0, 30.0, 60.0];
+
+/// How a film starts and stops, with what they're called.
+pub const EASES: [(f32, &str, &str); 3] = [
+    (0.0, "Even", "The same speed all the way, from the first picture to the last"),
+    (0.6, "Soft", "Eases in and out a little"),
+    (1.0, "Smooth", "Starts and stops gently"),
+];
+
+/// As it's typed: "soft".
+pub fn eased(name: &str) -> Option<f32> {
+    EASES.iter().find(|e| called(e.1) == name).map(|e| e.0)
 }
 
-/// `round`: the end goes on where it began, so it doesn't slow down there.
-fn through(keys: &[(f32, f32)], t: f32, round: bool) -> f32 {
+/// A smooth way through some numbers at some times: it stands still at both ends, and never goes past what it's between.
+fn curve(keys: &[(f32, f32)], t: f32, ease: f32) -> f32 {
+    through(keys, t, false, ease)
+}
+
+/// `round`: the end goes on where it began, so it doesn't slow down there. `ease`: how much of its speed it gives up at the ends.
+fn through(keys: &[(f32, f32)], t: f32, round: bool, ease: f32) -> f32 {
     let (Some(first), Some(last)) = (keys.first(), keys.last()) else { return 0.0 };
     if t <= first.0 {
         return first.1;
@@ -46,7 +75,7 @@ fn through(keys: &[(f32, f32)], t: f32, round: bool) -> f32 {
     let at = |i: usize| {
         let end = i == 0 || i + 1 == keys.len();
         if end && !round {
-            return 0.0;
+            return slope(i.min(keys.len() - 2)) * (1.0 - ease.clamp(0.0, 1.0));
         }
         let (a, b) = if end { (slope(keys.len() - 2), slope(0)) } else { (slope(i - 1), slope(i)) };
         if a * b <= 0.0 { 0.0 } else { 2.0 * a * b / (a + b) }
@@ -68,33 +97,35 @@ fn unwound(of: impl Iterator<Item = (f32, f32)>) -> Vec<(f32, f32)> {
     out
 }
 
-fn curve3(keys: &[(f32, Vec3)], t: f32) -> Vec3 {
-    Vec3::from(std::array::from_fn(|i| curve(&keys.iter().map(|k| (k.0, k.1[i])).collect::<Vec<_>>(), t)))
+fn curve3(keys: &[(f32, Vec3)], t: f32, ease: f32) -> Vec3 {
+    Vec3::from(std::array::from_fn(|i| curve(&keys.iter().map(|k| (k.0, k.1[i])).collect::<Vec<_>>(), t, ease)))
 }
 
-fn camera(keys: &[(f32, Camera)], t: f32) -> Option<Camera> {
+fn camera(keys: &[(f32, Camera)], t: f32, ease: f32) -> Option<Camera> {
     if let Some(k) = keys.iter().find(|k| k.0 == t) {
         return Some(k.1.clone());
     }
-    let first = &keys.first()?.1;
+    keys.first()?;
     let part = |f: &dyn Fn(&Camera) -> f32| keys.iter().map(|(t, c)| (*t, f(c))).collect::<Vec<_>>();
     let way = |c: &Camera| (c.target - c.eye).normalize_or(Vec3::Y);
     let turns = unwound(keys.iter().map(|(t, c)| (*t, way(c).x.atan2(way(c).y).to_degrees())));
     let round = keys.len() > 2 && keys[0].1.eye.distance(keys[keys.len() - 1].1.eye) < 1e-2 && (turns[0].1 - turns[turns.len() - 1].1).abs() > 359.0;
-    let turn = through(&turns, t, round).to_radians();
-    let tilt = curve(&part(&|c| way(c).z.clamp(-1.0, 1.0).asin()), t);
-    let far = curve(&part(&|c| c.eye.distance(c.target).max(0.01).ln()), t).exp();
+    let turn = through(&turns, t, round, ease).to_radians();
+    let tilt = curve(&part(&|c| way(c).z.clamp(-1.0, 1.0).asin()), t, ease);
+    let far = curve(&part(&|c| c.eye.distance(c.target).max(0.01).ln()), t, ease).exp();
     let way = Vec3::new(turn.sin() * tilt.cos(), turn.cos() * tilt.cos(), tilt.sin());
     let moved = |f: &dyn Fn(&Camera) -> Vec3| keys.windows(2).map(|w| f(&w[0].1).distance(f(&w[1].1))).sum::<f32>();
     let (eye, target) = if moved(&|c| c.target) < moved(&|c| c.eye) * 0.5 {
         // it goes round something, or toward it: that stays where it is in the picture
-        let target = curve3(&keys.iter().map(|(t, c)| (*t, c.target)).collect::<Vec<_>>(), t);
+        let target = curve3(&keys.iter().map(|(t, c)| (*t, c.target)).collect::<Vec<_>>(), t, ease);
         (target - way * far, target)
     } else {
-        let eye = curve3(&keys.iter().map(|(t, c)| (*t, c.eye)).collect::<Vec<_>>(), t);
+        let eye = curve3(&keys.iter().map(|(t, c)| (*t, c.eye)).collect::<Vec<_>>(), t, ease);
         (eye, eye + way * far)
     };
-    Some(Camera { eye, target, fov: curve(&part(&|c| c.fov), t), lens: first.lens, focus: first.focus })
+    // (what's sharp moves like the distance does: by the same part each time; and one that never was set follows the target)
+    let focus = keys.iter().any(|k| k.1.focus.is_some()).then(|| curve(&part(&|c| c.sharp_at().ln()), t, ease).exp());
+    Some(Camera { eye, target, fov: curve(&part(&|c| c.fov), t, ease), lens: curve(&part(&|c| c.lens), t, ease), focus, shape: keys[0].1.shape, cut: keys[0].1.cut })
 }
 
 /// Between two ways a light is set. Off is as dark as can be, so that lights fade.
@@ -128,23 +159,31 @@ fn between(a: &Dial, b: &Dial, t: f32) -> Dial {
             (Some(a), Some(b)) => Some(a.lerp(b, t)),
             (a, b) => a.or(b),
         },
+        // (a shape can't be partly one and partly another: it changes half way)
+        profile: if t < 0.5 { a.profile } else { b.profile },
+        // (each comes as its group has it)
+        group: 0,
     }
 }
 
-fn light(keys: &[(f32, Setup)], t: f32, all: &[u64]) -> Option<Setup> {
+fn light(keys: &[(f32, Setup)], t: f32, all: &[u64], ease: f32) -> Option<Setup> {
     let i = keys.partition_point(|k| k.0 <= t).max(1) - 1;
     let (a, b) = (keys.get(i)?, keys.get(i + 1).unwrap_or(&keys[i]));
     if t <= a.0 || a.0 == b.0 {
         return Some(a.1.clone());
     }
-    let part = |f: &dyn Fn(&Setup) -> f32| curve(&keys.iter().map(|(t, s)| (*t, f(s))).collect::<Vec<_>>(), t);
-    let sun = [curve(&unwound(keys.iter().map(|(t, s)| (*t, s.sun[0]))), t).rem_euclid(360.0), part(&|s| s.sun[1])];
+    let part = |f: &dyn Fn(&Setup) -> f32| curve(&keys.iter().map(|(t, s)| (*t, f(s))).collect::<Vec<_>>(), t, ease);
+    let sun = [curve(&unwound(keys.iter().map(|(t, s)| (*t, s.sun[0]))), t, ease).rem_euclid(360.0), part(&|s| s.sun[1])];
     let u = ((t - a.0) / (b.0 - a.0)).clamp(0.0, 1.0);
     let u = u * u * (3.0 - 2.0 * u);
     let mut out = Setup { sun, brighter: part(&|s| s.brighter), haze: part(&|s| s.haze).max(0.0), ..a.1.clone() };
     out.lamps = a.1.lamps || b.1.lamps;
-    // with all of them off, each one is
-    let of = |s: &Setup, d: Dial| Dial { on: d.on && s.lamps, ..d };
+    // with all of them off, each one is; and each as its group is, as groups can't be mixed
+    let of = |s: &Setup, d: Dial| {
+        let d = s.dials.in_group(&d);
+        Dial { on: d.on && s.lamps, ..d }
+    };
+    out.dials.groups.clear();
     let keys: HashSet<u64> = a.1.dials.set.keys().chain(b.1.dials.set.keys()).copied().chain(all.iter().copied().filter(|_| a.1.lamps != b.1.lamps)).collect();
     for k in keys {
         let get = |s: &Setup| of(s, s.dials.set.get(&k).copied().unwrap_or_default());
@@ -190,6 +229,8 @@ impl Sane for Film {
         let at = |t: f32| (0.0..=LONGEST).contains(&t);
         let camera = |c: &Camera| c.eye.to_array().into_iter().chain(c.target.to_array()).chain([c.fov, c.lens]).chain(c.focus).all(usual);
         (SHORTEST..=LONGEST).contains(&self.length)
+            && (0.0..=1.0).contains(&self.ease)
+            && (1.0..=120.0).contains(&self.fps)
             && self.camera.len().max(self.light.len()) <= MOST_LISTED
             && self.camera.iter().all(|(t, c)| at(*t) && camera(c))
             && self.light.iter().all(|(t, s)| at(*t) && s.sane())
@@ -198,19 +239,19 @@ impl Sane for Film {
 
 impl Film {
     pub fn camera_at(&self, t: f32) -> Option<Camera> {
-        camera(&self.camera, t)
+        camera(&self.camera, t, self.ease)
     }
 
     /// The same, with every light as it came: what a film is exposed for, so that a lamp turned down gets darker and dusk
     /// doesn't.
     pub fn plain_at(&self, t: f32, all: &[u64]) -> Option<Setup> {
         let plain: Vec<_> = self.light.iter().map(|(t, s)| (*t, Setup { dials: Default::default(), haze: 0.0, ..s.clone() })).collect();
-        light(&plain, t, all)
+        light(&plain, t, all, self.ease)
     }
 
     /// `all`: the model's own lights.
     pub fn light_at(&self, t: f32, all: &[u64]) -> Option<Setup> {
-        light(&self.light, t, all)
+        light(&self.light, t, all, self.ease)
     }
 
     pub fn put_camera(&mut self, t: f32, c: Camera) {
@@ -241,6 +282,30 @@ impl Film {
         self.camera.iter_mut().for_each(|k| k.0 *= by);
         self.light.iter_mut().for_each(|k| k.0 *= by);
         self.length = to;
+    }
+
+    /// Everything stands still for a while from a moment, and what comes after waits that much longer. Not if it would
+    /// make the film too long.
+    pub fn hold(&mut self, at: f32, by: f32, all: &[u64]) -> bool {
+        let at = at.clamp(0.0, self.length);
+        if by <= 0.0 || self.length + by > LONGEST {
+            return false;
+        }
+        let (camera, light) = (self.camera_at(at), self.light_at(at, all));
+        // (a point that's here already is the start of the hold)
+        let later = |t: &f32| *t > at + SAME;
+        self.camera.iter_mut().filter(|k| later(&k.0)).for_each(|k| k.0 += by);
+        self.light.iter_mut().filter(|k| later(&k.0)).for_each(|k| k.0 += by);
+        self.length += by;
+        if let Some(c) = camera {
+            self.put_camera(at, c.clone());
+            self.put_camera(at + by, c);
+        }
+        if let Some(s) = light {
+            self.put_light(at, s.clone());
+            self.put_light(at + by, s);
+        }
+        true
     }
 
     /// From one camera through a move, over the whole film. `open`: how far one can go from a place in a direction, so that
@@ -360,20 +425,48 @@ mod tests {
     use super::*;
 
     fn cam(eye: [f32; 3], target: [f32; 3]) -> Camera {
-        Camera { eye: eye.into(), target: target.into(), fov: 40.0, lens: 0.0, focus: None }
+        Camera { eye: eye.into(), target: target.into(), fov: 40.0, lens: 0.0, focus: None, shape: Default::default(), cut: None }
     }
 
     #[test]
     fn a_curve_goes_through_its_points_and_never_past_them() {
         let k = [(0.0, 0.0), (1.0, 1.0), (3.0, 1.2), (4.0, 5.0)];
         for p in k {
-            assert!((curve(&k, p.0) - p.1).abs() < 1e-5);
+            assert!((curve(&k, p.0, 1.0) - p.1).abs() < 1e-5);
         }
-        let all: Vec<f32> = (0..=400).map(|i| curve(&k, i as f32 * 0.01)).collect();
+        let all: Vec<f32> = (0..=400).map(|i| curve(&k, i as f32 * 0.01, 1.0)).collect();
         assert!(all.windows(2).all(|w| w[1] >= w[0] - 1e-5));
         // from a standstill, to a standstill
-        assert!(curve(&[(0.0, 0.0), (1.0, 1.0)], 0.02) < 0.002 && curve(&[(0.0, 0.0), (1.0, 1.0)], 0.98) > 0.998);
-        assert!((curve(&unwound([(0.0, 350.0), (1.0, 10.0)].into_iter()), 0.5) - 360.0).abs() < 1e-3);
+        assert!(curve(&[(0.0, 0.0), (1.0, 1.0)], 0.02, 1.0) < 0.002 && curve(&[(0.0, 0.0), (1.0, 1.0)], 0.98, 1.0) > 0.998);
+        assert!((curve(&unwound([(0.0, 350.0), (1.0, 10.0)].into_iter()), 0.5, 1.0) - 360.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn what_is_sharp_and_how_blurred_goes_through_a_film() {
+        let mut a = cam([0.0, -4.0, 1.5], [0.0, 0.0, 1.5]);
+        let mut b = cam([0.0, -4.0, 1.5], [0.0, 0.0, 1.5]);
+        // (not set anywhere: sharp where it looks, as before)
+        let mut f = Film::default();
+        f.put_camera(0.0, a.clone());
+        f.put_camera(4.0, b.clone());
+        assert!(f.camera_at(2.0).unwrap().focus.is_none() && f.camera_at(2.0).unwrap().lens == 0.0);
+        // sharp up close, then far away, and blurrier by then
+        a.focus_on(2.0);
+        b.focus_on(8.0);
+        b.set_blur(1.0);
+        let mut f = Film::default();
+        f.put_camera(0.0, a.clone());
+        f.put_camera(4.0, b.clone());
+        let (start, middle, end) = (f.camera_at(0.0).unwrap(), f.camera_at(2.0).unwrap(), f.camera_at(4.0).unwrap());
+        assert!(start == a && end == b);
+        assert!((middle.focus.unwrap() - 4.0).abs() < 0.01 && middle.lens > 0.0 && middle.lens < end.lens, "{middle:?}");
+        // (a camera that's never been given one is sharp at its target, and follows it)
+        let mut c = cam([0.0, -4.0, 1.5], [0.0, 0.0, 1.5]);
+        c.focus_on(8.0);
+        let mut f = Film::default();
+        f.put_camera(0.0, cam([0.0, -4.0, 1.5], [0.0, 0.0, 1.5]));
+        f.put_camera(4.0, c);
+        assert!((f.camera_at(2.0).unwrap().focus.unwrap() - 5.66).abs() < 0.05);
     }
 
     #[test]
@@ -416,7 +509,7 @@ mod tests {
         lit.dials.own.push(own.clone());
         let mut after = lit.clone();
         after.dials.own[0].at = Vec3::X * 2.0;
-        let f = Film { length: 4.0, camera: vec![], light: vec![(0.0, dark.clone()), (2.0, lit.clone()), (4.0, after)] };
+        let f = Film { length: 4.0, camera: vec![], light: vec![(0.0, dark.clone()), (2.0, lit.clone()), (4.0, after)], ..Default::default() };
         assert_eq!(f.light_at(0.0, &[5]), Some(dark));
         let half = f.light_at(1.0, &[5]).unwrap();
         let lamp = half.dials.set[&5];
@@ -440,5 +533,66 @@ mod tests {
         f.put_light(10.01, Setup::default());
         f.put_light(4.0, Setup::default());
         assert!(f.light.len() == 7 && f.light.windows(2).all(|w| w[0].0 < w[1].0));
+    }
+
+    #[test]
+    fn a_film_eases_in_and_out_as_much_as_it_is_told_to() {
+        let k = [(0.0, 0.0), (2.0, 1.0)];
+        let speed = |ease: f32, t: f32| (curve(&k, t + 0.01, ease) - curve(&k, t, ease)) / 0.01;
+        // smooth: standing still at both ends, quick in the middle; even: the same all the way
+        assert!(speed(1.0, 0.0) < 0.01 && speed(1.0, 1.99) < 0.01 && speed(1.0, 1.0) > 0.7);
+        assert!((speed(0.0, 0.0) - 0.5).abs() < 0.01 && (speed(0.0, 1.0) - 0.5).abs() < 0.01 && (speed(0.0, 1.98) - 0.5).abs() < 0.01);
+        let soft = speed(0.6, 0.0);
+        assert!(soft > 0.1 && soft < 0.4);
+        // it still goes from one to the other, and never past
+        for e in [0.0, 0.6, 1.0] {
+            assert!(curve(&k, 0.0, e).abs() < 1e-6 && (curve(&k, 2.0, e) - 1.0).abs() < 1e-6);
+            assert!((0..=200).map(|i| curve(&k, i as f32 * 0.01, e)).collect::<Vec<_>>().windows(2).all(|w| w[1] >= w[0] - 1e-5));
+        }
+        // and for a camera: by the film's own setting
+        let c = cam([0.0, -4.0, 1.5], [0.0, 0.0, 1.0]);
+        let mut f = Film::default();
+        f.go(c, Move::TrackRight, |_, _| f32::MAX);
+        let first = |f: &Film| f.camera_at(0.05).unwrap().eye.distance(f.camera_at(0.0).unwrap().eye);
+        let smooth = first(&f);
+        f.ease = 0.0;
+        assert!(first(&f) > smooth * 10.0);
+        assert_eq!(eased("even"), Some(0.0));
+        assert_eq!(eased("smooth"), Some(1.0));
+        assert_eq!(eased("fast"), None);
+    }
+
+    #[test]
+    fn a_hold_keeps_the_camera_still_and_the_rest_waits() {
+        let c = cam([0.0, -4.0, 1.5], [0.0, 0.0, 1.0]);
+        let mut f = Film::default();
+        f.go(c, Move::TrackRight, |_, _| f32::MAX);
+        let (start, end) = (f.camera[0].1.clone(), f.camera[1].1.clone());
+        let there = f.camera_at(2.0).unwrap();
+        assert!(f.hold(2.0, 1.5, &[]) && f.length == 6.5);
+        // still for the beat, then on to where it was going, a beat later
+        for t in [2.0, 2.4, 3.0, 3.5] {
+            assert!(f.camera_at(t).unwrap().eye.distance(there.eye) < 1e-4, "{t}");
+        }
+        assert!(f.camera_at(2.0).unwrap().eye.distance(f.camera_at(3.5).unwrap().eye) < 1e-4);
+        assert!(f.camera_at(0.0).unwrap().eye == start.eye && f.camera_at(6.5).unwrap().eye == end.eye);
+        assert!(f.camera_at(5.0).unwrap().eye.x < end.eye.x && f.camera_at(1.0).unwrap().eye.x > start.eye.x);
+        assert!(f.camera.windows(2).all(|w| w[0].0 < w[1].0) && f.sane());
+        // not for as long as a film can be
+        assert!(!f.hold(1.0, LONGEST, &[]) && f.length == 6.5);
+        // lights wait too
+        let mut d = Film::default();
+        d.day(&Setup::default());
+        let noon = d.light_at(1.3, &[]).unwrap().sun;
+        assert!(d.hold(1.3, 1.0, &[]) && d.length == 6.0 && d.light_at(2.0, &[]).unwrap().sun == noon && d.light.last().unwrap().0 == 6.0);
+    }
+
+    #[test]
+    fn old_films_read_as_they_were() {
+        let old = r#"{"length":4.0,"camera":[],"light":[]}"#;
+        let f: Film = serde_json::from_str(old).unwrap();
+        assert!(f.length == 4.0 && f.ease == 1.0 && f.fps == 24.0 && f.sane());
+        let back: Film = serde_json::from_str(&serde_json::to_string(&Film { fps: 30.0, ease: 0.6, ..f }).unwrap()).unwrap();
+        assert!(back.fps == 30.0 && back.ease == 0.6);
     }
 }

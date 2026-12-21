@@ -21,7 +21,7 @@ const STILL_FOR: Duration = Duration::from_millis(180);
 /// While the view changes, pictures are this many times smaller each way and of this many samples; at rest, of these.
 const QUICK_SHRINK: u32 = 3;
 const SAMPLES_ON_THE_MOVE: u32 = 2;
-const SAMPLES_AT_REST: u32 = 192;
+pub(super) const SAMPLES_AT_REST: u32 = 192;
 /// How long to wait before looking whether the view has settled.
 const LOOK_AGAIN: Duration = Duration::from_millis(200);
 
@@ -44,7 +44,8 @@ impl App {
             return false;
         }
         if self.saving() {
-            return self.picture.is_none();
+            // (what's on the screen is the picture being saved; once something is changed meanwhile, the sketch shows it)
+            return self.picture.is_none() || self.changed.is_some();
         }
         self.sketch || self.reel.playing.is_some() || self.picture.is_none() || self.shown.as_ref() != Some(&self.screen_camera(space))
     }
@@ -55,7 +56,7 @@ impl App {
         // how light it is outside, near enough
         let up = ((self.sun[1] + 12.0) / 22.0).clamp(0.0, 1.0);
         let day = Vec3::new(0.2, 0.25, 0.4).lerp(Vec3::ONE, up * up * (3.0 - 2.0 * up)) * (self.brighter * 0.5).exp2();
-        let dial = |key: u64| self.dials.set.get(&key).copied().unwrap_or_default();
+        let dial = |key: u64| self.dials.in_group(&self.dials.set.get(&key).copied().unwrap_or_default());
         let shines = |d: &Dial| self.lamps && d.on;
         let lit = s.fixtures.iter().map(|f| {
             let d = dial(f.key);
@@ -63,9 +64,9 @@ impl App {
             [c.x, c.y, c.z, f32::from(shines(&d))]
         });
         let found = s.fixtures.iter().filter(|f| !is_flame(&f.name)).map(|f| ((f.lo + f.hi) * 0.5, dial(f.key)));
-        let own = self.dials.own.iter().map(|o| (o.at, o.dial));
+        let own = self.dials.own.iter().map(|o| (o.at, self.dials.in_group(&o.dial)));
         let lamps = own.chain(found).filter(|l| shines(&l.1)).map(|(at, d)| lamp_toward(at, &d)).take(sketch::LAMPS).collect();
-        let look = Look { eye: lens.eye, fwd: lens.fwd, right: lens.right, up: lens.up, day, lamps, lit: lit.take(sketch::LIT).collect() };
+        let look = Look { eye: lens.eye, fwd: lens.fwd, right: lens.right, up: lens.up, flat: lens.flat, cut: self.camera.cut.map_or([0.0, 0.0, 0.0, 1.0], |c| [c.toward.x, c.toward.y, c.toward.z, c.at]), day, lamps, lit: lit.take(sketch::LIT).collect() };
         let (pen, mesh, thick) = (self.pen.clone(), s.sketch.clone(), ui.ctx().pixels_per_point() * 1.3);
         let draw = eframe::egui_glow::CallbackFn::new(move |info, painter| {
             use eframe::glow::HasContext;
@@ -163,12 +164,15 @@ impl App {
             }
         }
         self.rendering(ui, space);
+        self.saving_note(ui, space);
         if !self.saving() && self.reel.playing.is_none() {
             if !self.pull(ui, &r, space) {
                 self.look_around(ui, &r, frame);
             }
             // on the Materials page a click picks a surface to change; otherwise it's for the lights
-            if self.tab == 2 {
+            if self.click == Click::Focus {
+                self.pick_focus(ui, &r, space);
+            } else if self.tab == 2 {
                 self.pick_material(ui, &r, space);
             } else {
                 self.lights(ui, &r, space);
@@ -193,6 +197,7 @@ impl App {
                 Click::Aim => "Click what it should shine on",
                 Click::Panel => "Drag out a rectangle on a wall, a ceiling or the floor",
                 Click::Add => "Click what the new spotlight should shine on",
+                Click::Focus => "Click what should be sharp",
             };
             let shown = ui.ctx().animate_bool_with_time(egui::Id::unique("how to look round"), !self.knows || keys || self.click != Click::Look || materials, 0.4);
             if shown > 0.0 {
@@ -205,24 +210,61 @@ impl App {
     }
 
     /// In a corner of the picture while the one to look at is still being drawn: that it is, and how far it has come.
-    fn rendering(&self, ui: &mut egui::Ui, space: egui::Rect) {
+    /// Clicked, it stops there: the picture is kept as it is, until something changes.
+    fn rendering(&mut self, ui: &mut egui::Ui, space: egui::Rect) {
         let on = self.refining.filter(|_| !self.saving() && !self.sketch && self.reel.playing.is_none());
         let shown = ui.ctx().animate_bool_with_time(egui::Id::unique("rendering"), on.is_some(), 0.25);
         if shown <= 0.0 {
             return;
         }
         let done = on.unwrap_or(1.0);
-        let words = format!("Rendering {:.0}%", done * 100.0);
+        // (the same size either way, so it doesn't jump under the pointer)
+        let hover = on.is_some() && ui.rect_contains_pointer(self.rendering_at.unwrap_or(egui::Rect::NOTHING));
+        let words = if hover { format!("Stop at {:.0}%", done * 100.0) } else { format!("Rendering {:.0}%", done * 100.0) };
         let text = ui.painter().layout_no_wrap(words.clone(), egui::FontId::proportional(14.0), Color32::WHITE.gamma_multiply(shown));
         let size = egui::vec2(text.size().x + 50.0, 34.0);
         let at = egui::Rect::from_min_size(egui::pos2(space.max.x - 14.0 - size.x, space.min.y + 14.0), size);
-        ui.painter().rect_filled(at, 17.0, style::NIGHT.gamma_multiply(0.85 * shown));
+        self.rendering_at = Some(at);
+        ui.painter().rect_filled(at, 17.0, style::NIGHT.gamma_multiply(if hover { shown } else { 0.85 * shown }));
         let spin = egui::Rect::from_center_size(egui::pos2(at.min.x + 20.0, at.center().y), egui::vec2(16.0, 16.0));
         ui.put(spin, egui::Spinner::new().size(16.0).color(style::SUN.gamma_multiply(shown)));
         ui.painter().galley(egui::pos2(at.min.x + 36.0, at.center().y - text.size().y * 0.5), text, Color32::WHITE);
         // (told to a screen reader once, as it starts, and not at every step)
-        let r = ui.interact(at, egui::Id::unique("rendering words"), Sense::hover());
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, words.as_str()));
+        let r = ui.interact(at, egui::Id::unique("rendering words"), if on.is_some() { Sense::click() } else { Sense::hover() });
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, words.as_str()));
+        let r = style::says(r.on_hover_cursor(egui::CursorIcon::PointingHand), "Keep the picture as it is now. It starts again when something changes.");
+        if r.clicked() && on.is_some() {
+            self.stop_refining();
+        }
+    }
+
+    /// The picture on the screen is good enough: no more samples, and it isn't asked for again until something changes.
+    pub(super) fn stop_refining(&mut self) {
+        if self.refining.take().is_some() {
+            let _ = self.ask.send(Ask::Stop);
+        }
+    }
+
+    /// While something is being saved, and something was changed meanwhile: where to see it, and when.
+    fn saving_note(&self, ui: &mut egui::Ui, space: egui::Rect) {
+        let on = self.saving() && self.changed.is_some();
+        let shown = ui.ctx().animate_bool_with_time(egui::Id::unique("changed while saving"), on, 0.25);
+        if shown <= 0.0 {
+            return;
+        }
+        let words = "Your changes show properly when it's saved";
+        let text = ui.painter().layout_no_wrap(words.into(), egui::FontId::proportional(14.0), Color32::WHITE.gamma_multiply(shown));
+        let size = egui::vec2(text.size().x + 32.0, 34.0);
+        let at = egui::Rect::from_min_size(egui::pos2(space.max.x - 14.0 - size.x, space.min.y + 14.0), size);
+        ui.painter().rect_filled(at, 17.0, style::NIGHT.gamma_multiply(0.85 * shown));
+        ui.painter().galley(egui::pos2(at.min.x + 16.0, at.center().y - text.size().y * 0.5), text, Color32::WHITE);
+        let r = ui.interact(at, egui::Id::unique("changed while saving words"), Sense::hover());
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, words));
+    }
+
+    /// How long the picture on the screen may take to get as good as it will, if that's limited.
+    pub(super) fn live_seconds(&self) -> Option<f32> {
+        (self.desk.live_seconds > 0).then_some(self.desk.live_seconds as f32)
     }
 
     /// Asks for a new picture when something changed: quick ones while it changes, then one that is left to get better.
@@ -250,7 +292,7 @@ impl App {
         if !(about && (!settled || self.sketch)) {
             let size = if settled { full } else { full.map(|s| s.div_ceil(QUICK_SHRINK)) };
             let plain = if self.reel.on { self.reel.film.plain_at(self.reel.at, &self.fixtures()).map(|s| s.dials) } else { None }.unwrap_or_default();
-            let w = Wish { camera: camera.clone(), light: self.light(), lamps: self.dials.clone(), plain, coats: self.coats.clone(), post: self.post, ceiling: self.ceiling, gain: self.brighter.exp2(), size, samples: if settled { SAMPLES_AT_REST } else { SAMPLES_ON_THE_MOVE }, moving: !settled, save: None };
+            let w = Wish { camera: camera.clone(), light: self.light(), lamps: self.dials.clone(), plain, coats: self.coats.clone(), post: self.post.clone(), ceiling: self.ceiling, gain: self.brighter.exp2(), size, dpi: None, samples: if settled { self.desk.live_samples } else { SAMPLES_ON_THE_MOVE }, seconds: self.live_seconds().filter(|_| settled), moving: !settled, save: None };
             let _ = self.ask.send(Ask::Draw(Box::new(w)));
             (self.asked, self.refining) = (Some(camera), settled.then_some(0.0));
         }
@@ -266,5 +308,109 @@ impl App {
         } else {
             ctx.request_repaint_after(LOOK_AGAIN);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::studio::Tell;
+    use crate::style;
+    use std::sync::mpsc::channel;
+    use std::time::Instant;
+
+    /// An app that isn't connected to a drawing thread: what it asks for is what comes down `asks`.
+    fn quiet() -> (App, std::sync::mpsc::Receiver<Ask>, std::sync::mpsc::Sender<Tell>) {
+        let ctx = egui::Context::default();
+        style::dress(&ctx);
+        let (ask, asks) = channel();
+        let (tell, told) = channel();
+        (App::new(&ctx, ask, told), asks, tell)
+    }
+
+    fn wishes(asks: &std::sync::mpsc::Receiver<Ask>) -> Vec<Wish> {
+        asks.try_iter().filter_map(|a| if let Ask::Draw(w) = a { Some(*w) } else { None }).collect()
+    }
+
+    const SPACE: egui::Rect = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(800.0, 450.0));
+
+    #[test]
+    fn the_live_picture_is_asked_for_with_the_limits_that_are_set() {
+        let (mut app, asks, _) = quiet();
+        let ctx = egui::Context::default();
+        app.name = Some("room".into());
+        // as it always was
+        app.touch(false);
+        app.keep_drawing(&ctx, SPACE);
+        let w = wishes(&asks);
+        assert!(w.len() == 1 && w[0].samples == SAMPLES_AT_REST && w[0].seconds.is_none() && w[0].save.is_none());
+        // 15 samples and 8 seconds
+        (app.desk.live_samples, app.desk.live_seconds) = (15, 8);
+        app.touch(false);
+        app.keep_drawing(&ctx, SPACE);
+        let w = wishes(&asks);
+        assert!(w.len() == 1 && w[0].samples == 15 && w[0].seconds == Some(8.0));
+        // while the view is dragged about it's quick, whatever is set
+        app.touch(true);
+        app.keep_drawing(&ctx, SPACE);
+        let w = wishes(&asks);
+        assert!(w.len() == 1 && w[0].samples == SAMPLES_ON_THE_MOVE && w[0].seconds.is_none() && w[0].moving);
+    }
+
+    #[test]
+    fn nothing_is_asked_while_saving_and_what_changed_is_drawn_when_it_is_done() {
+        let (mut app, asks, tell) = quiet();
+        let ctx = egui::Context::default();
+        app.name = Some("room".into());
+        app.desk.live_samples = 15;
+        app.progress = Some((0, 32, Instant::now()));
+        // the panels can be used: things change, and nothing is sent that could stop or replace the save
+        app.post.bloom = 0.5;
+        app.touch(true);
+        app.keep_drawing(&ctx, SPACE);
+        assert!(asks.try_recv().is_err() && app.changed.is_some() && app.saving());
+        // it's done
+        tell.send(Tell::Saved("a.png".into())).unwrap();
+        app.listen(&ctx);
+        assert!(!app.saving());
+        app.keep_drawing(&ctx, SPACE);
+        let w = wishes(&asks);
+        assert!(w.len() == 1 && w[0].post.bloom == 0.5 && w[0].samples == 15);
+        // so it is when the save is stopped
+        app.progress = Some((0, 32, Instant::now()));
+        app.touch(false);
+        app.keep_drawing(&ctx, SPACE);
+        assert!(asks.try_recv().is_err());
+        tell.send(Tell::Stopped).unwrap();
+        app.listen(&ctx);
+        app.keep_drawing(&ctx, SPACE);
+        assert_eq!(wishes(&asks).len(), 1);
+    }
+
+    #[test]
+    fn the_live_picture_can_be_stopped_where_it_is() {
+        let (mut app, asks, tell) = quiet();
+        let ctx = egui::Context::default();
+        app.name = Some("room".into());
+        app.touch(false);
+        app.keep_drawing(&ctx, SPACE);
+        let camera = wishes(&asks)[0].camera.clone();
+        assert_eq!(app.refining, Some(0.0));
+        app.stop_refining();
+        assert!(matches!(asks.try_recv(), Ok(Ask::Stop)) && app.refining.is_none());
+        // a picture still on its way doesn't bring the sign back, and nothing more is asked for
+        tell.send(Tell::Drawn(image::RgbImage::new(2, 2), camera, 0.4)).unwrap();
+        app.listen(&ctx);
+        app.keep_drawing(&ctx, SPACE);
+        assert!(app.refining.is_none() && asks.try_recv().is_err());
+        // stopping again does nothing
+        app.stop_refining();
+        assert!(asks.try_recv().is_err());
+        // until something changes
+        app.post.bloom = 0.5;
+        app.touch(false);
+        app.keep_drawing(&ctx, SPACE);
+        assert_eq!(wishes(&asks).len(), 1);
+        assert_eq!(app.refining, Some(0.0));
     }
 }

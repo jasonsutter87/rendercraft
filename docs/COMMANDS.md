@@ -1,0 +1,78 @@
+# Commands
+
+Everything RenderCraft can do without a window is a **command**: a small piece of JSON with its name in `cmd` and the rest as what it needs.
+
+```json
+{"cmd": "render_picture", "model": "scene/room.sketchcraft", "view": "Sofa", "save_to": "sofa.png"}
+```
+
+The assistant's tools (`rendercraft mcp`), scripts (`rendercraft run`) and, later, plugins all go through the same commands, so what one can do, all can. The names and arguments are the ones the assistant's tools have always had. Lengths are metres, z is up, y is north.
+
+## The list
+
+```
+rendercraft commands
+```
+
+prints each command with its arguments, what they are for and which are needed. From a script or a plugin, `{"cmd": "commands"}` gives the same as JSON. The commands today:
+
+- `open_model`: opens a model and says its views (the model's, and the ones saved in the window: `"saved": true`), lights, size, a good sun and where it says it is.
+- `render_picture`: draws a picture, of the model said in `"model"` or else the one opened last. It is kept if `save_to` says where (.png or .jpg); add `"image": true` to have a small copy sent back in the answer.
+- `make_film`: starts a film (.mp4 or .gif) and answers at once while it works on.
+- `film_status`, `stop_film`: how far the film is, or give it up (nothing is kept).
+- `wait_film`: for scripts: waits until the film is done.
+- `commands`: the list.
+
+## Size, print and quality
+
+`render_picture` and `make_film` take `size` (`[1920, 1080]`) and `samples`, or `quality`, a name for how clean it is: `draft` (8 samples), `good` (32), `better` (64), `best` (128) or `finest` (512); `samples` wins if both are said. A picture can be up to 8192 pixels across and 36 million in all (a bigger one is made smaller, in its shape, and the answer says so); a film up to 4096 across.
+
+`render_picture` also takes `print`: a sheet to print on (`"A4"`, `"Letter"`, ...; see `commands` for the list), with `landscape` (upright if not said) and `dpi` (300 if not said), in place of `size`. The picture is that many pixels, and a .png or .jpg says its dots an inch, so it prints at the size of the sheet. The answer has the `dpi`. A film has no paper size.
+
+Which graphics card is used is not a command: set `RENDERCRAFT_GPU` to its name (or part of it; `rendercraft gpus` lists them) before RenderCraft starts. If it isn't found the usual one is used.
+
+## Views and focus
+
+`view` takes the name of one of the model's views, or one saved in the window (**My views**), whichever there is, capitals don't matter. A view saved with a blur and a sharp place keeps them. `blur` (0 to 100) and `focus` (metres from the camera) set depth of field: the picture is sharp at `focus` (where the camera looks, if not said) and soft in front and behind, as much as `blur` says. They are in `camera_points` too, and a film moves smoothly from one to the other.
+
+```
+{"cmd": "render_picture", "view": "By the sofa", "blur": 40, "focus": 2.5, "save_to": "sofa-soft.png"}
+```
+
+## Lights, decals and what's saved beside
+
+- A light in `lights` or `add_lights` can take `profile`, a real fitting's shape of light: `"downlight"`, `"spot"`, `"wall_wash"`, the path of an IES file, or `"none"`. It points along `aim`, or straight down.
+- `light_groups` sets lights together: `[{"name": "Reading", "lights": ["Floor lamp", "Table lamp"], "brightness": 1, "colour": "#ffd2a0"}]`. Also `on` and `kelvin`. A group's setting goes on top of each light's own.
+- `decals` lays pictures on surfaces: `[{"picture": "sign.png", "at": [3, 4.5, 1.9], "width": 1.2, "turn": 8}]`. It goes onto the surface nearest `at` (within half a metre), unless `facing` says which way it faces.
+- `backdrop` (`"clear"`, `"#rrggbb"` or a picture) is what shows where the sky would be, and `passes: true` saves the passes beside the picture ("<name> passes.exr", "<name> depth.png", ...).
+- Files these name are read only if they're ordinary files on this computer, of a sensible size. Passes never write over a file that wasn't made in the same run, as with `save_to`.
+
+```
+{"cmd": "render_picture", "time": "night", "add_lights": [{"kind": "spotlight", "at": [3, 4.3, 2.2], "profile": "wall_wash"}], "save_to": "wash.png"}
+```
+
+## Answers and trouble
+
+An answer is a JSON object, for example `render_picture` says `{"message": "Saved sofa.png. The sun is at 120, 35.", "sun": [120, 35], "saved": "sofa.png", "size": [1280, 720]}`. Something that goes wrong is said in plain words, saying what to do about it. A file is never written over unless you say `"replace": true`, and then only if it was made in the same run.
+
+## Scripts
+
+```
+rendercraft run script.jsonl
+rendercraft run -            # commands typed or piped in
+```
+
+One command a line. Blank lines, and lines that start with `//`, are skipped. Each answer is printed as one line of JSON. The first command that goes wrong stops the script with the line number (`line 4: ...`) and a non-zero exit. A film still being made when the script ends is waited for.
+
+An example, that opens a model and saves two pictures:
+
+```
+// two pictures of the room
+{"cmd": "open_model", "model": "scene/room.sketchcraft"}
+{"cmd": "render_picture", "view": "Sofa", "time": "day", "samples": 64, "save_to": "room-day.png"}
+{"cmd": "render_picture", "view": "Sofa", "time": "night", "samples": 64, "save_to": "room-night.png"}
+```
+
+## From an assistant
+
+The MCP tools are the commands (`open_model`, `render_picture`, `make_film`, `film_status`, `stop_film`) and one more, `run`, which takes `{"commands": [ {"cmd": ...}, ... ]}`, does them in order, and answers with the list of answers. It stops at the first one that goes wrong, and says which (`command 2 (make_film) went wrong, after 1 done: ...`). Pictures come back only for a command that says `"image": true`. `wait_film` isn't for it: an assistant asks `film_status`.

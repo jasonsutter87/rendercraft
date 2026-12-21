@@ -8,7 +8,7 @@ use std::sync::mpsc::Receiver;
 use super::desk::Desk;
 use super::App;
 
-const WEBSITE: &str = "https://tryrendercraft.com/";
+use super::about::WEBSITE;
 const REPORT: &str = "https://github.com/jasonsutter87/rendercraft/issues/new";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -24,10 +24,11 @@ pub(super) enum Act {
     Website,
     Updates,
     Report,
+    About,
     Quit,
 }
 
-const ALL: [Act; 12] = [Act::Open, Act::Example, Act::Save, Act::Pano, Act::PanelsBack, Act::Bigger, Act::Smaller, Act::ActualSize, Act::Website, Act::Updates, Act::Report, Act::Quit];
+const ALL: [Act; 13] = [Act::Open, Act::Example, Act::Save, Act::Pano, Act::PanelsBack, Act::Bigger, Act::Smaller, Act::ActualSize, Act::Website, Act::Updates, Act::Report, Act::About, Act::Quit];
 
 impl Act {
     fn id(self) -> String {
@@ -51,6 +52,7 @@ impl Act {
             Act::Website => "RenderCraft website",
             Act::Updates => "Check for updates…",
             Act::Report => "Report a problem…",
+            Act::About => "About RenderCraft",
             Act::Quit => if cfg!(windows) { "Exit" } else { "Quit RenderCraft" },
         }
     }
@@ -127,8 +129,9 @@ impl App {
         let open = self.name.is_some();
         match a {
             Act::Open | Act::Example => idle,
-            Act::Save => open && idle && !self.waiting,
-            Act::Pano => open && idle && !self.waiting && !self.reel.on,
+            // (more can be saved while one is: they wait their turn)
+            Act::Save => open && !self.waiting,
+            Act::Pano => open && !self.waiting && !self.reel.on,
             Act::PanelsBack => open,
             _ => true,
         }
@@ -174,7 +177,7 @@ impl App {
         let mut file: Vec<Option<Act>> = FILE.to_vec();
         file.extend([None, Some(Act::Quit)]);
         let mut help: Vec<Option<Act>> = HELP.to_vec();
-        help.extend([None, Some(Act::Updates)]);
+        help.extend([None, Some(Act::Updates), Some(Act::About)]);
         egui::Panel::top("menu").show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
                 for (title, items) in [("File", &file[..]), ("View", VIEW), ("Help", &help[..])] {
@@ -214,6 +217,7 @@ impl App {
             Act::Website => ctx.open_url(egui::OpenUrl::new_tab(WEBSITE)),
             Act::Report => ctx.open_url(egui::OpenUrl::new_tab(REPORT)),
             Act::Updates => self.look_now(ctx),
+            Act::About => self.about_open = true,
             Act::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
         }
     }
@@ -273,10 +277,8 @@ mod native {
             let menu = Menu::new();
             #[cfg(target_os = "macos")]
             {
-                let about = muda::AboutMetadata { name: Some("RenderCraft".into()), version: Some(env!("CARGO_PKG_VERSION").into()), website: Some(super::WEBSITE.into()), ..Default::default() };
                 let app = Submenu::new("RenderCraft", true);
-                app.append(&PredefinedMenuItem::about(Some("About RenderCraft"), Some(about)))?;
-                app.append(&PredefinedMenuItem::separator())?;
+                fill(&app, &[Some(Act::About), None])?;
                 fill(&app, &[Some(Act::Updates), None])?;
                 let services = PredefinedMenuItem::services(None);
                 let sep = || PredefinedMenuItem::separator();
@@ -300,8 +302,7 @@ mod native {
             {
                 use wgpu::rwh::{HasWindowHandle, RawWindowHandle};
                 fill(&file, &[None, Some(Act::Quit)])?;
-                fill(&help, &[None, Some(Act::Updates)])?;
-                help.append(&PredefinedMenuItem::about(Some("About RenderCraft"), Some(muda::AboutMetadata { name: Some("RenderCraft".into()), version: Some(env!("CARGO_PKG_VERSION").into()), ..Default::default() })))?;
+                fill(&help, &[None, Some(Act::Updates), Some(Act::About)])?;
                 menu.append_items(&[&file, &view, &help])?;
                 let Ok(RawWindowHandle::Win32(h)) = cc.window_handle().map(|h| h.as_raw()) else {
                     return Err(muda::Error::NotInitialized);
