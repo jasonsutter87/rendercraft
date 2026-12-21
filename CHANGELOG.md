@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### New
+- Save several views at once. Under **Views**, **Save several views** lets you tick the views you want and press one button: a folder is asked for once, and each view is saved as a picture named after it, with the progress shown and a **Stop** that keeps the ones already done. Nothing there is written over (a clash gets a number). It is lit as it is now, so set **Day** or **Dusk** first for a before and after. On the command line, `--view all` does the same into a folder. (#40)
 - **Help › About RenderCraft** (on a Mac, **RenderCraft › About RenderCraft**): the version, the links, and a thank-you to everyone who has written code for RenderCraft — read from the project's history when the app is built, so nobody is left off by hand.
 - A model that carries its own sky — an HDRI made in SketchCraft — is lit by it: the light, the reflections and what you see through the windows all come from the picture of the sky. Thanks to @rsiqueira. (#49, #15)
 - A model that brings its own sky (an HDRI) now says so in the **Weather** section, with a **The model's own sky** switch: on, the model's sky lights the scene and the weather buttons step aside; off, the sky and its weather are set here as for any other model. Kept per model. (#50)

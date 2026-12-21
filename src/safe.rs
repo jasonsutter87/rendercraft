@@ -80,6 +80,41 @@ fn make(to: &Path, replace: bool, fill: impl FnOnce(&mut BufWriter<File>) -> Res
     put(&at, to, replace)
 }
 
+/// A view's name as a file name: nothing a disk won't take, nothing it would read as a place or a device.
+fn file_name(of: &str) -> String {
+    let said: String = of.chars().map(|c| if c.is_control() || "/\\:*?\"<>|".contains(c) { '-' } else { c }).collect();
+    let said = said.trim_matches(|c: char| c.is_whitespace() || c == '.');
+    let said: String = said.chars().take(80).collect();
+    let device = said.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let reserved = ["CON", "PRN", "AUX", "NUL"].contains(&device.as_str()) || (device.len() == 4 && (device.starts_with("COM") || device.starts_with("LPT")) && device.ends_with(|c: char| c.is_ascii_digit()));
+    match said.as_str() {
+        "" => "View".into(),
+        _ if reserved => format!("{said} view"),
+        _ => said,
+    }
+}
+
+/// A file name for each view, with its extension, none the same as another (a disk may not tell "Sofa" from "sofa").
+pub fn view_files(views: &[&str], kind: &str) -> Vec<String> {
+    let mut taken: Vec<String> = vec![];
+    views
+        .iter()
+        .map(|v| {
+            let stem = file_name(v);
+            let name = (1..).map(|n| if n == 1 { stem.clone() } else { format!("{stem} {n}") }).find(|c| !taken.contains(&c.to_lowercase())).unwrap_or_default();
+            taken.push(name.to_lowercase());
+            format!("{name}.{kind}")
+        })
+        .collect()
+}
+
+/// Where `name` can go in `dir` without writing over anything: as it is, or with a number before its end.
+pub fn unused(dir: &Path, name: &str) -> PathBuf {
+    let free = |n: &str| dir.join(n).symlink_metadata().is_err();
+    let (stem, kind) = name.rsplit_once('.').unwrap_or((name, ""));
+    (1..).map(|n| if n == 1 { name.to_string() } else { format!("{stem} {n}.{kind}") }).find(|n| free(n)).map_or_else(|| dir.join(name), |n| dir.join(n))
+}
+
 /// Removes what a program that was stopped half way left beside `near`.
 pub fn sweep(near: &Path) {
     let old = |m: std::fs::Metadata| m.is_file() && m.modified().ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > STALE);
@@ -130,6 +165,23 @@ mod tests {
         picture(&p, &to, true).unwrap();
         assert_eq!(std::fs::read(&precious).unwrap(), b"mine");
         assert!(to.symlink_metadata().unwrap().is_file());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn views_get_file_names_that_differ() {
+        let files = view_files(&["Sofa", "sofa", "Kitchen/Dining", "  ", "CON", "a:b?", "Sofa"], "png");
+        assert_eq!(files, ["Sofa.png", "sofa 2.png", "Kitchen-Dining.png", "View.png", "CON view.png", "a-b-.png", "Sofa 3.png"]);
+        assert!(view_files(&[&"x".repeat(500)], "png")[0].len() < 100);
+    }
+
+    #[test]
+    fn nothing_there_is_written_over() {
+        let dir = std::env::temp_dir().join(format!("rendercraft-safe-{}", fresh()));
+        assert_eq!(unused(&dir, "Sofa.png"), dir.join("Sofa.png"));
+        write(&dir.join("Sofa.png"), b"mine").unwrap();
+        write(&dir.join("Sofa 2.png"), b"mine").unwrap();
+        assert_eq!(unused(&dir, "Sofa.png"), dir.join("Sofa 3.png"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

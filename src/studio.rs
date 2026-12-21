@@ -393,6 +393,8 @@ pub enum Ask {
     Film(Box<Take>),
     /// a 360 panorama to save as a web page
     Pano(Box<Pan>),
+    /// several pictures to keep, one after the other (each has somewhere to go)
+    Batch(Vec<Wish>),
     /// never mind the picture that's being saved
     Stop,
     /// a good place for the sun, seen from here
@@ -420,6 +422,8 @@ pub enum Tell {
     /// how far the picture to keep has come
     Saving { done: u32, of: u32 },
     Saved(PathBuf),
+    /// all the pictures of a batch that were kept
+    SavedMany(Vec<PathBuf>),
     Stopped,
     Trouble(String),
 }
@@ -549,6 +553,64 @@ fn hear(ask: Ask, card: &Card, stage: &mut Option<Stage>, wish: &mut Option<Wish
                 Ok(false) => Tell::Stopped,
                 Err(e) => Tell::Trouble(format!("{e:#}")),
             });
+            for ask in then {
+                hear(ask, card, stage, wish, seen, asks, tell);
+            }
+        }
+        Ask::Batch(wishes) => {
+            let Some(s) = stage else { return };
+            let total: u32 = wishes.iter().map(|w| w.samples).sum();
+            let (mut then, mut kept, mut before, mut stopped) = (vec![], vec![], 0, false);
+            for w in &wishes {
+                let (saved, stopped_here) = (std::cell::Cell::new(false), std::cell::Cell::new(false));
+                // (it is one long save to the window: the pictures are counted together)
+                let said = |t: Tell| match t {
+                    Tell::Saving { done, .. } => tell(Tell::Saving { done: before + done, of: total }),
+                    Tell::Saved(_) => {
+                        saved.set(true);
+                        true
+                    }
+                    Tell::Stopped => {
+                        stopped_here.set(true);
+                        true
+                    }
+                    t => tell(t),
+                };
+                match draw(card, s, w, seen, asks, &said) {
+                    Ok(held) => then.extend(held),
+                    Err(e) => {
+                        tell(Tell::Trouble(format!("{e:#}")));
+                        break;
+                    }
+                }
+                // (a stop that came as the picture was finished is for the ones after it)
+                if let Some(at) = then.iter().position(|a| matches!(a, Ask::Stop)) {
+                    then.remove(at);
+                    stopped = true;
+                }
+                loop {
+                    match then_stop(asks, &mut then) {
+                        Some(true) => stopped = true,
+                        Some(false) => continue,
+                        None => break,
+                    }
+                }
+                if saved.get() {
+                    kept.extend(w.save.clone());
+                }
+                if stopped_here.get() || stopped {
+                    tell(Tell::Stopped);
+                    break;
+                }
+                if !saved.get() {
+                    // (the window has gone)
+                    return;
+                }
+                before += w.samples;
+                if kept.len() == wishes.len() {
+                    tell(Tell::SavedMany(std::mem::take(&mut kept)));
+                }
+            }
             for ask in then {
                 hear(ask, card, stage, wish, seen, asks, tell);
             }
@@ -709,6 +771,50 @@ mod tests {
         ask.send(Ask::Stop).unwrap();
         while !matches!(next(), Tell::Stopped) {}
         assert!(!to.exists());
+    }
+
+    /// Several pictures to keep in one go: all of them, counted together, and a stop that keeps what is done.
+    #[test]
+    fn saves_several_pictures_at_once() {
+        let Ok(card) = Card::open() else { return println!("no graphics card here: not tested") };
+        let (tx, told) = std::sync::mpsc::channel();
+        let ask = start(move |t| tx.send(t).is_ok());
+        let next = || loop {
+            match told.recv_timeout(std::time::Duration::from_secs(400)).expect("an answer") {
+                Tell::Small(..) | Tell::Drawn(..) => {}
+                other => break other,
+            }
+        };
+        drop(card);
+        ask.send(Ask::Open("scene/room.sketchcraft".into())).unwrap();
+        let Tell::Opened { views, .. } = next() else { panic!("not opened") };
+        let Tell::Sun(sun) = next() else { panic!("no sun") };
+        let dir = std::env::temp_dir().join(format!("rendercraft-batch-{}", crate::safe::fresh()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wish = |samples, name: &str| Wish { camera: views[0].1.clone(), light: Light { sun, ..Default::default() }, lamps: Dials::default(), plain: Dials::default(), coats: Coats::default(), post: look::Post::default(), ceiling: true, gain: 1.0, size: [64, 36], samples, moving: false, save: Some(dir.join(name)) };
+        ask.send(Ask::Batch(vec![wish(4, "a.png"), wish(4, "b.png"), wish(4, "c.png")])).unwrap();
+        let mut seen = vec![];
+        let kept = loop {
+            match next() {
+                Tell::Saving { done, of } => {
+                    assert_eq!(of, 12);
+                    seen.push(done);
+                }
+                Tell::SavedMany(all) => break all,
+                Tell::Trouble(e) => panic!("{e}"),
+                _ => {}
+            }
+        };
+        assert_eq!(seen, (1..=12).collect::<Vec<_>>());
+        assert_eq!(kept, ["a.png", "b.png", "c.png"].map(|n| dir.join(n)));
+        assert!(kept.iter().all(|k| image::open(k).unwrap().width() == 64));
+        // changing one's mind keeps the ones that are done
+        ask.send(Ask::Batch(vec![wish(2, "d.png"), wish(500, "e.png"), wish(2, "f.png")])).unwrap();
+        while !matches!(next(), Tell::Saving { done: 3, .. }) {}
+        ask.send(Ask::Stop).unwrap();
+        while !matches!(next(), Tell::Stopped) {}
+        assert!(dir.join("d.png").exists() && !dir.join("e.png").exists() && !dir.join("f.png").exists());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Renders the room before and after a few coats, to a folder named by RENDERCRAFT_MATERIALS, to look at by eye.

@@ -1,6 +1,7 @@
 //! Saving a picture or a film, and saying how it went.
 
 use crate::studio::{Ask, Pan, Take, Wish};
+use crate::trace::Camera;
 use crate::style::{self, button, colours, strong, WIDE};
 use crate::trace::Dials;
 use eframe::egui::{self, RichText, Sense};
@@ -57,10 +58,29 @@ impl App {
         let name = self.name.clone().unwrap_or_default();
         if let Some(to) = rfd::FileDialog::new().set_file_name(format!("{name}.png")).add_filter("PNG picture", &["png"]).save_file() {
             let samples = QUALITIES[self.quality].1;
-            let w = Wish { camera: self.camera.clone(), light: self.light(), lamps: self.dials.clone(), plain: Dials::default(), coats: self.coats.clone(), post: self.post, ceiling: self.ceiling, gain: self.brighter.exp2(), size: SIZES[self.size].1, samples, moving: false, save: Some(to) };
+            let w = self.wish_of(self.camera.clone(), to);
             (self.progress, self.note, self.changed) = (Some((0, samples, Instant::now())), None, None);
             let _ = self.ask.send(Ask::Draw(Box::new(w)));
         }
+    }
+
+    /// A picture to keep, as the window has it set, from here.
+    fn wish_of(&self, camera: Camera, to: PathBuf) -> Wish {
+        Wish { camera, light: self.light(), lamps: self.dials.clone(), plain: Dials::default(), coats: self.coats.clone(), post: self.post, ceiling: self.ceiling, gain: self.brighter.exp2(), size: SIZES[self.size].1, samples: QUALITIES[self.quality].1, moving: false, save: Some(to) }
+    }
+
+    /// The ticked views, each as a picture in one folder, named after the view and never over another file; as it is lit now.
+    pub(super) fn save_views(&mut self) {
+        let chosen: Vec<usize> = (0..self.views.len()).filter(|i| self.ticked.get(*i) == Some(&true)).collect();
+        if chosen.is_empty() {
+            return;
+        }
+        let Some(folder) = rfd::FileDialog::new().set_title("Where to put the pictures").pick_folder() else { return };
+        let files = crate::safe::view_files(&chosen.iter().map(|i| self.views[*i].0.as_str()).collect::<Vec<_>>(), "png");
+        let wishes: Vec<Wish> = chosen.iter().zip(files).map(|(i, f)| self.wish_of(self.views[*i].1.clone(), crate::safe::unused(&folder, &f))).collect();
+        let samples = wishes.iter().map(|w| w.samples).sum();
+        (self.progress, self.note, self.changed) = (Some((0, samples, Instant::now())), None, None);
+        let _ = self.ask.send(Ask::Batch(wishes));
     }
 
     /// The height of a saved panorama; it is twice as wide, so it wraps the whole way round.
@@ -89,6 +109,15 @@ impl App {
                 });
                 if button(ui, None, "Show it in its folder", false, Some(WIDE)).clicked() {
                     show_file(to);
+                }
+            }
+            Some(Note::SavedMany(all)) if !all.is_empty() => {
+                ui.horizontal(|ui| {
+                    ui.add(image_of(&self.art.done, 18.0, "Done").tint(c.good));
+                    ui.add(egui::Label::new(RichText::new(if all.len() == 1 { "Saved 1 picture".to_string() } else { format!("Saved {} pictures", all.len()) }).color(c.good)).truncate());
+                });
+                if button(ui, None, "Show them in their folder", false, Some(WIDE)).clicked() {
+                    show_file(&all[0]);
                 }
             }
             Some(Note::Trouble(what)) if self.name.is_some() => {
