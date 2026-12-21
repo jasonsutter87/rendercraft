@@ -27,6 +27,7 @@ mod sun;
 mod surfaces;
 mod trace;
 mod update;
+mod views;
 mod video;
 mod weather;
 mod window;

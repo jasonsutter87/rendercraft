@@ -75,13 +75,15 @@ impl App {
 
     /// The ticked views, each as a picture in one folder, named after the view and never over another file; as it is lit now.
     pub(super) fn save_views(&mut self) {
-        let chosen: Vec<usize> = (0..self.views.len()).filter(|i| self.ticked.get(*i) == Some(&true)).collect();
+        // (the model's views, then the ones saved here)
+        let all: Vec<&(String, Camera)> = self.views.iter().chain(&self.mine).collect();
+        let chosen: Vec<usize> = (0..all.len()).filter(|i| self.ticked.get(*i) == Some(&true)).collect();
         if chosen.is_empty() {
             return;
         }
         let Some(folder) = rfd::FileDialog::new().set_title("Where to put the pictures").pick_folder() else { return };
-        let files = crate::safe::view_files(&chosen.iter().map(|i| self.views[*i].0.as_str()).collect::<Vec<_>>(), "png");
-        let wishes: Vec<Wish> = chosen.iter().zip(files).map(|(i, f)| self.wish_of(self.views[*i].1.clone(), crate::safe::unused(&folder, &f))).collect();
+        let files = crate::safe::view_files(&chosen.iter().map(|i| all[*i].0.as_str()).collect::<Vec<_>>(), "png");
+        let wishes: Vec<Wish> = chosen.iter().zip(files).map(|(i, f)| self.wish_of(all[*i].1.clone(), crate::safe::unused(&folder, &f))).collect();
         let of = wishes.iter().map(|w| w.samples).sum();
         self.enqueue(Job { name: format!("{} pictures", wishes.len()), of, work: Work::Batch(wishes) });
     }
