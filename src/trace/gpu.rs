@@ -24,6 +24,8 @@ pub struct Card {
     /// the first thing that went wrong
     trouble: Arc<Mutex<Option<String>>>,
     pub name: String,
+    /// a CPU stand-in (WARP on Windows, llvmpipe on Linux), not a real graphics card: far slower
+    pub software: bool,
 }
 
 /// A scene in the card's memory.
@@ -170,7 +172,8 @@ impl Card {
         // its loops end. The checks this leaves out cost a good part of the time.
         let module = unsafe { device.create_shader_module_trusted(source, wgpu::ShaderRuntimeChecks::unchecked()) };
         let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("trace"), layout: None, module: &module, entry_point: Some("main"), compilation_options: Default::default(), cache: None });
-        let card = Card { device, queue, pipeline, trouble, name: adapter.get_info().name };
+        let info = adapter.get_info();
+        let card = Card { device, queue, pipeline, trouble, software: info.device_type == wgpu::DeviceType::Cpu, name: info.name };
         card.fine()?;
         Ok(card)
     }

@@ -19,7 +19,8 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { persist-credentials: false }
+        # (the whole history: Help › About thanks everyone who has written code, from it)
+        with: { fetch-depth: 0, persist-credentials: false }
       - name: The tag says the app's own version
         if: github.ref_type == 'tag'
         shell: bash
