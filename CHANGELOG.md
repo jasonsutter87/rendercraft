@@ -5,6 +5,7 @@
 ### New
 - **Help › About RenderCraft** (on a Mac, **RenderCraft › About RenderCraft**): the version, the links, and a thank-you to everyone who has written code for RenderCraft — read from the project's history when the app is built, so nobody is left off by hand.
 - A model that carries its own sky — an HDRI made in SketchCraft — is lit by it: the light, the reflections and what you see through the windows all come from the picture of the sky. Thanks to @rsiqueira. (#49, #15)
+- A model that brings its own sky (an HDRI) now says so in the **Weather** section, with a **The model's own sky** switch: on, the model's sky lights the scene and the weather buttons step aside; off, the sky and its weather are set here as for any other model. Kept per model. (#50)
 
 ### Fixed
 - On Windows the picture is now made with Microsoft's newer shader compiler (DXC), built into the program, instead of the old one Windows has, which got the sky lighting wrong and could hang. (#51)

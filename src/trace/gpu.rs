@@ -27,6 +27,13 @@ pub struct Card {
 }
 
 /// A scene in the card's memory.
+impl Uploaded {
+    /// Whether the model brought its own picture of the sky.
+    pub fn has_sky(&self) -> bool {
+        self.environment.params[0] > 0.0
+    }
+}
+
 pub struct Uploaded {
     environment: Environment,
     tables: [wgpu::Buffer; 5],
@@ -313,17 +320,19 @@ impl Card {
         let fwd = (camera.target - camera.eye).try_normalize().context("the camera is where it's looking")?;
         let right = fwd.cross(if fwd.cross(Vec3::Z).length() < 1e-3 { Vec3::Y } else { Vec3::Z }).normalize();
         let up_ = right.cross(fwd);
+        // (a zero width is the sky drawn here)
+        let sky = if light.map { up.environment.params } else { [0.0; 4] };
         let fixed = vec![
             v4(camera.eye, if shot.pano { -1.0 } else { (camera.fov.to_radians() * 0.5).tan() }),
             v4(fwd, w as f32 / h as f32),
             v4(right, 0.0),
             v4(up_, light.sky),
             v4(light.sun.normalize(), (light.sun_size.to_radians() * 0.5).cos()),
-            v4(if up.environment.params[0] > 0.0 { Vec3::ZERO } else { light.sun_strength }, shot.cap),
+            v4(if sky[0] > 0.0 { Vec3::ZERO } else { light.sun_strength }, shot.cap),
             [light.air, light.haze, shot.time, light.clouds],
         ];
         let lens = [camera.lens, camera.focus.unwrap_or(camera.eye.distance(camera.target)).max(0.01), light.grey, bits(up.triangles)];
-        let fixed = [fixed, vec![lens, [bits(if light.lamps { up.lamps[0].get() } else { 0 }), bits(up.lamps[1].get()), light.dark, bits(if light.lamps { up.bare.get() } else { 0 })], up.environment.params]].concat();
+        let fixed = [fixed, vec![lens, [bits(if light.lamps { up.lamps[0].get() } else { 0 }), bits(up.lamps[1].get()), light.dark, bits(if light.lamps { up.bare.get() } else { 0 })], sky]].concat();
         self.fine()?;
         Ok(Job { card: self, group, params, sums, back, fixed, shot: shot.clone(), samples: 0, pace: 20_000.0 })
     }
@@ -459,6 +468,25 @@ mod tests {
         assert!((measure(0.0, 2.0).z - 2.0 * lit.z).abs() < 0.02);
         assert!(measure(180.0, 1.0).length() < 0.001);
         assert_eq!(measure(0.0, 0.0), Vec3::ZERO);
+    }
+
+    /// With the model's sky set aside (#50), the scene is lit as if it had none: by the sun and the sky drawn here.
+    #[test]
+    fn a_model_sky_set_aside_lights_nothing() {
+        let Ok(card) = Card::open() else { return println!("no graphics card here: not tested") };
+        let data = "Iz9SQURJQU5DRQpGT1JNQVQ9MzItYml0X3JsZV9yZ2JlCgotWSAyICtYIDQKAAAAAAAAgIEAAICBAAAAAAAAAAAAAICBAACAgQAAAAA=";
+        let sky = sketchcraft::model::Hdri { data: data.into(), rotation: 0.0, strength: 1.0 };
+        let wall = [([0.0, -5.0, -5.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0], 0)];
+        let measure = |map, with: Option<&sketchcraft::model::Hdri>| {
+            let camera = Camera { eye: Vec3::X, target: Vec3::ZERO, fov: 20.0, lens: 0.0, focus: None };
+            let wall_mat = Mat { color: Vec3::splat(0.5), rough: 1.0, ..Default::default() };
+            let sun = Light { sun: Vec3::X, sun_strength: Vec3::splat(10.0), map, ..Default::default() };
+            seen_with_sky(&card, vec![wall_mat], &wall, vec![], camera, sun, with)
+        };
+        let (own, aside, none) = (measure(true, Some(&sky)), measure(false, Some(&sky)), measure(true, None));
+        assert!((aside - none).length() < 0.02 * none.length(), "{aside} {none}");
+        // (the map is blue and the drawn sky and sun are not, so they can't be mistaken for each other)
+        assert!(own.z > own.x * 10.0 && none.x > none.z * 0.5, "{own} {none}");
     }
 
     /// A lit sheet looks as bright from below as the light it lets through, and what it lets through it doesn't send back.
