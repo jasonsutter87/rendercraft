@@ -1112,7 +1112,7 @@ mod tests {
         let stage = Stage::open(&card, Path::new("scene/room.sketchcraft"), None).unwrap();
         let camera = stage.views[0].1.clone();
         let (scene, up) = stage.seen(&camera, true);
-        let setup = Setup { sun: [250.0, 22.0], lamps: true, coats: Coats { set: [("oak floor".into(), crate::trace::Coat { ripple: Some(0.6), ..Default::default() })].into() }, ..Default::default() };
+        let setup = Setup { sun: [250.0, 22.0], lamps: true, coats: Coats { set: [("oak floor".into(), crate::trace::Coat { ripple: Some(0.6), ..Default::default() })].into(), ..Default::default() }, ..Default::default() };
         card.recoat(up, scene, &setup.coats).unwrap();
         let light = setup.light();
         let frame = |time: f32| {

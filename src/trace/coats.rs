@@ -5,6 +5,7 @@ use super::{Kind, Mat, GRAIN_TOP};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 /// A coat a person has put on a material: only what they changed is here; the rest stays as the program worked it out.
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
@@ -73,6 +74,57 @@ impl Coat {
 #[derive(Clone, Default, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Coats {
     pub set: HashMap<String, Coat>,
+    /// pictures laid on surfaces
+    #[serde(default)]
+    pub decals: Vec<Decal>,
+}
+
+/// As many decals as a picture can have.
+pub const MOST_DECALS: usize = 16;
+/// A decal's picture is made no bigger than this across.
+const DECAL_PIXELS: u32 = 1024;
+
+/// A picture laid on a surface, like a sign, a logo or a poster. It takes the light there like the surface does, and the
+/// model is left as it was.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Decal {
+    pub picture: PathBuf,
+    /// its middle, on the surface
+    pub at: Vec3,
+    /// which way the surface faces there
+    pub facing: Vec3,
+    /// how wide (metres); as tall as its picture makes it
+    pub width: f32,
+    /// turned so far (degrees), anticlockwise as one faces it
+    pub turn: f32,
+}
+
+impl Decal {
+    pub fn new(picture: PathBuf, at: Vec3, facing: Vec3) -> Decal {
+        Decal { picture, at, facing: facing.normalize_or(Vec3::Z), width: 1.0, turn: 0.0 }
+    }
+
+    /// Across it and up it, as one faces it: each as long as it is, as it's turned.
+    pub fn sides(&self, aspect: f32) -> [Vec3; 2] {
+        let n = self.facing.normalize_or(Vec3::Z);
+        // (upright on a wall; on a floor or a ceiling, its top is to the north)
+        let right = Vec3::Z.cross(n).try_normalize().unwrap_or(Vec3::X);
+        let up = n.cross(right);
+        let (s, c) = self.turn.to_radians().sin_cos();
+        let w = self.width.max(0.01);
+        [(right * c + up * s) * w, (up * c - right * s) * (w / aspect.max(1e-3))]
+    }
+
+    /// Its picture, small enough to send: in sRGB, with what's see-through in it.
+    pub fn read(&self) -> Option<image::RgbaImage> {
+        let p = image::open(&self.picture).ok()?.to_rgba8();
+        let (w, h) = p.dimensions();
+        if w.max(h) <= DECAL_PIXELS {
+            return Some(p);
+        }
+        let k = DECAL_PIXELS as f32 / w.max(h) as f32;
+        Some(image::imageops::resize(&p, ((w as f32 * k) as u32).max(1), ((h as f32 * k) as u32).max(1), image::imageops::FilterType::Triangle))
+    }
 }
 
 impl Coats {
@@ -85,6 +137,19 @@ impl Coats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_decal_lies_upright_on_a_wall_and_turns() {
+        let d = Decal { width: 2.0, ..Decal::new("x.png".into(), Vec3::ZERO, Vec3::Y) };
+        let [u, v] = d.sides(2.0);
+        assert!(u.abs_diff_eq(-Vec3::X * 2.0, 1e-5) && v.abs_diff_eq(Vec3::Z, 1e-5), "{u} {v}");
+        let [u, _] = Decal { turn: 90.0, ..d.clone() }.sides(2.0);
+        assert!(u.abs_diff_eq(Vec3::Z * 2.0, 1e-5), "{u}");
+        // on a floor, the top of it is to the north
+        let [u, v] = Decal::new("x.png".into(), Vec3::ZERO, Vec3::Z).sides(1.0);
+        assert!(u.abs_diff_eq(Vec3::X, 1e-5) && v.abs_diff_eq(Vec3::Y, 1e-5));
+        assert!(d.read().is_none(), "no such picture");
+    }
 
     #[test]
     fn a_coat_changes_only_what_it_names() {

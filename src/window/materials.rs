@@ -2,13 +2,23 @@
 //! way the lights do — click a surface in the picture, or pick it here, then nudge a slider and watch the picture change.
 
 use crate::style::{self, button, hint, strong, WIDE};
-use crate::trace::{Coat, Kind, Mat, GRAIN_TOP};
+use crate::trace::{Coat, Decal, Kind, Mat, GRAIN_TOP, MOST_DECALS};
 use eframe::egui::{self, Align, Color32, RichText};
 use glam::Vec3;
 use super::App;
 use super::lens::Lens;
 use super::lights::linear;
 use super::widgets::{line_edit, slider};
+use std::path::PathBuf;
+
+/// What a click in the picture does with a decal.
+#[derive(Clone, PartialEq, Debug)]
+pub(super) enum DecalClick {
+    /// puts this picture there
+    New(PathBuf),
+    /// moves this one there
+    Move(usize),
+}
 
 /// A list of more materials than this gets a box to search it.
 const MOST_UNSEARCHED: usize = 8;
@@ -60,9 +70,35 @@ impl App {
     /// Over the picture, on the Materials page: the name of the surface under the pointer, and a click to pick it.
     pub(super) fn pick_material(&mut self, ui: &egui::Ui, r: &egui::Response, space: egui::Rect) {
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.paint = None;
+            (self.paint, self.decal_click) = (None, None);
         }
         let lens = Lens::of(&self.camera, space, self.taller(space));
+        if let Some(how) = self.decal_click.clone() {
+            if let Some(p) = r.hover_pos() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+                let words = ui.painter().layout_no_wrap("Click where it goes".into(), strong(13.0), Color32::WHITE);
+                let tag = egui::Rect::from_center_size(p - egui::vec2(0.0, 24.0), words.size() + egui::vec2(16.0, 8.0));
+                ui.painter().rect_filled(tag, 4.0, style::NIGHT);
+                ui.painter().galley(tag.min + egui::vec2(8.0, 4.0), words, Color32::WHITE);
+            }
+            let on = r.clicked().then(|| r.interact_pointer_pos()).flatten().and_then(|p| {
+                let (from, d) = lens.ray_from(p);
+                super::placing::surface(self.seen()?, from, d)
+            });
+            if let Some((at, facing)) = on {
+                match how {
+                    DecalClick::New(picture) => self.coats.decals.push(Decal::new(picture, at, facing)),
+                    DecalClick::Move(i) => {
+                        if let Some(d) = self.coats.decals.get_mut(i) {
+                            (d.at, d.facing) = (at, facing);
+                        }
+                    }
+                }
+                self.decal_click = None;
+                self.touch(false);
+            }
+            return;
+        }
         let at = |p: egui::Pos2| self.seen().and_then(|s| { let (from, d) = lens.ray_from(p); s.material_at(from, d) }.map(str::to_string));
         if let Some(p) = r.hover_pos().filter(|_| !r.dragged()) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -115,11 +151,55 @@ impl App {
         if self.paint.is_none() {
             ui.add_space(6.0);
             hint(ui, "Click a surface in the picture, or a material here, to change it. Double-click to rename it.");
+            self.decal_list(ui);
         }
         if before.is_some() && self.paint.is_some() {
             ui.add_space(6.0);
             ui.separator();
             self.coat_settings(ui);
+        }
+    }
+
+    /// Pictures laid on surfaces: a sign, a logo, a poster. Each can be made bigger, turned, moved or taken away.
+    fn decal_list(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(10.0);
+        ui.label(RichText::new("Decals").font(strong(15.0)));
+        if self.decal_click.is_some() {
+            hint(ui, "Click the surface it goes on. Esc stops.");
+        }
+        let room = self.coats.decals.len() < MOST_DECALS && self.decal_click.is_none();
+        let add = ui.add_enabled_ui(room, |ui| style::says(button(ui, None, "Add a decal", false, Some(WIDE)), "A picture laid on a surface, like a sign, a logo or a poster. Where a PNG is see-through, the surface shows.")).inner;
+        if add.clicked() {
+            if let Some(path) = rfd::FileDialog::new().add_filter("Picture", &["png", "jpg", "jpeg", "webp"]).pick_file() {
+                match image::image_dimensions(&path) {
+                    Ok(_) => self.decal_click = Some(DecalClick::New(path)),
+                    Err(e) => self.note = Some(super::Note::Trouble(format!("{} couldn't be used: {e}", path.display()))),
+                }
+            }
+        }
+        let (mut moving, mut changed, mut gone) = (false, false, None);
+        for (i, d) in self.coats.decals.iter_mut().enumerate() {
+            ui.push_id(("decal", i), |ui| {
+                ui.add_space(6.0);
+                let name = d.picture.file_stem().map_or_else(|| "A picture".to_string(), |s| s.to_string_lossy().into_owned());
+                ui.add(egui::Label::new(RichText::new(name).strong()).truncate());
+                moving |= slider(ui, "Width", &mut d.width, 0.05..=10.0, 0.05, |v| format!("{v:.2} m"));
+                moving |= slider(ui, "Turn", &mut d.turn, -180.0..=180.0, 1.0, |v| format!("{v:.0}°"));
+                ui.horizontal(|ui| {
+                    if button(ui, None, "Move it", false, None).clicked() {
+                        self.decal_click = Some(DecalClick::Move(i));
+                    }
+                    if button(ui, None, "Remove", false, None).clicked() {
+                        (gone, changed) = (Some(i), true);
+                    }
+                });
+            });
+        }
+        if let Some(i) = gone {
+            self.coats.decals.remove(i);
+        }
+        if changed || moving {
+            self.touch(moving && !changed);
         }
     }
 

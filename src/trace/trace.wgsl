@@ -25,6 +25,7 @@ struct Params {
 @group(0) @binding(6) var<storage, read_write> sums: array<vec4f>; // 3 each: light + saw the sky, albedo, normal
 
 @group(0) @binding(7) var<storage, read> environment: array<vec4f>; // radiance + cumulative probability
+@group(0) @binding(8) var<storage, read> decals: array<vec4u>;       // how many; four rows each; their texels (sRGB + alpha)
 
 const PI = 3.14159265358979;
 const TAU = 6.28318530717959;
@@ -169,6 +170,32 @@ fn texel(i: u32, uv: vec2f) -> vec3f {
   let y = min(u32((1.0 - (uv.y - floor(uv.y))) * f32(h)), h - 1u);
   let c = texels[bitcast<u32>(head.x) + y * w + x];
   return vec3f(f32(c.x & 0xffffu), f32(c.x >> 16u), f32(c.y & 0xffffu)) / 65535.0;
+}
+
+// Pictures laid on surfaces: as far as each covers, it's what the surface is coloured. Only the side it faces has it.
+fn decal(s_in: Surf, p: vec3f) -> Surf {
+  var s = s_in;
+  let n = decals[0].x;
+  for (var i = 0u; i < n; i++) {
+    let r0 = decals[1u + 4u * i];
+    let r1 = decals[2u + 4u * i];
+    let r2 = decals[3u + 4u * i];
+    let facing = bitcast<vec3f>(decals[4u + 4u * i].xyz);
+    let off = p - bitcast<vec3f>(r0.xyz);
+    if (abs(dot(off, facing)) > 0.03 || dot(s.n, facing) < 0.5) { continue; }
+    let a = dot(off, bitcast<vec3f>(r1.xyz)) + 0.5;
+    let b = dot(off, bitcast<vec3f>(r2.xyz)) + 0.5;
+    if (a < 0.0 || a >= 1.0 || b < 0.0 || b >= 1.0) { continue; }
+    let x = min(u32(a * f32(r0.w)), r0.w - 1u);
+    let y = min(u32((1.0 - b) * f32(r1.w)), r1.w - 1u);
+    let at = r2.w + y * r0.w + x;
+    let c = unpack4x8unorm(decals[at / 4u][at % 4u]);
+    s.albedo = mix(s.albedo, pow(c.rgb, vec3f(2.2)), c.a);
+    s.metal = mix(s.metal, 0.0, c.a);
+    s.rough = mix(s.rough, 0.5, c.a);
+    s.ns = normalize(mix(s.ns, s.n, c.a));
+  }
+  return s;
 }
 
 fn surface(h: Hit, d: vec3f) -> Surf {
@@ -533,6 +560,7 @@ fn trace(o0: vec3f, d0: vec3f) -> Path {
     }
     if (hit.tri != NONE) {
       s = surface(hit, d);
+      if (decals[0].x > 0u) { s = decal(s, o + d * t); }
       // a section through something solid: the ray crossed the cut and then met the inside of a face, so it is in the
       // thing; what it sees is the cut face, filled in, where it crossed
       let cross_at = (P.cut.w - dot(P.cut.xyz, o)) / dot(P.cut.xyz, d);

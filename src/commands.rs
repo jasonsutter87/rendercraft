@@ -48,6 +48,25 @@ struct LightArg {
     profile: Option<String>,
 }
 
+/// A picture laid on a surface.
+#[derive(Deserialize, Clone, Default)]
+struct DecalArg {
+    picture: String,
+    at: [f32; 3],
+    facing: Option<[f32; 3]>,
+    width: Option<f32>,
+    turn: Option<f32>,
+}
+
+/// The surface nearest a place, if one is within half a metre of it, straight along one of the axes: the place on it, and
+/// which way it faces.
+fn surface_near(s: &Scene, at: Vec3) -> Option<(Vec3, Vec3)> {
+    const NEAR: f32 = 0.5;
+    let near = |n: Vec3| s.bvh.hit(at + n * NEAR, -n).filter(|h| h.0 < NEAR * 2.0).map(|h| ((h.0 - NEAR).abs(), at + n * (NEAR - h.0), n));
+    let axes = [Vec3::X, -Vec3::X, Vec3::Y, -Vec3::Y, Vec3::Z, -Vec3::Z];
+    axes.into_iter().filter_map(near).min_by(|a, b| a.0.total_cmp(&b.0)).map(|h| (h.1, h.2))
+}
+
 /// Lights set together, by their names.
 #[derive(Deserialize, Clone, Default)]
 struct GroupArg {
@@ -105,6 +124,7 @@ struct LightArgs {
     lights: Vec<LightArg>,
     add_lights: Vec<AddArg>,
     light_groups: Vec<GroupArg>,
+    decals: Vec<DecalArg>,
     /// what's behind the model where the sky would be: "sky", "clear", "#rrggbb" or a picture's file
     backdrop: Option<String>,
     /// a saved picture has its passes saved beside it
@@ -316,9 +336,20 @@ fn setup(stage: &Stage, camera: &Camera, ceiling: bool, a: &LightArgs, real: Opt
             colour: g.colour.as_deref().map(colour).transpose()?,
         });
     }
+    ensure!(a.decals.len() <= crate::trace::MOST_DECALS, "not more than {} decals", crate::trace::MOST_DECALS);
+    let mut coats = crate::trace::Coats::default();
+    for d in &a.decals {
+        let (at, facing) = match d.facing {
+            Some(f) => (Vec3::from(d.at), Vec3::from(f).try_normalize().context("a decal's facing is which way it faces, not nothing")?),
+            None => surface_near(scene, Vec3::from(d.at)).with_context(|| format!("there's no surface within half a metre of {:?} for a decal to go on", d.at))?,
+        };
+        let picture = PathBuf::from(&d.picture);
+        ensure!(image::image_dimensions(&picture).is_ok(), "\"{}\" isn't a picture that can be read", d.picture);
+        coats.decals.push(crate::trace::Decal { width: d.width.unwrap_or(1.0).clamp(0.01, 100.0), turn: d.turn.unwrap_or(0.0), ..crate::trace::Decal::new(picture, at, facing) });
+    }
     let backdrop = a.backdrop.as_deref().map(crate::look::Backdrop::parse).transpose().map_err(anyhow::Error::msg)?.unwrap_or_default();
     let post = crate::look::Post { backdrop, passes: a.passes, ..Default::default() };
-    Ok(Setup { sun: [at[0].rem_euclid(360.0), at[1].clamp(sun::NIGHT, 90.0)], brighter: a.brighter.clamp(-8.0, 8.0), haze: a.haze.clamp(0.0, 100.0), lamps: a.lamps.unwrap_or(true), dials, post, ..Default::default() })
+    Ok(Setup { sun: [at[0].rem_euclid(360.0), at[1].clamp(sun::NIGHT, 90.0)], brighter: a.brighter.clamp(-8.0, 8.0), haze: a.haze.clamp(0.0, 100.0), lamps: a.lamps.unwrap_or(true), dials, post, coats, ..Default::default() })
 }
 
 /// A path that's the same however it's written.
@@ -750,6 +781,13 @@ pub fn catalog() -> Value {
             "kind": { "type": "string", "enum": ["bulb", "spotlight", "panel"], "description": "a panel is a glowing rectangle" },
             "at": place("where"), "name": { "type": "string" }, "size": number("how wide a bulb is (metres); a bigger one has softer shadows"), "width": number("of a panel"), "height": number("of a panel"),
         }), &dial]) } },
+        "decals": { "type": "array", "description": "pictures laid on surfaces, like a sign, a logo or a poster (pictures only)", "items": { "type": "object", "required": ["picture", "at"], "properties": {
+            "picture": { "type": "string", "description": "a picture's file; what's see-through in a PNG is left as the surface was" },
+            "at": place("its middle: it goes onto the surface nearest there, within half a metre"),
+            "facing": place("which way it faces, with at right on the surface; if not said, as the nearest surface does"),
+            "width": number("metres across (1 if not said); it's as tall as its picture makes it"),
+            "turn": number("degrees, anticlockwise as one faces it"),
+        } } },
         "light_groups": { "type": "array", "description": "lights set together (a light mix): each group dials all its lights up, down, or to one colour, on top of how each is set", "items": { "type": "object", "required": ["name", "lights"], "properties": {
             "name": { "type": "string" },
             "lights": { "type": "array", "items": { "type": "string" }, "description": "the names of the model's lights (as open_model says) and of added ones" },

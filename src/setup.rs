@@ -147,7 +147,7 @@ mod tests {
         let coat = Coat { name: Some("Oak".into()), rough: Some(0.2), glass: Some(true), color: Some(Vec3::new(0.3, 0.2, 0.1)), ..Default::default() };
         let post = Post { warmth: 0.4, contrast: -0.2, bloom: 0.3, ..Default::default() };
         let weather = Weather { clouds: 0.7, grey: 0.3 };
-        let s = Setup { sun: [250.0, -14.0], brighter: 0.5, haze: 35.0, lamps: true, dials: Dials { set: [(u64::MAX, dial)].into(), own, groups: vec![crate::trace::Group { name: "Ceiling".into(), stops: -1.0, ..Default::default() }] }, names: [(7, "By the door".into())].into(), coats: Coats { set: [("walnut".into(), coat)].into() }, post, weather, drawn_sky: true, place: Place { own: Some(Spot { lat: -23.5, lon: -46.6, north: 15.0 }), file: None, real: true, date: Some(Date { year: 2026, month: 6, day: 21 }), hours: 16.5 } };
+        let s = Setup { sun: [250.0, -14.0], brighter: 0.5, haze: 35.0, lamps: true, dials: Dials { set: [(u64::MAX, dial)].into(), own, groups: vec![crate::trace::Group { name: "Ceiling".into(), stops: -1.0, ..Default::default() }] }, names: [(7, "By the door".into())].into(), coats: Coats { set: [("walnut".into(), coat)].into(), decals: vec![crate::trace::Decal::new("sign.png".into(), Vec3::ONE, Vec3::Y)] }, post, weather, drawn_sky: true, place: Place { own: Some(Spot { lat: -23.5, lon: -46.6, north: 15.0 }), file: None, real: true, date: Some(Date { year: 2026, month: 6, day: 21 }), hours: 16.5 } };
         let at = std::env::temp_dir().join(format!("rendercraft-setup-{}", std::process::id())).join("a.json");
         assert!(read::<Setup>(&at).is_none());
         write(&at, &s).unwrap();

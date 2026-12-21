@@ -2,7 +2,7 @@
 //! screen, and Windows stops one that is busy for 2 seconds). Grown from SketchCraft's pt/gpu.rs.
 
 use super::lights::{self, Dials, Own, MOST_OWN};
-use super::{Camera, Coats, Kind, Lamp, Light, Mat, Scene, Shot, Sums};
+use super::{Camera, Coats, Decal, Kind, Lamp, Light, Mat, Scene, Shot, Sums, MOST_DECALS};
 use anyhow::{bail, ensure, Context, Result};
 use glam::{Vec3, Vec4};
 use std::cell::{Cell, RefCell};
@@ -48,6 +48,8 @@ pub struct Uploaded {
     coats: RefCell<Coats>,
     /// triangles that are made of something else for now: shades with a bulb put in
     shades: RefCell<Vec<usize>>,
+    /// pictures laid on surfaces, and as the shader has them
+    decals: RefCell<(Vec<Decal>, wgpu::Buffer)>,
 }
 
 /// A picture being drawn.
@@ -83,6 +85,29 @@ fn bits(v: u32) -> f32 {
 fn bytes(v: &[[f32; 4]]) -> Vec<u8> {
     v.iter().flatten().flat_map(|x| x.to_bits().to_le_bytes()).collect()
 }
+/// Decals as the shader reads them: how many, then four rows of four for each, then their pictures, a texel (sRGB and
+/// how solid, a byte each) to a number.
+fn decal_rows(of: &[Decal]) -> Vec<u32> {
+    let shown: Vec<(&Decal, image::RgbaImage)> = of.iter().take(MOST_DECALS).filter_map(|d| Some((d, d.read()?))).collect();
+    let mut out = vec![shown.len() as u32, 0, 0, 0];
+    let mut at = (1 + 4 * shown.len()) as u32 * 4;
+    let row = |v: Vec3, w: u32| [v.x.to_bits(), v.y.to_bits(), v.z.to_bits(), w];
+    for (d, p) in &shown {
+        let (w, h) = p.dimensions();
+        // (across and up, so far that a dot with them is -0.5 to 0.5 over the picture)
+        let [u, v] = d.sides(w as f32 / h as f32);
+        out.extend(row(d.at, w));
+        out.extend(row(u / u.length_squared(), h));
+        out.extend(row(v / v.length_squared(), at));
+        out.extend(row(d.facing.normalize_or(Vec3::Z), 0));
+        at += w * h;
+    }
+    for (_, p) in &shown {
+        out.extend(p.pixels().map(|c| u32::from_le_bytes(c.0)));
+    }
+    out
+}
+
 fn v4(v: Vec3, w: f32) -> [f32; 4] {
     [v.x, v.y, v.z, w]
 }
@@ -249,7 +274,7 @@ impl Card {
         let st = wgpu::BufferUsages::STORAGE;
         let tables = [self.buffer(&bytes(&nodes), st)?, self.buffer(&bytes(&tris), st)?, self.buffer(&bytes(&corners), st)?, self.buffer(&bytes(&mats), st)?, self.buffer(&texels, st)?];
         self.fine()?;
-        Ok(Uploaded { environment: environment.clone(), tables, triangles: s.bvh.tris.len() as u32, lamps: [Cell::new(lamps), Cell::new(lamps_at)], bare: Cell::new(0), dials: Default::default(), coats: Default::default(), shades: Default::default() })
+        Ok(Uploaded { environment: environment.clone(), tables, triangles: s.bvh.tris.len() as u32, lamps: [Cell::new(lamps), Cell::new(lamps_at)], bare: Cell::new(0), dials: Default::default(), coats: Default::default(), shades: Default::default(), decals: RefCell::new((vec![], self.buffer(&[0; 16], st)?)) })
     }
 
     /// Puts a person's changed materials over a scene that's already on the card. Only the rows that differ are rewritten,
@@ -272,6 +297,10 @@ impl Card {
                 c.apply(&mut m);
             }
             self.queue.write_buffer(table, i as u64 * 64, &bytes(&mat_rows(&m, places(s))));
+        }
+        if up.decals.borrow().0 != to.decals {
+            let rows: Vec<u8> = decal_rows(&to.decals).iter().flat_map(|x| x.to_le_bytes()).collect();
+            *up.decals.borrow_mut() = (to.decals.clone(), self.buffer(&rows, wgpu::BufferUsages::STORAGE)?);
         }
         *up.coats.borrow_mut() = to.clone();
         self.fine()
@@ -322,7 +351,8 @@ impl Card {
         let sums = make(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
         let back = make(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
         let params = self.buffer(&[0; 208], wgpu::BufferUsages::UNIFORM)?;
-        let parts: Vec<&wgpu::Buffer> = std::iter::once(&params).chain(&up.tables).chain([&sums, &up.environment.pixels]).collect();
+        let decals = up.decals.borrow();
+        let parts: Vec<&wgpu::Buffer> = std::iter::once(&params).chain(&up.tables).chain([&sums, &up.environment.pixels, &decals.1]).collect();
         let entries: Vec<_> = parts.iter().enumerate().map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32, resource: b.as_entire_binding() }).collect();
         let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &self.pipeline.get_bind_group_layout(0), entries: &entries });
 
@@ -556,7 +586,7 @@ mod tests {
             let s = job.sums().unwrap();
             s.light.iter().sum::<Vec3>() / (s.light.len() as f32 * s.samples as f32)
         };
-        let coat = |c: Coat| Coats { set: [("floor".to_string(), c)].into() };
+        let coat = |c: Coat| Coats { set: [("floor".to_string(), c)].into(), ..Default::default() };
         let before = mean(&up);
         card.recoat(&up, &scene, &coat(Coat { color: Some(Vec3::new(1.0, 0.0, 0.0)), glow: Some(6.0), ..Default::default() })).unwrap();
         let red = mean(&up);

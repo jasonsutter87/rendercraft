@@ -7,7 +7,7 @@ mod lights;
 mod profile;
 
 pub use bvh::{Bvh, Tri};
-pub use coats::{Coat, Coats};
+pub use coats::{Coat, Coats, Decal, MOST_DECALS};
 pub use gpu::{Card, Uploaded};
 #[cfg(test)]
 pub use lights::Within;
