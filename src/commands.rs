@@ -87,7 +87,8 @@ struct LightArgs {
 
 #[derive(Deserialize)]
 pub struct PictureArgs {
-    model: PathBuf,
+    /// (the model that's open, if it isn't said)
+    model: Option<PathBuf>,
     #[serde(flatten)]
     camera: CameraArgs,
     #[serde(flatten)]
@@ -343,6 +344,17 @@ impl Studio {
         Ok(())
     }
 
+    /// The model said, or else the one that's open (opened again if its file has changed).
+    fn stage_or_open(&mut self, path: Option<&Path>) -> Result<()> {
+        match path {
+            Some(p) => self.stage(p),
+            None => {
+                let open = self.open.as_ref().map(|o| o.0.clone()).context("no model is open: open_model first, or say which model")?;
+                self.stage(&open)
+            }
+        }
+    }
+
     fn now(&self) -> Result<&Stage> {
         Ok(&self.open.as_ref().context("no model is open")?.2)
     }
@@ -463,7 +475,7 @@ impl Session {
         let made = self.made.clone();
         let want = a.image;
         let (p, sun, saved) = self.with(move |s| {
-            s.stage(&a.model)?;
+            s.stage_or_open(a.model.as_deref())?;
             let (stage, ceiling) = (s.now()?, a.ceiling.unwrap_or(true));
             let camera = camera(stage, &a.camera)?;
             let real = real_sun(stage, &a.date, &a.clock)?;
@@ -557,7 +569,7 @@ const MOST_WORK: u64 = 1_000_000_000_000;
 
 /// A film from what was asked for.
 fn take(s: &mut Studio, a: FilmArgs, to: PathBuf) -> Result<Take> {
-    s.stage(&a.shot.model)?;
+    s.stage_or_open(a.shot.model.as_deref())?;
     let (stage, ceiling) = (s.now()?, a.shot.ceiling.unwrap_or(true));
     let from = camera(stage, &a.shot.camera)?;
     let lit = setup(stage, &from, ceiling, &a.shot.light, real_sun(stage, &a.shot.date, &a.shot.clock)?)?;
@@ -647,6 +659,7 @@ pub fn catalog() -> Value {
         }), &dial]) } },
     });
     let model = json!({ "model": { "type": "string", "description": "the model's file (.sketchcraft, .skp, .fbx or .obj), best as a whole path" } });
+    let model_or_open = json!({ "model": { "type": "string", "description": "the model's file (.sketchcraft, .skp, .fbx or .obj), best as a whole path; if not said, the one opened last" } });
     let real = json!({
         "date": { "type": "string", "description": "for the real sun at the place the model says it is (open_model says if it does): the day, like 2026-06-21 (today if not said). sun said outright wins over it" },
         "clock": { "type": "string", "description": "the time of day for the real sun, like 15:30 (13:00 if not said); a model with no place has no real sun" },
@@ -672,8 +685,8 @@ pub fn catalog() -> Value {
     let save = |what: &str| json!({ "save_to": { "type": "string", "description": what } });
     json!([
         tool("open_model", "Opens a model, and says which views and lights it has, how big it is, where the sun would be good, and where on Earth it says it is (location), if it does.", model.clone(), &["model"], true),
-        tool("render_picture", "Draws a picture of a model and shows it. It's only kept if save_to says where.", join(&[&model, &camera, &light, &real, &out, &save("where to keep it, ending in .png or .jpg")]), &["model"], false),
-        tool("make_film", "Makes a film of a model: the camera moves, the sun goes round, lights change. It works on after it answers.", join(&[&model, &camera, &light, &real, &out, &film, &save("where to put it, ending in .mp4 or .gif")]), &["model", "save_to"], false),
+        tool("render_picture", "Draws a picture of a model and shows it. It's only kept if save_to says where.", join(&[&model_or_open, &camera, &light, &real, &out, &save("where to keep it, ending in .png or .jpg")]), &[], false),
+        tool("make_film", "Makes a film of a model: the camera moves, the sun goes round, lights change. It works on after it answers.", join(&[&model_or_open, &camera, &light, &real, &out, &film, &save("where to put it, ending in .mp4 or .gif")]), &["save_to"], false),
         tool("film_status", "How far the film is.", json!({}), &[], true),
         tool("stop_film", "Stops the film that's being made. Nothing of it is kept.", json!({}), &[], false),
         tool("wait_film", "For scripts: waits until the film being made is done (or stopped), then says how it went.", json!({}), &[], true),
@@ -812,11 +825,15 @@ mod tests {
         let at = |n: &str| dir.join(n).to_string_lossy().into_owned();
         let s = Session::new();
         let room = "scene/room.sketchcraft";
+        // with nothing open, a picture has to say which model
+        let e = s.run_json(json!({ "cmd": "render_picture", "size": [96, 54], "samples": 1 })).unwrap_err().to_string();
+        assert!(e.contains("no model is open"), "{e}");
+        // after that, the one that's open is used if none is said
         let done = s.run_all(vec![
             json!({ "cmd": "open_model", "model": room }),
-            json!({ "cmd": "render_picture", "model": room, "size": [96, 54], "samples": 1, "save_to": at("a.png") }),
+            json!({ "cmd": "render_picture", "size": [96, 54], "samples": 1, "save_to": at("a.png") }),
             json!({ "cmd": "render_picture", "model": room, "size": [96, 54], "samples": 1, "image": true }),
-            json!({ "cmd": "make_film", "model": room, "size": [96, 54], "samples": 1, "seconds": 1, "save_to": at("b.gif") }),
+            json!({ "cmd": "make_film", "size": [96, 54], "samples": 1, "seconds": 1, "save_to": at("b.gif") }),
             json!({ "cmd": "wait_film" }),
         ]).unwrap();
         assert_eq!(done[0]["views"][0]["name"], "Sofa");

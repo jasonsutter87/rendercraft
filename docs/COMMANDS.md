@@ -17,7 +17,7 @@ rendercraft commands
 prints each command with its arguments, what they are for and which are needed. From a script or a plugin, `{"cmd": "commands"}` gives the same as JSON. The commands today:
 
 - `open_model`: opens a model and says its views, lights, size, a good sun and where it says it is.
-- `render_picture`: draws a picture. It is kept if `save_to` says where (.png or .jpg); add `"image": true` to have a small copy sent back in the answer.
+- `render_picture`: draws a picture, of the model said in `"model"` or else the one opened last. It is kept if `save_to` says where (.png or .jpg); add `"image": true` to have a small copy sent back in the answer.
 - `make_film`: starts a film (.mp4 or .gif) and answers at once while it works on.
 - `film_status`, `stop_film`: how far the film is, or give it up (nothing is kept).
 - `wait_film`: for scripts: waits until the film is done.
@@ -41,8 +41,8 @@ An example, that opens a model and saves two pictures:
 ```
 // two pictures of the room
 {"cmd": "open_model", "model": "scene/room.sketchcraft"}
-{"cmd": "render_picture", "model": "scene/room.sketchcraft", "view": "Sofa", "time": "day", "samples": 64, "save_to": "room-day.png"}
-{"cmd": "render_picture", "model": "scene/room.sketchcraft", "view": "Sofa", "time": "night", "samples": 64, "save_to": "room-night.png"}
+{"cmd": "render_picture", "view": "Sofa", "time": "day", "samples": 64, "save_to": "room-day.png"}
+{"cmd": "render_picture", "view": "Sofa", "time": "night", "samples": 64, "save_to": "room-night.png"}
 ```
 
 ## From an assistant
