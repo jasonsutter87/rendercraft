@@ -84,9 +84,29 @@ pub fn write(to: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 /// A picture, of the kind its name ends in.
+#[cfg(test)]
 pub fn picture(p: &image::RgbImage, to: &Path, replace: bool) -> Result<()> {
+    picture_at(p, to, replace, None)
+}
+
+/// A picture that says how many dots an inch it has, so it prints at its size (in a PNG or a JPEG; others have no place for it).
+pub fn picture_at(p: &image::RgbImage, to: &Path, replace: bool, dpi: Option<u32>) -> Result<()> {
+    use image::ImageFormat::{Jpeg, Png};
     let kind = image::ImageFormat::from_path(to).with_context(|| format!("{} isn't the name of a picture", to.display()))?;
-    make(to, replace, |f| Ok(p.write_to(f, kind)?))
+    make(to, replace, |f| match (kind, dpi) {
+        (Png, Some(dpi)) => {
+            let mut png = vec![];
+            p.write_to(&mut std::io::Cursor::new(&mut png), Png)?;
+            let with = crate::output::png_with_dpi(&png, dpi);
+            Ok(f.write_all(with.as_deref().unwrap_or(&png))?)
+        }
+        (Jpeg, Some(dpi)) => {
+            let mut e = image::codecs::jpeg::JpegEncoder::new(f);
+            e.set_pixel_density(image::codecs::jpeg::PixelDensity::dpi(dpi.min(u32::from(u16::MAX)) as u16));
+            Ok(e.encode_image(p)?)
+        }
+        _ => Ok(p.write_to(f, kind)?),
+    })
 }
 
 /// A picture with see-through parts, as a .png.
@@ -203,6 +223,23 @@ mod tests {
         picture(&p, &dir.join("b.png"), false).unwrap();
         assert!(picture(&p, &dir.join("c.txt"), true).is_err());
         assert_eq!(names(&dir), ["a.png", "b.png"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_picture_for_print_says_its_dots_an_inch() {
+        let dir = std::env::temp_dir().join(format!("rendercraft-safe-{}", fresh()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = image::RgbImage::new(8, 8);
+        picture_at(&p, &dir.join("a.png"), false, Some(300)).unwrap();
+        let png = std::fs::read(dir.join("a.png")).unwrap();
+        assert!(png.windows(4).any(|w| w == b"pHYs"));
+        assert_eq!(image::open(dir.join("a.png")).unwrap().width(), 8);
+        picture_at(&p, &dir.join("a.jpg"), false, Some(300)).unwrap();
+        let jpg = std::fs::read(dir.join("a.jpg")).unwrap();
+        // JFIF: units are dots an inch (1), then 300 across and 300 down
+        assert!(jpg.windows(10).any(|w| w[..5] == *b"JFIF\0" && w[7] == 1 && w[8..10] == [1, 44]), "{:?}", &jpg[..24]);
+        assert_eq!(image::open(dir.join("a.jpg")).unwrap().height(), 8);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

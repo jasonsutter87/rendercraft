@@ -1,13 +1,13 @@
 //! Saving a picture or a film, and saying how it went.
 
-use crate::studio::{Ask, Pan, Take, Wish};
+use crate::studio::{Pan, Take, Wish};
 use crate::trace::Camera;
 use crate::style::{self, button, colours, strong, WIDE};
 use crate::trace::Dials;
 use eframe::egui::{self, RichText, Sense};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
-use super::{App, Note, FILM_QUALITIES, QUALITIES, SIZES};
+use super::queue::{Job, Work};
+use super::{App, Note};
 use super::widgets::{image_of, trouble};
 
 fn time_left(done: u32, of: u32, secs: f32) -> String {
@@ -21,6 +21,10 @@ fn time_left(done: u32, of: u32, secs: f32) -> String {
         s if s < 55.0 => format!("About {:.0} s left", (s / 5.0).ceil() * 5.0),
         s => format!("About {:.0} min left", (s / 60.0).ceil()),
     }
+}
+
+fn file_name(of: &Path) -> String {
+    of.file_name().unwrap_or_default().to_string_lossy().into_owned()
 }
 
 /// In Finder, Explorer or whatever there is.
@@ -45,28 +49,28 @@ impl App {
             // (what it's called says what it is)
             let to = if to.extension().is_some_and(|e| e.eq_ignore_ascii_case(kind)) { to } else { PathBuf::from(format!("{}.{kind}", to.display())) };
             let take = self.take_of(to);
-            (self.progress, self.note, self.changed) = (Some((0, take.frames() * take.samples, Instant::now())), None, None);
-            let _ = self.ask.send(Ask::Film(Box::new(take)));
+            self.enqueue(Job { name: file_name(&take.to), of: take.frames() * take.samples, work: Work::Film(Box::new(take)) });
         }
     }
 
     pub(super) fn take_of(&self, to: PathBuf) -> Take {
-        Take { film: self.reel.film.clone(), camera: self.camera.clone(), setup: self.setup(), ceiling: self.ceiling, size: self.out(), samples: FILM_QUALITIES[self.reel.quality].1, to, replace: true, codec: self.reel.codec }
+        Take { film: self.reel.film.clone(), camera: self.camera.clone(), setup: self.setup(), ceiling: self.ceiling, size: self.out(), samples: self.samples(true), to, replace: true, codec: self.reel.codec }
     }
 
     pub(super) fn save(&mut self) {
         let name = self.name.clone().unwrap_or_default();
-        if let Some(to) = rfd::FileDialog::new().set_file_name(format!("{name}.png")).add_filter("PNG picture", &["png"]).save_file() {
-            let samples = QUALITIES[self.quality].1;
+        if let Some(to) = rfd::FileDialog::new().set_file_name(format!("{name}.png")).add_filter("PNG picture", &["png"]).add_filter("JPEG picture", &["jpg", "jpeg"]).save_file() {
+            // (what it's called says what it is)
+            let to = if crate::studio::is_kind(&to, &["png", "jpg", "jpeg"]) { to } else { PathBuf::from(format!("{}.png", to.display())) };
+            let name = file_name(&to);
             let w = self.wish_of(self.camera.clone(), to);
-            (self.progress, self.note, self.changed) = (Some((0, samples, Instant::now())), None, None);
-            let _ = self.ask.send(Ask::Draw(Box::new(w)));
+            self.enqueue(Job { name, of: w.samples, work: Work::Picture(Box::new(w)) });
         }
     }
 
     /// A picture to keep, as the window has it set, from here.
     fn wish_of(&self, camera: Camera, to: PathBuf) -> Wish {
-        Wish { camera, light: self.light(), lamps: self.dials.clone(), plain: Dials::default(), coats: self.coats.clone(), post: self.post.clone(), ceiling: self.ceiling, gain: self.brighter.exp2(), size: SIZES[self.size].1, samples: QUALITIES[self.quality].1, seconds: None, moving: false, save: Some(to) }
+        Wish { camera, light: self.light(), lamps: self.dials.clone(), plain: Dials::default(), coats: self.coats.clone(), post: self.post.clone(), ceiling: self.ceiling, gain: self.brighter.exp2(), size: self.shape(self.size, false).size, dpi: self.dpi(), samples: self.samples(false), seconds: None, moving: false, save: Some(to) }
     }
 
     /// The ticked views, each as a picture in one folder, named after the view and never over another file; as it is lit now.
@@ -80,9 +84,8 @@ impl App {
         let Some(folder) = rfd::FileDialog::new().set_title("Where to put the pictures").pick_folder() else { return };
         let files = crate::safe::view_files(&chosen.iter().map(|i| all[*i].0.as_str()).collect::<Vec<_>>(), "png");
         let wishes: Vec<Wish> = chosen.iter().zip(files).map(|(i, f)| self.wish_of(all[*i].1.clone(), crate::safe::unused(&folder, &f))).collect();
-        let samples = wishes.iter().map(|w| w.samples).sum();
-        (self.progress, self.note, self.changed) = (Some((0, samples, Instant::now())), None, None);
-        let _ = self.ask.send(Ask::Batch(wishes));
+        let of = wishes.iter().map(|w| w.samples).sum();
+        self.enqueue(Job { name: format!("{} pictures", wishes.len()), of, work: Work::Batch(wishes) });
     }
 
     /// The height of a saved panorama; it is twice as wide, so it wraps the whole way round.
@@ -92,10 +95,9 @@ impl App {
         let name = self.name.clone().unwrap_or_default();
         if let Some(to) = rfd::FileDialog::new().set_file_name(format!("{name}-360.html")).add_filter("Web page", &["html"]).save_file() {
             let to = if to.extension().is_some_and(|e| e.eq_ignore_ascii_case("html")) { to } else { PathBuf::from(format!("{}.html", to.display())) };
-            let samples = QUALITIES[self.quality].1;
+            let samples = self.samples(false);
             let pan = Pan { camera: self.camera.clone(), setup: self.setup(), ceiling: self.ceiling, height: Self::PANO_HEIGHT, samples, to };
-            (self.progress, self.note, self.changed) = (Some((0, samples, Instant::now())), None, None);
-            let _ = self.ask.send(Ask::Pano(Box::new(pan)));
+            self.enqueue(Job { name: file_name(&pan.to), of: samples, work: Work::Pano(Box::new(pan)) });
         }
     }
 
@@ -127,12 +129,18 @@ impl App {
             }
             _ => {}
         }
-        if let Some((n, of, since)) = self.progress {
+        let saving = self.progress;
+        if let Some((n, of, since)) = saving {
             ui.horizontal(|ui| {
                 ui.add(image_of(&self.art.raccoon, 64.0, "The raccoon at work"));
                 ui.vertical(|ui| {
                     ui.add_space(12.0);
-                    ui.label(RichText::new(if self.stopping { "Stopping…".into() } else { time_left(n, of, since.elapsed().as_secs_f32()) }).font(strong(15.0)));
+                    let said = if self.stopping { "Stopping…".into() } else { time_left(n, of, since.elapsed().as_secs_f32()) };
+                    ui.label(RichText::new(said).font(strong(15.0)));
+                    if let Some(name) = &self.queue.running {
+                        let r = ui.add(egui::Label::new(RichText::new(name).small().color(c.muted)).truncate());
+                        style::aloud(ui, &r);
+                    }
                     let (bar, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 6.0), Sense::hover());
                     r.widget_info(|| egui::WidgetInfo { role: egui::Role::ProgressIndicator, ..egui::WidgetInfo::slider(true, f64::from(100 * n / of.max(1)), "Percent saved") });
                     ui.painter().rect_filled(bar, 3.0, c.border);
@@ -140,20 +148,20 @@ impl App {
                     ui.painter().rect_filled(bar.with_max_x(egui::lerp(bar.x_range(), part)), 3.0, style::SUN);
                 });
             });
-            if ui.add_enabled_ui(!self.stopping, |ui| button(ui, None, "Stop", false, Some(WIDE))).inner.clicked() {
-                self.stopping = true;
-                let _ = self.ask.send(Ask::Stop);
-            }
-        } else {
-            if ui.add_enabled_ui(!self.waiting, |ui| button(ui, Some(&self.art.save), if self.reel.on { "Save video" } else { "Save picture" }, true, Some(WIDE))).inner.clicked() {
-                if self.reel.on { self.save_film() } else { self.save() }
-            }
-            // a 360 panorama from where you stand, as a web page to open or share
-            if !self.reel.on {
-                ui.add_space(4.0);
-                if ui.add_enabled_ui(!self.waiting, |ui| style::says(button(ui, None, "Save 360° panorama", false, Some(WIDE)), "A spot to stand in and look all around — a web page to open or share, ready for a headset.")).inner.clicked() {
-                    self.save_pano();
-                }
+            self.queue_list(ui);
+            self.stop_buttons(ui);
+            ui.add_space(4.0);
+        }
+        // (while one is saved, more can be set going: they wait their turn)
+        let (picture, film) = if saving.is_some() { ("Save another picture", "Save another video") } else { ("Save picture", "Save video") };
+        if ui.add_enabled_ui(!self.waiting, |ui| button(ui, Some(&self.art.save), if self.reel.on { film } else { picture }, saving.is_none(), Some(WIDE))).inner.clicked() {
+            if self.reel.on { self.save_film() } else { self.save() }
+        }
+        // a 360 panorama from where you stand, as a web page to open or share
+        if !self.reel.on {
+            ui.add_space(4.0);
+            if ui.add_enabled_ui(!self.waiting, |ui| style::says(button(ui, None, "Save 360° panorama", false, Some(WIDE)), "A spot to stand in and look all around — a web page to open or share, ready for a headset.")).inner.clicked() {
+                self.save_pano();
             }
         }
     }

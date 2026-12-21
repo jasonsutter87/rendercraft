@@ -2,13 +2,15 @@
 
 mod bvh;
 mod coats;
+mod library;
 mod gpu;
 mod lights;
 mod profile;
 
 pub use bvh::{Bvh, Tri};
 pub use coats::{Coat, Coats, Decal, MOST_DECALS};
-pub use gpu::{Card, Uploaded};
+pub use library::{Group, READY};
+pub use gpu::{cards, prefer, Card, Uploaded};
 #[cfg(test)]
 pub use lights::Within;
 pub use profile::{read_ies, sane as profile_sane, Profile};

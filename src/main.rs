@@ -12,6 +12,7 @@ mod look;
 mod materials;
 mod mcp;
 mod model;
+mod output;
 mod pano;
 mod passes;
 mod place;
@@ -44,6 +45,7 @@ rendercraft <model> --window        with a model in it; with --follow, it's take
 rendercraft mcp                     for an assistant to work with, over MCP
 rendercraft run script.jsonl        does the commands in a file, one a line (- for what's typed in)
 rendercraft commands                lists the commands and what they take (docs/COMMANDS.md)
+rendercraft gpus                    lists the graphics cards here, to choose one with --gpu
 rendercraft <model> [options]       draws a picture without one (.sketchcraft, .skp, .fbx, .obj)
 
   -o picture.png        where to put it (beside the model if you don't say)
@@ -55,8 +57,16 @@ rendercraft <model> [options]       draws a picture without one (.sketchcraft, .
   --cut-above 1.5       a section: everything above that height (metres) is cut away, to look in from above
   --shape upright       walls stay upright however the camera tips; flat: no perspective (plans,
                         elevations); usual is as the eye sees
-  --size 1280x720
+  --size 1280x720       or square, portrait, landscape, 4:3, 3:2, 16:9, 21:9, 4:5 or 9:16 (up to 8192 across and
+                        36 million pixels in all; a bigger one is made smaller, in its shape)
+  --print A4            makes it the size of a sheet to print on (A5 A4 A3 A2 Letter Legal Tabloid, \"Photo 4x6 in\",
+                        \"Photo 8x10 in\") instead of --size, and says the dots an inch in the file; upright unless
+                        you add --landscape
+  --dpi 300             dots an inch for --print (36 to 1200)
   --samples 32          more is slower and has less grain
+  --quality NAME        or by name: draft (8 samples), good (32), better (64), best (128) or finest (512)
+  --gpu NAME            which graphics card to use, if there is more than one (or say it in RENDERCRAFT_GPU); if
+                        it isn't found the usual one is used
   --sun DIRECTION,HEIGHT    degrees from north, and above the horizon (if you don't say, it finds a good
                         place: through a window, indoors). Below it, -4 is dusk and -14 night
   --date 2026-06-21     the real sun, for the place the model says it's at, on that day (today if you only
@@ -90,6 +100,10 @@ struct Args {
     shape: Option<trace::Shape>,
     cut_above: Option<f32>,
     size: [u32; 2],
+    /// a sheet to print on, which way up, and the dots an inch, instead of a size
+    print: Option<String>,
+    landscape: Option<bool>,
+    dpi: Option<u32>,
     samples: u32,
     sun: Option<[f32; 2]>,
     /// the day and the time of day (hours) for the real sun at the model's place
@@ -118,7 +132,7 @@ fn numbers<T: std::str::FromStr + Copy + Default, const N: usize>(flag: &str, te
 }
 
 fn args() -> Result<Args> {
-    let mut a = Args { model: PathBuf::new(), out: None, view: None, eye: None, target: None, fov: None, backdrop: Default::default(), passes: false, shape: None, cut_above: None, size: studio::DEFAULT_SIZE, samples: 32, sun: None, date: None, time: None, exposure: 1.0, how: None, day: false, seconds: 5.0, ease: 1.0, fps: film::FRAME_RATES[0], dark: false, bare: false, window: false, follow: false, replace: false, codec: codec::Codec::H264 };
+    let mut a = Args { model: PathBuf::new(), out: None, view: None, eye: None, target: None, fov: None, backdrop: Default::default(), passes: false, shape: None, cut_above: None, size: studio::DEFAULT_SIZE, print: None, landscape: None, dpi: None, samples: 32, sun: None, date: None, time: None, exposure: 1.0, how: None, day: false, seconds: 5.0, ease: 1.0, fps: film::FRAME_RATES[0], dark: false, bare: false, window: false, follow: false, replace: false, codec: codec::Codec::H264 };
     let mut given = std::env::args().skip(1);
     while let Some(arg) = given.next() {
         let mut value = || given.next().with_context(|| format!("{arg} needs a value"));
@@ -130,7 +144,12 @@ fn args() -> Result<Args> {
             "--fov" => a.fov = Some(numbers::<_, 1>(&arg, &value()?)?[0]),
             "--backdrop" => a.backdrop = look::Backdrop::parse(&value()?).map_err(anyhow::Error::msg)?,
             "--shape" => a.shape = Some(serde_json::from_value(serde_json::Value::String(value()?)).map_err(|_| anyhow::anyhow!("--shape is usual, upright or flat"))?),
-            "--size" => a.size = numbers(&arg, &value()?)?,
+            "--size" => a.size = output::shape(&value()?)?,
+            "--print" => a.print = Some(value()?),
+            "--landscape" => a.landscape = Some(true),
+            "--dpi" => a.dpi = Some(numbers::<_, 1>(&arg, &value()?)?[0]),
+            "--quality" => a.samples = output::quality(&value()?)?,
+            "--gpu" => trace::prefer(Some(value()?)),
             "--samples" => a.samples = numbers::<_, 1>(&arg, &value()?)?[0],
             "--sun" => a.sun = Some(numbers(&arg, &value()?)?),
             "--date" => a.date = Some(place::Date::parse(&value()?).map_err(anyhow::Error::msg)?),
@@ -163,8 +182,18 @@ fn args() -> Result<Args> {
             _ => a.model = arg.into(),
         }
     }
-    a.size = a.size.map(|s| s.clamp(16, 8192));
     Ok(a)
+}
+
+/// The size it comes to, when everything about it is known: a size or a sheet to print on, within what can be made.
+fn sized(a: &mut Args, filmed: bool) -> Result<()> {
+    ensure!(!(filmed && a.print.is_some()), "a film has no paper size: --print is for a picture");
+    let s = output::asked(a.print.is_none().then_some(a.size), a.print.as_deref(), a.landscape, a.dpi, a.size)?;
+    if s.limited {
+        eprintln!("that is more than can be made, so it is {} x {}", s.size[0], s.size[1]);
+    }
+    (a.size, a.dpi) = (s.size, s.dpi);
+    Ok(())
 }
 
 /// What -o names has to be of a kind that's made here, and isn't written over unless that's meant: "-o notes.txt" is a slip.
@@ -210,7 +239,7 @@ fn still(card: &Card, stage: &Stage, a: &Args, camera: &trace::Camera, [directio
     job.add(a.samples.max(1))?;
     let (sums, post) = (job.sums()?, look::Post { backdrop: a.backdrop.clone(), passes: a.passes, ..Default::default() });
     let scene = stage.seen(camera, !a.bare).0;
-    studio::keep(&sums, a.exposure, light.dark, None, &post, &studio::develop(&sums, a.exposure, light.dark, None, &post), out, a.replace, (scene, camera))?;
+    studio::keep(&sums, a.exposure, light.dark, None, &post, &studio::develop(&sums, a.exposure, light.dark, None, &post), out, a.replace, (scene, camera), a.dpi)?;
     println!("{} in {:.0} s", out.display(), t.elapsed().as_secs_f32());
     Ok(())
 }
@@ -239,6 +268,7 @@ fn every_view(card: &Card, stage: &Stage, a: &Args) -> Result<()> {
 fn draw(mut a: Args) -> Result<()> {
     let filmed = a.how.is_some() || a.day;
     let every = a.view.as_deref() == Some("all");
+    sized(&mut a, filmed)?;
     ensure!(!(every && filmed), "--view all makes pictures; for a film, name a view");
     ensure!(!(every && (a.eye.is_some() || a.target.is_some())), "--view all takes each view as it is saved; --eye and --target are for one");
     let out = a.out.clone().unwrap_or_else(|| a.model.with_extension(if filmed { "mp4" } else { "png" }));
@@ -309,6 +339,11 @@ fn run() -> Result<()> {
     match (std::env::args().nth(1).as_deref(), std::env::args().nth(2)) {
         (Some("commands"), _) => {
             print!("{}", commands::describe());
+            return Ok(());
+        }
+        (Some("gpus"), _) => {
+            let all = trace::cards();
+            println!("{}", if all.is_empty() { "no graphics card was found".to_string() } else { all.join("\n") });
             return Ok(());
         }
         (Some("run"), Some(from)) => return run_script(&from),

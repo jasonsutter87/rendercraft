@@ -7,7 +7,7 @@ use glam::Vec3;
 use crate::studio::Ask;
 use crate::style::{self, button, colours, heading, hint, strong, WIDE};
 use eframe::egui::{self, Align, Layout, RichText};
-use super::{App, EDGE, FILM_QUALITIES, QUALITIES, SIZES};
+use super::{App, EDGE};
 use super::desk::{CONTROLS, MOST_SECONDS};
 use super::stage::SAMPLES_AT_REST;
 use super::widgets::{line_edit, pad, signed, slider, trouble};
@@ -83,6 +83,7 @@ impl App {
         self.look_controls(ui);
         self.backdrop_controls(ui);
         self.live_controls(ui);
+        self.gpu_choice(ui);
         self.output(ui);
         self.passes_switch(ui);
     }
@@ -535,17 +536,12 @@ impl App {
                 self.rate_choice(ui);
             }
         }
-        let size = if film { &mut self.reel.size } else { &mut self.size };
         if film && self.reel.gif {
             style::row(ui, &self.art.size, "Video size", |ui| hint(ui, "640 × 360"));
         } else {
-            let name = if film { "Video size" } else { "Picture size" };
-            let r = style::row(ui, &self.art.size, name, |ui| egui::ComboBox::from_id_salt("size").width(124.0).selected_text(SIZES[*size].0).show_index(ui, size, SIZES.len(), |i| SIZES[i].0));
-            ui.ctx().accesskit_node_builder(r.id, |n| n.set_label(name));
-            style::focus(ui, &r);
+            self.size_choice(ui);
         }
-        let (quality, all) = if film { (&mut self.reel.quality, FILM_QUALITIES) } else { (&mut self.quality, QUALITIES) };
-        ui.scope(|ui| style::choose(ui, quality, &all.map(|q| q.0))).response.on_hover_text(all[*quality].2);
+        self.quality_choice(ui);
         ui.add_space(12.0);
     }
 

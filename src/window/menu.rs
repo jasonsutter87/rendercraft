@@ -129,8 +129,9 @@ impl App {
         let open = self.name.is_some();
         match a {
             Act::Open | Act::Example => idle,
-            Act::Save => open && idle && !self.waiting,
-            Act::Pano => open && idle && !self.waiting && !self.reel.on,
+            // (more can be saved while one is: they wait their turn)
+            Act::Save => open && !self.waiting,
+            Act::Pano => open && !self.waiting && !self.reel.on,
             Act::PanelsBack => open,
             _ => true,
         }
