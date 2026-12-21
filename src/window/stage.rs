@@ -310,8 +310,8 @@ mod tests {
         (App::new(&ctx, ask, told), asks, tell)
     }
 
-    fn wishes(asks: &std::sync::mpsc::Receiver<Ask>) -> Vec<Box<Wish>> {
-        asks.try_iter().filter_map(|a| if let Ask::Draw(w) = a { Some(w) } else { None }).collect()
+    fn wishes(asks: &std::sync::mpsc::Receiver<Ask>) -> Vec<Wish> {
+        asks.try_iter().filter_map(|a| if let Ask::Draw(w) = a { Some(*w) } else { None }).collect()
     }
 
     const SPACE: egui::Rect = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(800.0, 450.0));
