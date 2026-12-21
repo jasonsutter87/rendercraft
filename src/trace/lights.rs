@@ -40,11 +40,13 @@ pub struct Dial {
     pub aim: Option<Vec3>,
     /// a real fitting's shape of light (from an IES file, or one built in), pointing where `aim` says; in place of a beam
     pub profile: Option<super::Profile>,
+    /// which of the groups it's in, counting from 1; 0 for none
+    pub group: u8,
 }
 
 impl Default for Dial {
     fn default() -> Dial {
-        Dial { on: true, kelvin: USUAL, colour: None, stops: 0.0, beam: None, aim: None, profile: None }
+        Dial { on: true, kelvin: USUAL, colour: None, stops: 0.0, beam: None, aim: None, profile: None, group: 0 }
     }
 }
 
@@ -53,6 +55,29 @@ impl Default for Dial {
 pub struct Dials {
     pub set: HashMap<u64, Dial>,
     pub own: Vec<Own>,
+    /// lights set together, as each light in one is set and then as the group is
+    #[serde(default)]
+    pub groups: Vec<Group>,
+}
+
+/// Some lights, dialled up, down or to another colour together.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Group {
+    pub name: String,
+    pub on: bool,
+    /// on top of each light's own
+    pub stops: f32,
+    /// all of them this warm or cool, instead of as each is set
+    pub kelvin: f32,
+    /// all of them this colour (linear), instead of as each is set
+    pub colour: Option<Vec3>,
+}
+
+impl Default for Group {
+    fn default() -> Group {
+        Group { name: String::new(), on: true, stops: 0.0, kelvin: USUAL, colour: None }
+    }
 }
 
 /// A light added by hand.
@@ -201,9 +226,48 @@ pub fn lit(m: &Mat, own: &Own) -> Mat {
 }
 
 impl Dials {
+    /// A light as it shines: as it's set, and then as its group is.
+    pub fn in_group(&self, d: &Dial) -> Dial {
+        let Some(g) = (d.group as usize).checked_sub(1).and_then(|i| self.groups.get(i)) else { return Dial { group: 0, ..*d } };
+        let (kelvin, colour) = match (g.colour, g.kelvin) {
+            (Some(c), _) => (d.kelvin, Some(c)),
+            (None, k) if k != USUAL => (k, None),
+            _ => (d.kelvin, d.colour),
+        };
+        Dial { on: d.on && g.on, stops: d.stops + g.stops, kelvin, colour, group: 0, ..*d }
+    }
+
+    /// Every light as it shines, with no groups left to apply.
+    pub fn mixed(&self) -> Dials {
+        if self.groups.is_empty() {
+            return self.clone();
+        }
+        Dials {
+            set: self.set.iter().map(|(k, d)| (*k, self.in_group(d))).collect(),
+            own: self.own.iter().map(|o| Own { dial: self.in_group(&o.dial), ..o.clone() }).collect(),
+            groups: vec![],
+        }
+    }
+
+    /// Takes a group away: its lights are in none, and those in later ones keep theirs.
+    pub fn ungroup(&mut self, gone: usize) {
+        if gone >= self.groups.len() {
+            return;
+        }
+        self.groups.remove(gone);
+        let n = gone as u8 + 1;
+        for d in self.set.values_mut().chain(self.own.iter_mut().map(|o| &mut o.dial)) {
+            d.group = match d.group {
+                g if g == n => 0,
+                g if g > n => g - 1,
+                g => g,
+            };
+        }
+    }
+
     /// How many times brighter than it came the brightest is, if it is.
     pub fn loudest(&self) -> f32 {
-        self.set.values().chain(self.own.iter().map(|o| &o.dial)).filter(|d| d.on).map(|d| d.stops.exp2()).fold(1.0, f32::max)
+        self.set.values().chain(self.own.iter().map(|o| &o.dial)).map(|d| self.in_group(d)).filter(|d| d.on).map(|d| d.stops.exp2()).fold(1.0, f32::max)
     }
 }
 
@@ -260,6 +324,7 @@ const STAYS: f32 = 0.4;
 
 /// The lights of a scene, as they're set.
 pub fn lamps(s: &Scene, d: &Dials) -> Vec<Lamp> {
+    let d = &d.mixed();
     let mut out = Vec::with_capacity(s.lamps.len() + d.own.len());
     added_seen(d, &mut out);
     let beams = model_lamps(s, d, &mut out);
@@ -347,7 +412,7 @@ fn added_unseen(d: &Dials, out: &mut Vec<Lamp>) {
 
 /// A glowing material of a light that has been changed.
 pub fn glowing(m: &Mat, s: &Scene, d: &Dials) -> Option<Mat> {
-    let dial = d.set.get(&s.fixtures.get(m.fixture? as usize)?.key)?;
+    let dial = &d.in_group(d.set.get(&s.fixtures.get(m.fixture? as usize)?.key)?);
     if dial.on {
         return Some(Mat { color: dial.on(m.color), ..m.clone() });
     }
@@ -414,6 +479,24 @@ mod tests {
         let all = lamps(&black, &Dials { own: vec![own], ..Default::default() });
         assert!(matches!(all[..], [Lamp::Beam { at, to, .. }] if at.z < 1.0 && to.z < -0.99));
         assert!(shade(&black, [Vec3::new(5.0, 5.0, 5.0), Vec3::Z]).is_none());
+    }
+
+    #[test]
+    fn a_group_sets_its_lights_together() {
+        let mut d = Dials { groups: vec![Group { name: "Ceiling".into(), stops: 1.0, ..Default::default() }, Group { name: "Desk".into(), on: false, ..Default::default() }], ..Default::default() };
+        let lamp = Dial { stops: 0.5, group: 1, ..Dial::default() };
+        let desk = Dial { group: 2, ..Dial::default() };
+        d.set.insert(1, lamp);
+        d.set.insert(2, desk);
+        let seen = d.in_group(&lamp);
+        assert!(seen.stops == 1.5 && seen.on && seen.group == 0);
+        assert!(!d.in_group(&desk).on);
+        d.groups[0].colour = Some(Vec3::X);
+        assert_eq!(d.in_group(&lamp).colour, Some(Vec3::X));
+        assert!(d.mixed().groups.is_empty() && d.mixed().set[&1].stops == 1.5);
+        // taking one away leaves its lights in none, and the others in theirs
+        d.ungroup(0);
+        assert!(d.set[&1].group == 0 && d.set[&2].group == 1 && d.groups.len() == 1);
     }
 
     #[test]

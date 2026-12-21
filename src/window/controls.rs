@@ -26,7 +26,7 @@ fn shape_name(s: Shape) -> &'static str {
     }
 }
 
-fn plain_row<R>(ui: &mut egui::Ui, name: &str, end: impl FnOnce(&mut egui::Ui) -> R) -> R {
+pub(super) fn plain_row<R>(ui: &mut egui::Ui, name: &str, end: impl FnOnce(&mut egui::Ui) -> R) -> R {
     ui.allocate_ui_with_layout(egui::vec2(WIDE, 34.0), Layout::left_to_right(Align::Center), |ui| {
         ui.label(name);
         ui.with_layout(Layout::right_to_left(Align::Center), end).inner

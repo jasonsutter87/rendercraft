@@ -161,6 +161,8 @@ fn between(a: &Dial, b: &Dial, t: f32) -> Dial {
         },
         // (a shape can't be partly one and partly another: it changes half way)
         profile: if t < 0.5 { a.profile } else { b.profile },
+        // (each comes as its group has it)
+        group: 0,
     }
 }
 
@@ -176,8 +178,12 @@ fn light(keys: &[(f32, Setup)], t: f32, all: &[u64], ease: f32) -> Option<Setup>
     let u = u * u * (3.0 - 2.0 * u);
     let mut out = Setup { sun, brighter: part(&|s| s.brighter), haze: part(&|s| s.haze).max(0.0), ..a.1.clone() };
     out.lamps = a.1.lamps || b.1.lamps;
-    // with all of them off, each one is
-    let of = |s: &Setup, d: Dial| Dial { on: d.on && s.lamps, ..d };
+    // with all of them off, each one is; and each as its group is, as groups can't be mixed
+    let of = |s: &Setup, d: Dial| {
+        let d = s.dials.in_group(&d);
+        Dial { on: d.on && s.lamps, ..d }
+    };
+    out.dials.groups.clear();
     let keys: HashSet<u64> = a.1.dials.set.keys().chain(b.1.dials.set.keys()).copied().chain(all.iter().copied().filter(|_| a.1.lamps != b.1.lamps)).collect();
     for k in keys {
         let get = |s: &Setup| of(s, s.dials.set.get(&k).copied().unwrap_or_default());

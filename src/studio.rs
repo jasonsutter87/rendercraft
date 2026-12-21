@@ -1196,7 +1196,7 @@ mod tests {
             let n = (p.width() * p.height()) as f32;
             p.pixels().fold(Vec3::ZERO, |sum, p| sum + Vec3::from(p.0.map(f32::from)) / n)
         };
-        let set = |of: &[(u64, Dial)]| Dials { set: of.iter().copied().collect(), own: vec![] };
+        let set = |of: &[(u64, Dial)]| Dials { set: of.iter().copied().collect(), ..Default::default() };
         let d = Dial::default();
         let usual = shown("usual", set(&[]), 0.0, sun::NIGHT);
         let off = shown("floor-off", set(&[(floor.key, Dial { on: false, ..d })]), 0.0, sun::NIGHT);
@@ -1206,7 +1206,7 @@ mod tests {
         let top = Vec3::new(2.4, 2.6, 2.3);
         let spot = |at: Vec3, colour| Own::new(at, Dial { beam: Some(34.0), aim: Some(Vec3::new(2.6, 2.4, 0.4)), colour: Some(colour), stops: 2.0, ..d });
         let off2 = Dial { on: false, ..d };
-        let staged = Dials { set: [(floor.key, off2), (table.key, off2)].into(), own: vec![spot(top, Vec3::new(1.0, 0.05, 0.3)), spot(top - Vec3::X * 1.6, Vec3::new(0.05, 0.25, 1.0)), spot(top + Vec3::X * 1.6, Vec3::new(1.0, 0.5, 0.05))] };
+        let staged = Dials { set: [(floor.key, off2), (table.key, off2)].into(), own: vec![spot(top, Vec3::new(1.0, 0.05, 0.3)), spot(top - Vec3::X * 1.6, Vec3::new(0.05, 0.25, 1.0)), spot(top + Vec3::X * 1.6, Vec3::new(1.0, 0.5, 0.05))], groups: vec![] };
         let stagey = shown("stage", staged, 0.12, sun::NIGHT);
         shown("sunbeams", set(&[]), 0.05, 26.0);
         assert!(usual.length() > off.length() * 1.1 && off.length() > 5.0, "{usual} {off}");

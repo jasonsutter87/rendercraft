@@ -1,13 +1,16 @@
 //! The page of lights: the list, renaming, and how the one that's picked is set.
 
 use crate::style::{self, button, hint, strong, WIDE};
-use crate::trace::{Dial, Profile, MOST_OWN};
+use crate::trace::{Dial, Group, Profile, MOST_OWN};
 use eframe::egui::{self, Align, RichText};
 use glam::Vec3;
 use super::App;
 use super::lights::{gel, is_flame, linear, Click, Pick, KINDS};
 use super::stage::stage_id;
 use super::widgets::{line_edit, signed, slider};
+
+/// As many groups as there's room for in the list.
+const MOST_GROUPS: usize = 8;
 
 /// A list of more lights than this gets a box to search it.
 const MOST_UNSEARCHED: usize = 8;
@@ -51,6 +54,7 @@ impl App {
         if self.pick.is_none() && !all.is_empty() {
             ui.add_space(6.0);
             hint(ui, "Click a light to set it. Double-click, or press F2, to rename it.");
+            self.group_mix(ui);
             if !self.reel.on && self.setup() != self.came && style::says(button(ui, None, "Put everything back", false, Some(WIDE)), "The lights, the time of day and the haze, as they were when you first opened this model").clicked() {
                 self.put(self.came.clone());
                 self.touch(false);
@@ -191,9 +195,83 @@ impl App {
             self.turn_dial(d);
             self.touch(moving);
         }
+        if self.group_choice(ui, &mut d) {
+            self.turn_dial(d);
+            self.touch(false);
+        }
         ui.add_space(2.0);
         self.light_buttons(ui, pick, d);
         ui.add_space(12.0);
+    }
+
+    /// Which group the picked light is in; or a new one, to start one.
+    fn group_choice(&mut self, ui: &mut egui::Ui, d: &mut Dial) -> bool {
+        let names: Vec<String> = self.dials.groups.iter().map(|g| g.name.clone()).collect();
+        let shown = (d.group as usize).checked_sub(1).and_then(|i| names.get(i)).map_or("None", |n| n.as_str()).to_string();
+        let mut changed = false;
+        super::controls::plain_row(ui, "Group", |ui| {
+            let r = egui::ComboBox::from_id_salt("light group").width(150.0).selected_text(shown).show_ui(ui, |ui| {
+                changed |= ui.selectable_value(&mut d.group, 0, "None").changed();
+                for (i, n) in names.iter().enumerate() {
+                    changed |= ui.selectable_value(&mut d.group, i as u8 + 1, n).changed();
+                }
+                if names.len() < MOST_GROUPS && ui.selectable_label(false, "New group").clicked() {
+                    self.dials.groups.push(Group { name: format!("Group {}", names.len() + 1), ..Default::default() });
+                    (d.group, changed) = (self.dials.groups.len() as u8, true);
+                }
+            });
+            style::says(r.response, "Lights in a group are turned up, down or to another colour together. The groups are set under the list of lights, with none picked.");
+        });
+        changed
+    }
+
+    /// Each group of lights, to turn up, down, off, or to another colour together: a light mix.
+    fn group_mix(&mut self, ui: &mut egui::Ui) {
+        if self.dials.groups.is_empty() {
+            return;
+        }
+        ui.add_space(8.0);
+        ui.label(RichText::new("Groups").font(strong(15.0)));
+        let (mut changed, mut moving, mut gone) = (false, false, None);
+        for (i, g) in self.dials.groups.iter_mut().enumerate() {
+            ui.push_id(("group", i), |ui| {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    changed |= style::switch(ui, &mut g.on, &g.name.clone()).changed();
+                    let r = ui.add(line_edit(&mut g.name).desired_width(WIDE - 90.0).char_limit(40));
+                    ui.ctx().accesskit_node_builder(r.id, |n| n.set_label("The group's name"));
+                    if r.lost_focus() {
+                        changed = true;
+                    }
+                });
+                ui.add_enabled_ui(g.on, |ui| {
+                    moving |= slider(ui, "Brightness", &mut g.stops, -4.0..=4.0, 0.1, signed);
+                    let mut warm = if g.kelvin == Dial::default().kelvin { 3000.0 } else { g.kelvin };
+                    if slider(ui, "Warm, cool", &mut warm, 1800.0..=6500.0, 100.0, |v| format!("{v:.0} K")) {
+                        (g.kelvin, g.colour, moving) = (warm, None, true);
+                    }
+                    let gel = g.colour.and_then(|c| style::GELS.iter().position(|x| super::lights::linear(x.1) == c)).unwrap_or(0);
+                    if let Some(at) = style::gels(ui, gel) {
+                        (g.colour, changed) = ((at > 0).then(|| super::lights::linear(style::GELS[at].1)), true);
+                    }
+                    if g.kelvin != Dial::default().kelvin || g.colour.is_some() {
+                        if button(ui, None, "Each as it's set", false, Some(WIDE)).clicked() {
+                            (g.kelvin, g.colour, changed) = (Dial::default().kelvin, None, true);
+                        }
+                    }
+                });
+                if button(ui, None, "Take the group away", false, Some(WIDE)).clicked() {
+                    gone = Some(i);
+                }
+            });
+        }
+        if let Some(i) = gone {
+            self.dials.ungroup(i);
+            changed = true;
+        }
+        if changed || moving {
+            self.touch(moving && !changed);
+        }
     }
 
     /// Brightness, colour, size and beam of a light. Gives back whether one of them is being dragged, and whether the size changed.

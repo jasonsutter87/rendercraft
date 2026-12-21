@@ -48,6 +48,17 @@ struct LightArg {
     profile: Option<String>,
 }
 
+/// Lights set together, by their names.
+#[derive(Deserialize, Clone, Default)]
+struct GroupArg {
+    name: String,
+    lights: Vec<String>,
+    on: Option<bool>,
+    brightness: Option<f32>,
+    kelvin: Option<f32>,
+    colour: Option<String>,
+}
+
 #[derive(Deserialize, Clone, Copy, PartialEq)]
 #[serde(rename_all = "lowercase")]
 enum Kind {
@@ -93,6 +104,7 @@ struct LightArgs {
     lamps: Option<bool>,
     lights: Vec<LightArg>,
     add_lights: Vec<AddArg>,
+    light_groups: Vec<GroupArg>,
     /// what's behind the model where the sky would be: "sky", "clear", "#rrggbb" or a picture's file
     backdrop: Option<String>,
     /// a saved picture has its passes saved beside it
@@ -211,6 +223,7 @@ impl LightArg {
             },
             beam: self.beam.map(|b| b.clamp(5.0, 170.0)).or(d.beam),
             aim: self.aim.map(Vec3::from).or(d.aim),
+            group: d.group,
             profile: match self.profile.as_deref() {
                 None => d.profile,
                 Some("none" | "") => None,
@@ -280,6 +293,28 @@ fn setup(stage: &Stage, camera: &Camera, ceiling: bool, a: &LightArgs, real: Opt
             own.dial.beam = None;
         }
         dials.own.push(own);
+    }
+    ensure!(a.light_groups.len() < 250, "that's too many groups of lights");
+    for (i, g) in a.light_groups.iter().enumerate() {
+        let n = i as u8 + 1;
+        for name in &g.lights {
+            let mut found = false;
+            for f in scene.fixtures.iter().filter(|f| f.name.eq_ignore_ascii_case(name)) {
+                dials.set.entry(f.key).or_default().group = n;
+                found = true;
+            }
+            for o in dials.own.iter_mut().filter(|o| o.name.eq_ignore_ascii_case(name)) {
+                (o.dial.group, found) = (n, true);
+            }
+            ensure!(found, "the group \"{}\" has \"{name}\" in it, but there is no light called that; there is: {}", g.name, names(scene.fixtures.iter().map(|f| f.name.as_str()).chain(dials.own.iter().map(|o| o.name.as_str()).filter(|n| !n.is_empty()))));
+        }
+        dials.groups.push(crate::trace::Group {
+            name: g.name.clone(),
+            on: g.on.unwrap_or(true),
+            stops: g.brightness.unwrap_or(0.0).clamp(-8.0, 8.0),
+            kelvin: g.kelvin.map_or(crate::trace::Dial::default().kelvin, |k| k.clamp(1000.0, 12_000.0)),
+            colour: g.colour.as_deref().map(colour).transpose()?,
+        });
     }
     let backdrop = a.backdrop.as_deref().map(crate::look::Backdrop::parse).transpose().map_err(anyhow::Error::msg)?.unwrap_or_default();
     let post = crate::look::Post { backdrop, passes: a.passes, ..Default::default() };
@@ -715,6 +750,14 @@ pub fn catalog() -> Value {
             "kind": { "type": "string", "enum": ["bulb", "spotlight", "panel"], "description": "a panel is a glowing rectangle" },
             "at": place("where"), "name": { "type": "string" }, "size": number("how wide a bulb is (metres); a bigger one has softer shadows"), "width": number("of a panel"), "height": number("of a panel"),
         }), &dial]) } },
+        "light_groups": { "type": "array", "description": "lights set together (a light mix): each group dials all its lights up, down, or to one colour, on top of how each is set", "items": { "type": "object", "required": ["name", "lights"], "properties": {
+            "name": { "type": "string" },
+            "lights": { "type": "array", "items": { "type": "string" }, "description": "the names of the model's lights (as open_model says) and of added ones" },
+            "on": { "type": "boolean" },
+            "brightness": number("in stops, on top of each light's own: 1 is twice as bright"),
+            "kelvin": number("all of them this warm (2700) or cool (6500)"),
+            "colour": { "type": "string", "description": "all of them this colour, \"#rrggbb\"" },
+        } } },
     });
     let model = json!({ "model": { "type": "string", "description": "the model's file (.sketchcraft, .skp, .fbx or .obj), best as a whole path" } });
     let model_or_open = json!({ "model": { "type": "string", "description": "the model's file (.sketchcraft, .skp, .fbx or .obj), best as a whole path; if not said, the one opened last" } });

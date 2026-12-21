@@ -1,7 +1,7 @@
 //! The tracer's side of the graphics card: sends the scene, and asks for samples a piece at a time (the card also draws the
 //! screen, and Windows stops one that is busy for 2 seconds). Grown from SketchCraft's pt/gpu.rs.
 
-use super::lights::{self, Dials, MOST_OWN};
+use super::lights::{self, Dials, Own, MOST_OWN};
 use super::{Camera, Coats, Kind, Lamp, Light, Mat, Scene, Shot, Sums};
 use anyhow::{bail, ensure, Context, Result};
 use glam::{Vec3, Vec4};
@@ -296,7 +296,8 @@ impl Card {
             let Some((tris, _)) = o.shade.as_ref().and_then(|w| lights::shade(s, w.ray)) else { continue };
             let new = s.mats.len() + n;
             let Some(m) = tris.first().map(|i| &s.mats[s.bvh.tris[*i].mat as usize]) else { continue };
-            self.queue.write_buffer(table, new as u64 * 64, &bytes(&mat_rows(&lights::lit(m, o), places(s))));
+            let o = Own { dial: to.in_group(&o.dial), ..o.clone() };
+            self.queue.write_buffer(table, new as u64 * 64, &bytes(&mat_rows(&lights::lit(m, &o), places(s))));
             for i in tris {
                 made_of(i, new as u32);
                 shades.push(i);

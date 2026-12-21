@@ -56,7 +56,7 @@ impl App {
         // how light it is outside, near enough
         let up = ((self.sun[1] + 12.0) / 22.0).clamp(0.0, 1.0);
         let day = Vec3::new(0.2, 0.25, 0.4).lerp(Vec3::ONE, up * up * (3.0 - 2.0 * up)) * (self.brighter * 0.5).exp2();
-        let dial = |key: u64| self.dials.set.get(&key).copied().unwrap_or_default();
+        let dial = |key: u64| self.dials.in_group(&self.dials.set.get(&key).copied().unwrap_or_default());
         let shines = |d: &Dial| self.lamps && d.on;
         let lit = s.fixtures.iter().map(|f| {
             let d = dial(f.key);
@@ -64,7 +64,7 @@ impl App {
             [c.x, c.y, c.z, f32::from(shines(&d))]
         });
         let found = s.fixtures.iter().filter(|f| !is_flame(&f.name)).map(|f| ((f.lo + f.hi) * 0.5, dial(f.key)));
-        let own = self.dials.own.iter().map(|o| (o.at, o.dial));
+        let own = self.dials.own.iter().map(|o| (o.at, self.dials.in_group(&o.dial)));
         let lamps = own.chain(found).filter(|l| shines(&l.1)).map(|(at, d)| lamp_toward(at, &d)).take(sketch::LAMPS).collect();
         let look = Look { eye: lens.eye, fwd: lens.fwd, right: lens.right, up: lens.up, flat: lens.flat, cut: self.camera.cut.map_or([0.0, 0.0, 0.0, 1.0], |c| [c.toward.x, c.toward.y, c.toward.z, c.at]), day, lamps, lit: lit.take(sketch::LIT).collect() };
         let (pen, mesh, thick) = (self.pen.clone(), s.sketch.clone(), ui.ctx().pixels_per_point() * 1.3);
