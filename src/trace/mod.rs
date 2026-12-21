@@ -46,6 +46,8 @@ pub struct Mat {
     pub sheen: f32,
     /// water (a glass surface): how choppy its ripples are, 0 for none
     pub ripple: f32,
+    /// how strongly its ripples gather light into bright lines on what's under them: 1 as real water, 0 not at all
+    pub caustics: f32,
     /// indices into `Scene::pictures`
     pub picture: Option<u32>,
     pub rough_map: Option<u32>,
@@ -58,7 +60,7 @@ pub struct Mat {
 
 impl Default for Mat {
     fn default() -> Self {
-        Mat { kind: Kind::Solid, color: Vec3::splat(0.8), rough: 0.6, metal: 0.0, glow: 0.0, through: 0.0, sheen: 0.0, ripple: 0.0, picture: None, rough_map: None, metal_map: None, normal_map: None, bumps: 1.0, fixture: None }
+        Mat { kind: Kind::Solid, color: Vec3::splat(0.8), rough: 0.6, metal: 0.0, glow: 0.0, through: 0.0, sheen: 0.0, ripple: 0.0, caustics: 1.0, picture: None, rough_map: None, metal_map: None, normal_map: None, bumps: 1.0, fixture: None }
     }
 }
 

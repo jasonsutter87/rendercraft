@@ -125,7 +125,7 @@ fn mat_rows(m: &Mat, of: usize) -> [[f32; 4]; 4] {
         Kind::Glass => 1,
         Kind::Light => 2,
     };
-    [v4(m.color, m.rough), [m.metal, bits(kind), pic(m.picture), m.bumps], [pic(m.rough_map), pic(m.metal_map), pic(m.normal_map), m.through], [m.sheen, m.glow, m.ripple, 0.0]]
+    [v4(m.color, m.rough), [m.metal, bits(kind), pic(m.picture), m.bumps], [pic(m.rough_map), pic(m.metal_map), pic(m.normal_map), m.through], [m.sheen, m.glow, m.ripple, m.caustics]]
 }
 
 /// The lamps that shine, as the shader reads them, and how many. `at`: where in the table they go; a lamp's profile comes
@@ -475,6 +475,51 @@ mod tests {
         job.add(256).unwrap();
         let s = job.sums().unwrap();
         s.light.iter().sum::<Vec3>() / (s.light.len() as f32 * s.samples as f32)
+    }
+
+    /// The floor of a pool, from above through its water: its light, pixel by pixel.
+    fn pool_floor(card: &Card, caustics: f32, show: Option<&str>) -> Vec<f32> {
+        let mats = vec![Mat { color: Vec3::new(0.6, 0.75, 0.8), rough: 1.0, ..Default::default() }, Mat { kind: Kind::Glass, color: Vec3::ONE, ripple: 0.6, caustics, ..Default::default() }];
+        let quads = [([-6.0, -6.0, -1.5], [12.0, 0.0, 0.0], [0.0, 12.0, 0.0]), ([-6.0, -6.0, 0.0], [12.0, 0.0, 0.0], [0.0, 12.0, 0.0])];
+        let (mut tris, mut corners) = (vec![], vec![]);
+        for (i, (a, e1, e2)) in quads.into_iter().enumerate() {
+            let (a, e1, e2) = (Vec3::from(a), Vec3::from(e1), Vec3::from(e2));
+            for (a, e1, e2) in [(a, e1, e1 + e2), (a, e1 + e2, e2)] {
+                tris.push(Tri { a, e1, e2, mat: i as u32, id: corners.len() as u32 });
+                corners.push(Corners { normals: [Vec3::Z; 3], uv: Default::default() });
+            }
+        }
+        let scene = Scene { bvh: Bvh::build(tris), lamps: vec![], things: vec![], lamp_of: vec![], sketch: Default::default(), fixtures: vec![], part_of: vec![], corners, mats, paint: vec![], pictures: vec![] };
+        let up = card.upload(&scene, &card.environment(None).unwrap()).unwrap();
+        let camera = Camera { eye: Vec3::new(0.0, -0.5, 2.5), target: Vec3::new(0.0, 0.0, -1.5), fov: 50.0, lens: 0.0, focus: None, shape: Default::default(), cut: None };
+        let light = Light { sun: Vec3::new(0.7, 0.3, 0.8).normalize(), sun_strength: Vec3::splat(4.0), sky: 0.2, air: 0.0, ..Default::default() };
+        let size = if show.is_some() { 384 } else { 96 };
+        let mut job = card.start(&up, &camera, &light, &Shot { width: size, height: size, bounces: 4, cap: f32::MAX, seed: 1, time: 3.0, pano: false }).unwrap();
+        job.add(32).unwrap();
+        let s = job.sums().unwrap();
+        let light: Vec<f32> = s.light.iter().map(|l| crate::look::luminance(*l) / s.samples as f32).collect();
+        if let Some(to) = show {
+            let top = light.iter().copied().fold(0.0, f32::max).max(1e-6);
+            let grey: Vec<u8> = light.iter().map(|l| ((l / top).powf(1.0 / 2.2) * 255.0) as u8).collect();
+            image::GrayImage::from_raw(size, size, grey).unwrap().save(to).unwrap();
+        }
+        light
+    }
+
+    #[test]
+    fn rippled_water_gathers_light_into_lines_on_what_is_under_it() {
+        let Ok(card) = Card::open() else { return println!("no graphics card here: not tested") };
+        let show = std::env::var("RENDERCRAFT_SHOW_CAUSTICS").ok();
+        let spread = |l: &[f32]| {
+            let mean = l.iter().sum::<f32>() / l.len() as f32;
+            (mean, (l.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / l.len() as f32).sqrt() / mean)
+        };
+        let (plain, flat) = spread(&pool_floor(&card, 0.0, None));
+        let (lit, lines) = spread(&pool_floor(&card, 1.0, show.as_deref()));
+        eprintln!("caustics: contrast {flat} -> {lines}, light {plain} -> {lit} ({:.2})", lit / plain);
+        // a pattern, with about as much light in all
+        assert!(lines > flat * 3.0 && lines > 0.25, "{flat} {lines}");
+        assert!((lit / plain - 1.0).abs() < 0.3, "{plain} {lit}");
     }
 
     fn even_sky(sun: f32) -> Light {

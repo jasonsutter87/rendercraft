@@ -317,6 +317,12 @@ impl App {
             if slider(ui, "Ripples", &mut choppy, 0.0..=1.0, 0.01, |v| if v < 0.02 { "Still".into() } else if v < 0.4 { "Calm".into() } else if v < 0.75 { "Lapping".into() } else { "Choppy".into() }) {
                 self.change_coat(&id, |c| c.ripple = Some(choppy));
             }
+            let mut gathers = coat.caustics.unwrap_or(1.0);
+            let r = ui.scope(|ui| slider(ui, "Caustics", &mut gathers, 0.0..=2.0, 0.05, |v| if v < 0.02 { "Off".into() } else { format!("{:.0}%", v * 100.0) }));
+            style::says(r.response, "The net of bright lines that ripples throw on what's under the water, as they bend the sun and the lamps. 100% is as real water does it.");
+            if r.inner {
+                self.change_coat(&id, |c| c.caustics = ((gathers - 1.0).abs() > 0.01).then_some(gathers));
+            }
         } else {
             let mut see_through = glass;
             if labelled(ui, "See-through", |ui| style::says(style::switch(ui, &mut see_through, "See-through"), "Glass, like a window. The colour tints it — white is clearest.")).changed() {

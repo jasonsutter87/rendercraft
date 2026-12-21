@@ -147,7 +147,14 @@ fn visible(p: vec3f, to: vec3f, far: f32) -> vec3f {
     if (h.tri == NONE) { return through; }
     if (kind_of(h.tri) != GLASS) { return vec3f(0.0); }
     let n = normalize(cross(tris[3u * h.tri + 1u].xyz, tris[3u * h.tri + 2u].xyz));
-    through *= pane(mats[mat_of(h.tri)].xyz) * (1.0 - mirrored(abs(dot(n, to))));
+    let m = mat_of(h.tri);
+    through *= pane(mats[m].xyz) * (1.0 - mirrored(abs(dot(n, to))));
+    // through ripples, light is gathered into some places and spread from others: caustics, as strong as the water says
+    let ripple = mats[m + 3u].z;
+    let caustics = mats[m + 3u].w;
+    if (ripple > 0.0 && caustics > 0.0) {
+      through *= max(mix(1.0, gathered((o + to * h.t).xy, ripple, far - left + h.t), caustics), 0.0);
+    }
     o += to * (h.t + 1e-3);
     left -= h.t + 1e-3;
   }
@@ -197,6 +204,48 @@ fn decal(s_in: Surf, p: vec3f) -> Surf {
   }
   return s;
 }
+
+// Ripples finer than those seen in reflections, which make the net of bright lines on the floor of a pool; they drift as
+// the water does.
+fn fine_slope(xy: vec2f, choppy: f32, time: f32) -> vec2f {
+  var grad = vec2f(0.0);
+  var amp = 1.0;
+  var freq = 6.0;
+  var heading = 0.4;
+  for (var i = 0; i < 7; i++) {
+    // (each a golden angle round from the last, and a little finer, so that no two line up)
+    let dir = vec2f(cos(heading), sin(heading));
+    let ph = dot(xy, dir) * freq + time * (1.1 + f32(i) * 0.37) + f32(i) * 1.7;
+    grad += dir * cos(ph) * amp;
+    amp *= 0.86;
+    freq *= 1.23;
+    heading += 2.39996;
+  }
+  return grad * choppy * 0.10;
+}
+
+fn bent(xy: vec2f, choppy: f32) -> vec2f {
+  return ripple_slope(xy, choppy, P.air.z) + fine_slope(xy, choppy, P.air.z);
+}
+
+// How much of the light through rippled water reaches a place this far under where it went through, beside still water:
+// where the ripples bend it together it's brighter, where they spread it, darker. (Each tilt of the surface bends the
+// light about a quarter as much, so a patch of it lands spread by one plus depth over four times how the tilts part.)
+fn gathered(at: vec2f, choppy: f32, depth: f32) -> f32 {
+  let e = 0.005;
+  let parting = (bent(at + vec2f(e, 0.0), choppy).x - bent(at - vec2f(e, 0.0), choppy).x
+    + bent(at + vec2f(0.0, e), choppy).y - bent(at - vec2f(0.0, e), choppy).y) / (2.0 * e);
+  let bend = 0.25 * min(depth, 4.0);
+  let spread = 1.0 + bend * parting;
+  // Seen from one place on the surface only, the light seems to grow where ripples cross; so it's divided by how much,
+  // on average, for ripples that bend it as much (worked out beforehand, as a quarter of a spread of 0 to 3).
+  let k = clamp(bend * choppy * 1.424 * 4.0, 0.0, 11.999);
+  let i = u32(k);
+  let more = mix(GROWS[i], GROWS[i + 1u], k - f32(i));
+  return min(1.0 / max(abs(spread), 0.1), 8.0) / more;
+}
+
+const GROWS = array<f32, 13>(1.0, 1.079, 1.512, 1.832, 1.813, 1.719, 1.597, 1.479, 1.378, 1.283, 1.205, 1.135, 1.064);
 
 fn surface(h: Hit, d: vec3f) -> Surf {
   let e1 = tris[3u * h.tri + 1u].xyz;
@@ -531,7 +580,7 @@ fn ripple_slope(xy: vec2f, choppy: f32, time: f32) -> vec2f {
     // turn each wave to a new heading so they cross
     dir = vec2f(dir.x * 0.60 - dir.y * 0.80, dir.x * 0.80 + dir.y * 0.60);
   }
-  return grad * choppy * 0.09;
+  return grad * choppy * 0.10;
 }
 
 fn trace(o0: vec3f, d0: vec3f) -> Path {

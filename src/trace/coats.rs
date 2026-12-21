@@ -25,6 +25,8 @@ pub struct Coat {
     pub glow: Option<f32>,
     /// make it water: see-through and reflective, with ripples this choppy (0 for a still pond, 1 for rough)
     pub ripple: Option<f32>,
+    /// how strongly the ripples gather light into bright lines on what's under them (1 as real water does, 0 not at all)
+    pub caustics: Option<f32>,
 }
 
 impl Coat {
@@ -39,6 +41,7 @@ impl Coat {
         self.name.as_ref().is_none_or(|n| n.chars().count() <= 200)
             && [self.rough, self.metal, self.glow].into_iter().flatten().all(|v| v.is_finite() && (0.0..=1e4).contains(&v))
             && self.ripple.is_none_or(|r| r.is_finite() && (0.0..=1.0).contains(&r))
+            && self.caustics.is_none_or(|c| c.is_finite() && (0.0..=2.0).contains(&c))
             && self.color.is_none_or(|c| c.to_array().into_iter().all(|v| usual(v) && v >= 0.0))
     }
 
@@ -63,6 +66,9 @@ impl Coat {
             // water is a see-through, reflective surface that happens to ripple
             m.kind = Kind::Glass;
             m.ripple = r;
+        }
+        if let Some(c) = self.caustics {
+            m.caustics = c;
         }
         if let Some(g) = self.glow.filter(|g| *g > 0.0) {
             (m.kind, m.glow) = (Kind::Light, g);
