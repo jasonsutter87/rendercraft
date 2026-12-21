@@ -328,7 +328,7 @@ fn setup(stage: &Stage, camera: &Camera, ceiling: bool, a: &LightArgs, real: Opt
             }
             ensure!(found, "the group \"{}\" has \"{name}\" in it, but there is no light called that; there is: {}", g.name, names(scene.fixtures.iter().map(|f| f.name.as_str()).chain(dials.own.iter().map(|o| o.name.as_str()).filter(|n| !n.is_empty()))));
         }
-        dials.groups.push(crate::trace::Group {
+        dials.groups.push(crate::trace::LightGroup {
             name: g.name.clone(),
             on: g.on.unwrap_or(true),
             stops: g.brightness.unwrap_or(0.0).clamp(-8.0, 8.0),

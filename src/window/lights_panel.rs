@@ -1,7 +1,7 @@
 //! The page of lights: the list, renaming, and how the one that's picked is set.
 
 use crate::style::{self, button, hint, strong, WIDE};
-use crate::trace::{Dial, Group, Profile, MOST_OWN};
+use crate::trace::{Dial, LightGroup, Profile, MOST_OWN};
 use eframe::egui::{self, Align, RichText};
 use glam::Vec3;
 use super::App;
@@ -216,7 +216,7 @@ impl App {
                     changed |= ui.selectable_value(&mut d.group, i as u8 + 1, n).changed();
                 }
                 if names.len() < MOST_GROUPS && ui.selectable_label(false, "New group").clicked() {
-                    self.dials.groups.push(Group { name: format!("Group {}", names.len() + 1), ..Default::default() });
+                    self.dials.groups.push(LightGroup { name: format!("Group {}", names.len() + 1), ..Default::default() });
                     (d.group, changed) = (self.dials.groups.len() as u8, true);
                 }
             });

@@ -12,7 +12,7 @@ pub use gpu::{Card, Uploaded};
 #[cfg(test)]
 pub use lights::Within;
 pub use profile::{read_ies, Profile};
-pub use lights::{lamp_toward, is_mouth, opaque, shade, Dial, Dials, Fixture, Group, Own, white, BULB, MOST_OWN, WARM};
+pub use lights::{lamp_toward, is_mouth, opaque, shade, Dial, Dials, Fixture, LightGroup, Own, white, BULB, MOST_OWN, WARM};
 
 /// How much lighter than its average a grain's lightest spot may be: a picture's colours are kept this many times too dark,
 /// so the model's own colour (multiplied back in) has room above 1. Lives here so a `Coat` can put a colour back the same way.

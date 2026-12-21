@@ -57,13 +57,13 @@ pub struct Dials {
     pub own: Vec<Own>,
     /// lights set together, as each light in one is set and then as the group is
     #[serde(default)]
-    pub groups: Vec<Group>,
+    pub groups: Vec<LightGroup>,
 }
 
 /// Some lights, dialled up, down or to another colour together.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Group {
+pub struct LightGroup {
     pub name: String,
     pub on: bool,
     /// on top of each light's own
@@ -74,9 +74,9 @@ pub struct Group {
     pub colour: Option<Vec3>,
 }
 
-impl Default for Group {
-    fn default() -> Group {
-        Group { name: String::new(), on: true, stops: 0.0, kelvin: USUAL, colour: None }
+impl Default for LightGroup {
+    fn default() -> LightGroup {
+        LightGroup { name: String::new(), on: true, stops: 0.0, kelvin: USUAL, colour: None }
     }
 }
 
@@ -483,7 +483,7 @@ mod tests {
 
     #[test]
     fn a_group_sets_its_lights_together() {
-        let mut d = Dials { groups: vec![Group { name: "Ceiling".into(), stops: 1.0, ..Default::default() }, Group { name: "Desk".into(), on: false, ..Default::default() }], ..Default::default() };
+        let mut d = Dials { groups: vec![LightGroup { name: "Ceiling".into(), stops: 1.0, ..Default::default() }, LightGroup { name: "Desk".into(), on: false, ..Default::default() }], ..Default::default() };
         let lamp = Dial { stops: 0.5, group: 1, ..Dial::default() };
         let desk = Dial { group: 2, ..Dial::default() };
         d.set.insert(1, lamp);
