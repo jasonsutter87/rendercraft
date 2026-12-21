@@ -176,6 +176,8 @@ pub struct Wish {
     pub ceiling: bool,
     pub gain: f32,
     pub size: [u32; 2],
+    /// dots an inch, written into a picture to keep, if it is for print
+    pub dpi: Option<u32>,
     pub samples: u32,
     /// stop getting better after this long, if it hasn't done all its samples by then (for the picture on the screen, not for one to keep)
     pub seconds: Option<f32>,
@@ -691,7 +693,7 @@ fn draw(card: &Card, stage: &Stage, w: &Wish, seen: &mut usize, asks: &Receiver<
         let picture = develop(&job.sums()?, w.gain, w.light.dark, (!last || changed).then_some(by), &w.post);
         if let (true, Some(to)) = (last, &w.save) {
             // (the window has asked, if there was one)
-            crate::safe::picture(&picture, to, true)?;
+            crate::safe::picture_at(&picture, to, true, w.dpi)?;
         }
         let far = shown_fraction(done, w.samples, began.elapsed().as_secs_f32(), w.seconds.filter(|_| w.save.is_none()), late);
         if !tell(Tell::Drawn(picture, w.camera.clone(), far)) {
@@ -772,7 +774,7 @@ mod tests {
         assert_eq!((name.as_str(), views[0].0.as_str()), ("room", "Sofa"));
         let Tell::Sun(sun) = next() else { panic!("no sun") };
         let to = std::env::temp_dir().join(format!("rendercraft-test-{}.png", std::process::id()));
-        let wish = |samples, moving, save| Ask::Draw(Box::new(Wish { camera: views[0].1.clone(), light: Light { sun, ..Default::default() }, lamps: Dials::default(), plain: Dials::default(), coats: Coats::default(), post: look::Post::default(), ceiling: true, gain: 1.0, size: [160, 90], samples, seconds: None, moving, save }));
+        let wish = |samples, moving, save| Ask::Draw(Box::new(Wish { camera: views[0].1.clone(), light: Light { sun, ..Default::default() }, lamps: Dials::default(), plain: Dials::default(), coats: Coats::default(), post: look::Post::default(), ceiling: true, gain: 1.0, size: [160, 90], dpi: None, samples, seconds: None, moving, save }));
         for _ in 0..5 {
             ask.send(wish(2, true, None)).unwrap();
         }
@@ -828,7 +830,7 @@ mod tests {
         ask.send(Ask::Open("scene/room.sketchcraft".into())).unwrap();
         let Tell::Opened { views, .. } = next() else { panic!("not opened") };
         let Tell::Sun(sun) = next() else { panic!("no sun") };
-        let wish = |samples, seconds| Ask::Draw(Box::new(Wish { camera: views[0].1.clone(), light: Light { sun, ..Default::default() }, lamps: Dials::default(), plain: Dials::default(), coats: Coats::default(), post: look::Post::default(), ceiling: true, gain: 1.0, size: [160, 90], samples, seconds, moving: false, save: None }));
+        let wish = |samples, seconds| Ask::Draw(Box::new(Wish { camera: views[0].1.clone(), light: Light { sun, ..Default::default() }, lamps: Dials::default(), plain: Dials::default(), coats: Coats::default(), post: look::Post::default(), ceiling: true, gain: 1.0, size: [160, 90], dpi: None, samples, seconds, moving: false, save: None }));
         // the samples first: it ends at one
         ask.send(wish(6, Some(3600.0))).unwrap();
         let ends = |at: u32| loop {
@@ -875,7 +877,7 @@ mod tests {
         let Tell::Opened { views, .. } = next() else { panic!("not opened") };
         let Tell::Sun(sun) = next() else { panic!("no sun") };
         let to = std::env::temp_dir().join(format!("rendercraft-kept-{}.png", std::process::id()));
-        let wish = |samples, save| Ask::Draw(Box::new(Wish { camera: views[0].1.clone(), light: Light { sun, ..Default::default() }, lamps: Dials::default(), plain: Dials::default(), coats: Coats::default(), post: look::Post::default(), ceiling: true, gain: 1.0, size: [160, 90], samples, seconds: None, moving: false, save }));
+        let wish = |samples, save| Ask::Draw(Box::new(Wish { camera: views[0].1.clone(), light: Light { sun, ..Default::default() }, lamps: Dials::default(), plain: Dials::default(), coats: Coats::default(), post: look::Post::default(), ceiling: true, gain: 1.0, size: [160, 90], dpi: None, samples, seconds: None, moving: false, save }));
         ask.send(wish(24, Some(to.clone()))).unwrap();
         // (opening a model finds its sun too) a sun to find, and a model to open, and a picture: the last of them used to be all there was left of it
         ask.send(Ask::Sun { from: views[0].1.clone(), ceiling: true }).unwrap();
@@ -913,7 +915,7 @@ mod tests {
         let Tell::Sun(sun) = next() else { panic!("no sun") };
         let dir = std::env::temp_dir().join(format!("rendercraft-batch-{}", crate::safe::fresh()));
         std::fs::create_dir_all(&dir).unwrap();
-        let wish = |samples, name: &str| Wish { camera: views[0].1.clone(), light: Light { sun, ..Default::default() }, lamps: Dials::default(), plain: Dials::default(), coats: Coats::default(), post: look::Post::default(), ceiling: true, gain: 1.0, size: [64, 36], samples, seconds: None, moving: false, save: Some(dir.join(name)) };
+        let wish = |samples, name: &str| Wish { camera: views[0].1.clone(), light: Light { sun, ..Default::default() }, lamps: Dials::default(), plain: Dials::default(), coats: Coats::default(), post: look::Post::default(), ceiling: true, gain: 1.0, size: [64, 36], dpi: None, samples, seconds: None, moving: false, save: Some(dir.join(name)) };
         ask.send(Ask::Batch(vec![wish(4, "a.png"), wish(4, "b.png"), wish(4, "c.png")])).unwrap();
         let mut seen = vec![];
         let kept = loop {
@@ -1138,7 +1140,7 @@ mod tests {
         let camera = &stage.views[0].1;
         let shown = |name: &str, dials: Dials, haze: f32, height: f32| {
             let light = Light { haze, ..sun::light(250.0, height) };
-            let w = Wish { camera: camera.clone(), light, lamps: dials, plain: Dials::default(), coats: Coats::default(), post: look::Post::default(), ceiling: true, gain: 1.0, size, samples: if keep.is_some() { 64 } else { 16 }, seconds: None, moving: false, save: None };
+            let w = Wish { camera: camera.clone(), light, lamps: dials, plain: Dials::default(), coats: Coats::default(), post: look::Post::default(), ceiling: true, gain: 1.0, size, dpi: None, samples: if keep.is_some() { 64 } else { 16 }, seconds: None, moving: false, save: None };
             let (_tx, asks) = std::sync::mpsc::channel();
             let last = std::cell::RefCell::new(None);
             let mut seen = usize::MAX;

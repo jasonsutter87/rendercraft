@@ -292,7 +292,7 @@ impl App {
         if !(about && (!settled || self.sketch)) {
             let size = if settled { full } else { full.map(|s| s.div_ceil(QUICK_SHRINK)) };
             let plain = if self.reel.on { self.reel.film.plain_at(self.reel.at, &self.fixtures()).map(|s| s.dials) } else { None }.unwrap_or_default();
-            let w = Wish { camera: camera.clone(), light: self.light(), lamps: self.dials.clone(), plain, coats: self.coats.clone(), post: self.post, ceiling: self.ceiling, gain: self.brighter.exp2(), size, samples: if settled { self.desk.live_samples } else { SAMPLES_ON_THE_MOVE }, seconds: self.live_seconds().filter(|_| settled), moving: !settled, save: None };
+            let w = Wish { camera: camera.clone(), light: self.light(), lamps: self.dials.clone(), plain, coats: self.coats.clone(), post: self.post, ceiling: self.ceiling, gain: self.brighter.exp2(), size, dpi: None, samples: if settled { self.desk.live_samples } else { SAMPLES_ON_THE_MOVE }, seconds: self.live_seconds().filter(|_| settled), moving: !settled, save: None };
             let _ = self.ask.send(Ask::Draw(Box::new(w)));
             (self.asked, self.refining) = (Some(camera), settled.then_some(0.0));
         }
