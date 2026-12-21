@@ -863,18 +863,15 @@ mod tests {
         let stage = Stage::open(&card, Path::new("scene/room.sketchcraft"), None).unwrap();
         let camera = stage.views[0].1.clone();
         let setup = Setup { sun: [250.0, 30.0], lamps: true, ..Default::default() };
-        // A CPU stand-in (e.g. WARP on CI's Windows runner) is far too slow to shoot a full film
-        // inside the 1h CI cap, so shrink the film there — it still exercises the whole path.
-        let mut film = Film { length: if card.software { 1.0 } else { 3.0 }, ..Default::default() };
+        let mut film = Film { length: 3.0, ..Default::default() };
         film.go(camera.clone(), Move::TrackRight, |p, d| stage.scene.bvh.hit(p, d).map_or(f32::MAX, |h| h.0));
         film.day(&setup);
         let dir = std::env::temp_dir().join(format!("rendercraft-shoot-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let (size, samples) = if card.software { ([64, 36], 4) } else { ([160, 90], 8) };
-        let take = Take { film, camera, setup, ceiling: true, size, samples, to: dir.join("day.gif"), replace: false, codec: crate::codec::Codec::default() };
+        let take = Take { film, camera, setup, ceiling: true, size: [160, 90], samples: 8, to: dir.join("day.gif"), replace: false, codec: crate::codec::Codec::default() };
         let (mut shown, mut last) = (vec![], 0);
         assert!(shoot(&card, &stage, &take, |done, of, p| {
-            assert!(done >= last && of == take.frames() * samples);
+            assert!(done >= last && of == take.frames() * 8);
             last = done;
             shown.extend(p);
             true
@@ -883,10 +880,8 @@ mod tests {
         let mean = |p: &RgbImage| p.as_raw().iter().map(|c| f32::from(*c)).sum::<f32>() / p.as_raw().len() as f32;
         let all: Vec<f32> = shown.iter().map(mean).collect();
         let most = all.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
-        // (a card that's only software, as on the Linux machines that test this, draws it a little differently: 17;
-        //  fewer samples on a CPU stand-in are noisier still, so the frame-to-frame bound is looser there)
-        let most_ok = if card.software { 30.0 } else { 20.0 };
-        assert!(most < most_ok && all.iter().all(|m| *m > 8.0), "{all:.0?}");
+        // (a card that's only software, as on the Linux machines that test this, draws it a little differently: 17)
+        assert!(most < 20.0 && all.iter().all(|m| *m > 8.0), "{all:.0?}");
         assert!(take.to.exists());
         let never = Take { to: dir.join("never.mp4"), ..take };
         assert!(!shoot(&card, &stage, &never, |done, _, _| done < 20).unwrap());
