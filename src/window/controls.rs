@@ -1,6 +1,6 @@
 //! The page of controls: view, time of day, size and quality.
 
-use crate::{codec, sun};
+use crate::{codec, film, sun};
 use crate::studio::Ask;
 use crate::style::{self, button, colours, heading, hint, strong, WIDE};
 use eframe::egui::{self, Align, Layout, RichText};
@@ -202,6 +202,7 @@ impl App {
             self.reel.gif = kind == 1;
             if !self.reel.gif {
                 self.codec_choice(ui);
+                self.rate_choice(ui);
             }
         }
         let size = if film { &mut self.reel.size } else { &mut self.size };
@@ -216,6 +217,16 @@ impl App {
         let (quality, all) = if film { (&mut self.reel.quality, FILM_QUALITIES) } else { (&mut self.quality, QUALITIES) };
         ui.scope(|ui| style::choose(ui, quality, &all.map(|q| q.0))).response.on_hover_text(all[*quality].2);
         ui.add_space(12.0);
+    }
+
+    /// How many pictures a second.
+    fn rate_choice(&mut self, ui: &mut egui::Ui) {
+        let mut which = film::FRAME_RATES.iter().position(|r| *r == self.reel.film.fps).unwrap_or(0);
+        let names = film::FRAME_RATES.map(|r| format!("{r:.0} fps"));
+        ui.scope(|ui| style::choose(ui, &mut which, &names.each_ref().map(String::as_str)))
+            .response
+            .on_hover_text("Pictures a second: 24 looks like the cinema, 30 like TV, 60 is the smoothest. More takes longer to make.");
+        self.reel.film.fps = film::FRAME_RATES[which];
     }
 
     /// Which encoder packs the MP4: H.264 to play everywhere, or AV1 for patent-free, smaller files.

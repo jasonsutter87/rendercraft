@@ -55,6 +55,8 @@ rendercraft <model> [options]       draws a picture without one (.sketchcraft, .
                         track-left, track-right, push-in, pull-back or go-round
   --day                 a film of a day going by, which may have a move in it too
   --seconds 5           how long the film is
+  --ease NAME           how a film starts and stops: smooth (the usual), soft or even
+  --fps 24              pictures a second in an .mp4: 24, 30 or 60 (a .gif keeps its own)
   --av1                 pack an .mp4 as AV1 (patent-free, smaller); the default is H.264, which plays everywhere
   --no-lamps            by daylight only
   --no-ceiling          leave a room open if it was drawn without a ceiling";
@@ -73,6 +75,8 @@ struct Args {
     how: Option<film::Move>,
     day: bool,
     seconds: f32,
+    ease: f32,
+    fps: f32,
     dark: bool,
     bare: bool,
     window: bool,
@@ -90,7 +94,7 @@ fn numbers<T: std::str::FromStr + Copy + Default, const N: usize>(flag: &str, te
 }
 
 fn args() -> Result<Args> {
-    let mut a = Args { model: PathBuf::new(), out: None, view: None, eye: None, target: None, fov: None, size: studio::DEFAULT_SIZE, samples: 32, sun: None, exposure: 1.0, how: None, day: false, seconds: 5.0, dark: false, bare: false, window: false, follow: false, replace: false, codec: codec::Codec::H264 };
+    let mut a = Args { model: PathBuf::new(), out: None, view: None, eye: None, target: None, fov: None, size: studio::DEFAULT_SIZE, samples: 32, sun: None, exposure: 1.0, how: None, day: false, seconds: 5.0, ease: 1.0, fps: film::FRAME_RATES[0], dark: false, bare: false, window: false, follow: false, replace: false, codec: codec::Codec::H264 };
     let mut given = std::env::args().skip(1);
     while let Some(arg) = given.next() {
         let mut value = || given.next().with_context(|| format!("{arg} needs a value"));
@@ -110,6 +114,14 @@ fn args() -> Result<Args> {
             }
             "--day" => a.day = true,
             "--seconds" => a.seconds = numbers::<_, 1>(&arg, &value()?)?[0],
+            "--ease" => {
+                let name = value()?;
+                a.ease = film::eased(&name).with_context(|| format!("there is no \"{name}\" way to ease; there is: {}", film::EASES.map(|e| film::called(e.1)).join(", ")))?;
+            }
+            "--fps" => {
+                a.fps = numbers::<_, 1>(&arg, &value()?)?[0];
+                ensure!(film::FRAME_RATES.contains(&a.fps), "a film has 24, 30 or 60 pictures a second");
+            }
             "--no-lamps" => a.dark = true,
             "--no-ceiling" => a.bare = true,
             "--av1" => a.codec = codec::Codec::Av1,
@@ -206,7 +218,7 @@ fn draw(a: Args) -> Result<()> {
     let [direction, height] = sun_for(&a, scene, &camera);
     if filmed {
         let setup = setup::Setup { sun: [direction, height], brighter: a.exposure.log2(), lamps: !a.dark, ..Default::default() };
-        let mut film = film::Film { length: a.seconds.clamp(film::SHORTEST, film::LONGEST), ..Default::default() };
+        let mut film = film::Film { length: a.seconds.clamp(film::SHORTEST, film::LONGEST), ease: a.ease, fps: a.fps, ..Default::default() };
         if let Some(how) = a.how {
             film.go(camera.clone(), how, |p, d| scene.bvh.hit(p, d).map_or(f32::MAX, |h| h.0));
         }

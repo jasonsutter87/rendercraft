@@ -200,6 +200,24 @@ impl App {
         self.play(true);
     }
 
+    /// Stands still for a moment here, and what comes after waits.
+    pub(super) fn give_hold(&mut self, by: f32) {
+        self.settle();
+        self.number_lights();
+        let at = self.reel.at;
+        if self.reel.film.hold(at, by, &self.fixtures()) {
+            self.reel.home = None;
+            self.go_to(at, false);
+        } else {
+            self.note = Some(super::Note::Trouble(format!("A film can't be longer than {:.0} seconds.", film::LONGEST)));
+        }
+    }
+
+    pub(super) fn give_ease(&mut self, ease: f32) {
+        self.reel.film.ease = ease;
+        self.go_to(self.reel.at, false);
+    }
+
     pub(super) fn give_day(&mut self) {
         self.settle();
         self.number_lights();
