@@ -11,6 +11,14 @@ mod thanks {
 }
 pub(super) use thanks::CONTRIBUTORS;
 
+/// "Version 0.3.0", and for a build that isn't a release, "development" and its commit after it.
+fn version() -> String {
+    match env!("RENDERCRAFT_BUILD") {
+        "" => format!("Version {}", env!("CARGO_PKG_VERSION")),
+        build => format!("Version {} + {build}", env!("CARGO_PKG_VERSION")),
+    }
+}
+
 pub(super) const WEBSITE: &str = "https://tryrendercraft.com/";
 const LINKS: [(&str, &str); 4] = [
     ("Website: tryrendercraft.com", WEBSITE),
@@ -35,7 +43,7 @@ impl App {
                 ui.add(egui::Image::new(&self.art.logo).fit_to_exact_size(egui::vec2(96.0, 96.0)).corner_radius(20.0).alt_text("RenderCraft"));
                 ui.add_space(8.0);
                 ui.label(RichText::new("RenderCraft").font(strong(26.0)));
-                ui.label(RichText::new(format!("Version {}", env!("CARGO_PKG_VERSION"))).color(c.muted));
+                ui.label(RichText::new(version()).color(c.muted));
                 ui.add_space(10.0);
                 ui.label(RichText::new("Always free. Never freemium. Never paid.").font(strong(16.0)));
                 ui.label(RichText::new("It's a promise.").color(c.muted));
@@ -103,6 +111,17 @@ fn rows(wide: &[f32], most: f32, gap: f32) -> Vec<std::ops::Range<usize>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_build_that_isnt_a_release_says_so() {
+        let v = version();
+        assert!(v.starts_with(&format!("Version {}", env!("CARGO_PKG_VERSION"))));
+        // (a release, or code without its history, says the version alone)
+        match env!("RENDERCRAFT_BUILD") {
+            "" => assert_eq!(v, format!("Version {}", env!("CARGO_PKG_VERSION"))),
+            b => assert!(b.starts_with("development (") && v.ends_with(&format!(" + {b}")), "{v}"),
+        }
+    }
 
     #[test]
     fn names_go_on_as_few_lines_as_fit() {
