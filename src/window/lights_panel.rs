@@ -343,7 +343,7 @@ impl App {
         style::says(r.response, "The shape of light a real fitting throws. Makers publish it as an IES file for each of their lights.");
         if file {
             if let Some(path) = rfd::FileDialog::new().add_filter("IES light profile", &["ies", "IES"]).pick_file() {
-                match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| crate::trace::read_ies(&t)) {
+                match crate::safe::read_text(&path, 1 << 20).map_err(|e| e.to_string()).and_then(|t| crate::trace::read_ies(&t)) {
                     Ok(read) => *p = read,
                     Err(e) => self.note = Some(super::Note::Trouble(format!("{} couldn't be used: {e}", path.display()))),
                 }

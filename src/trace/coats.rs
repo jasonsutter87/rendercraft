@@ -123,6 +123,7 @@ impl Decal {
 
     /// Its picture, small enough to send: in sRGB, with what's see-through in it.
     pub fn read(&self) -> Option<image::RgbaImage> {
+        crate::safe::readable(&self.picture, crate::safe::MOST_PICTURE).ok()?;
         let p = image::open(&self.picture).ok()?.to_rgba8();
         let (w, h) = p.dimensions();
         if w.max(h) <= DECAL_PIXELS {

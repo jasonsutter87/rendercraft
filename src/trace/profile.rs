@@ -66,7 +66,7 @@ pub fn read_ies(text: &str) -> Result<Profile, String> {
         if tilt.trim().eq_ignore_ascii_case("TILT=INCLUDE") {
             // the lamp's tilt table comes first: its geometry, a count, then that many angles and as many factors
             let n: Vec<&str> = rest.split_whitespace().collect();
-            let count: usize = n.get(1).and_then(|s| s.parse::<f32>().ok()).ok_or_else(bad)? as usize;
+            let count: usize = n.get(1).and_then(|s| s.parse::<f32>().ok()).filter(|c| (0.0..=10_000.0).contains(c)).ok_or_else(bad)? as usize;
             rest = n.get(2 + 2 * count..).ok_or_else(bad)?.join(" ");
         } else {
             return Err("this IES file keeps its tilt in another file, which RenderCraft doesn't read".into());
@@ -75,6 +75,8 @@ pub fn read_ies(text: &str) -> Result<Profile, String> {
     let n: Vec<f32> = rest.split_whitespace().map(|s| s.parse::<f32>()).collect::<Result<_, _>>().map_err(|_| bad())?;
     let (vertical, horizontal) = (*n.get(3).ok_or_else(bad)? as usize, *n.get(4).ok_or_else(bad)? as usize);
     let kind = *n.get(5).ok_or_else(bad)? as u32;
+    // (a real one has a few hundred angles at most; this keeps the sums below from going round)
+    ensure_small(vertical, horizontal).ok_or_else(bad)?;
     if kind != 1 {
         return Err("only IES files measured round a lamp's aim (type C, the usual one) can be read".into());
     }
@@ -100,6 +102,15 @@ pub fn read_ies(text: &str) -> Result<Profile, String> {
         return Err("that IES file gives no light".into());
     }
     Ok(Profile::Measured(curve.map(|c| c / top)))
+}
+
+fn ensure_small(vertical: usize, horizontal: usize) -> Option<()> {
+    (vertical <= 10_000 && horizontal <= 10_000).then_some(())
+}
+
+/// Could a person have meant it? (A saved setup can be damaged or changed by hand.)
+pub fn sane(p: &Profile) -> bool {
+    p.curve().iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v))
 }
 
 #[cfg(test)]

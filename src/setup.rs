@@ -105,7 +105,9 @@ pub fn usual(x: f32) -> bool {
 
 impl Sane for Setup {
     fn sane(&self) -> bool {
-        let dial = |d: &Dial| usual(d.kelvin) && usual(d.stops) && d.beam.is_none_or(usual) && [d.colour, d.aim].into_iter().flatten().all(|v| v.to_array().into_iter().all(usual));
+        let dial = |d: &Dial| usual(d.kelvin) && usual(d.stops) && d.beam.is_none_or(usual) && [d.colour, d.aim].into_iter().flatten().all(|v| v.to_array().into_iter().all(usual)) && d.profile.as_ref().is_none_or(crate::trace::profile_sane);
+        let group = |g: &crate::trace::LightGroup| g.name.chars().count() <= 200 && usual(g.kelvin) && g.stops.abs() <= 16.0 && g.colour.is_none_or(|c| c.to_array().into_iter().all(|v| usual(v) && v >= 0.0));
+        let decal = |d: &crate::trace::Decal| [d.at, d.facing].iter().all(|v| v.to_array().into_iter().all(usual)) && d.width > 0.0 && usual(d.width) && usual(d.turn);
         let own = |o: &Own| dial(&o.dial) && usual(o.radius) && std::iter::once(o.at).chain(o.panel.into_iter().flatten()).all(|v| v.to_array().into_iter().all(usual));
         [self.sun[0], self.sun[1], self.brighter, self.haze].into_iter().all(usual)
             && self.dials.set.len().max(self.names.len()) <= MOST_LISTED
@@ -117,6 +119,10 @@ impl Sane for Setup {
             && self.dials.set.values().all(dial)
             && self.dials.own.iter().all(own)
             && self.coats.set.values().all(|c| c.sane())
+            && self.dials.groups.len() < 250
+            && self.dials.groups.iter().all(group)
+            && self.coats.decals.len() <= crate::trace::MOST_DECALS
+            && self.coats.decals.iter().all(decal)
     }
 }
 

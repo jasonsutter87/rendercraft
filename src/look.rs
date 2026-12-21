@@ -71,6 +71,7 @@ pub fn photo(path: &Path) -> Result<Arc<RgbImage>, String> {
     if let Some((_, img)) = kept.as_ref().filter(|(p, _)| p == path) {
         return Ok(img.clone());
     }
+    crate::safe::readable(path, crate::safe::MOST_PICTURE).map_err(|e| e.to_string())?;
     let img = Arc::new(image::open(path).map_err(|e| format!("{} couldn't be read as a picture: {e}", path.display()))?.to_rgb8());
     *kept = Some((path.to_path_buf(), img.clone()));
     Ok(img)

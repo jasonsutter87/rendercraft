@@ -232,6 +232,7 @@ fn colour(text: &str) -> Result<Vec3> {
 
 impl LightArg {
     fn over(&self, d: Dial) -> Result<Dial> {
+        ensure!(self.aim.iter().flatten().chain(&self.brightness).chain(&self.kelvin).chain(&self.beam).all(|v| v.is_finite()), "a light's numbers have to be numbers");
         Ok(Dial {
             on: self.on.unwrap_or(d.on),
             stops: self.brightness.unwrap_or(d.stops).clamp(-8.0, 8.0),
@@ -260,7 +261,7 @@ fn profile(said: &str) -> Result<crate::trace::Profile> {
     if let Some(p) = Profile::BUILT_IN.into_iter().find(|p| serde_json::to_value(p).ok().and_then(|v| v.as_str().map(str::to_string)) == Some(plain.clone())) {
         return Ok(p);
     }
-    let text = std::fs::read_to_string(said).with_context(|| format!("\"{said}\" is neither downlight, spot nor wall_wash, nor an IES file that can be read"))?;
+    let text = safe::read_text(Path::new(said), 1 << 20).with_context(|| format!("\"{said}\" is neither downlight, spot nor wall_wash, nor an IES file that can be read"))?;
     crate::trace::read_ies(&text).map_err(anyhow::Error::msg)
 }
 
@@ -299,6 +300,7 @@ fn setup(stage: &Stage, camera: &Camera, ceiling: bool, a: &LightArgs, real: Opt
     }
     ensure!(a.add_lights.len() <= MOST_OWN, "not more than {MOST_OWN} lights can be added");
     for (i, l) in a.add_lights.iter().enumerate() {
+        ensure!(l.at.iter().chain(&l.size).chain(&l.width).chain(&l.height).all(|v| v.is_finite()), "a light's numbers have to be numbers");
         let of = LightArg { name: String::new(), on: l.on, brightness: l.brightness, kelvin: l.kelvin, colour: l.colour.clone(), beam: if l.kind == Kind::Spotlight { l.beam.or(Some(40.0)) } else { l.beam }, aim: l.aim, profile: l.profile.clone() };
         let at = Vec3::from(l.at);
         let toward = (l.aim.map_or(at - Vec3::Z, Vec3::from) - at).normalize_or(-Vec3::Z);
@@ -316,6 +318,7 @@ fn setup(stage: &Stage, camera: &Camera, ceiling: bool, a: &LightArgs, real: Opt
     }
     ensure!(a.light_groups.len() < 250, "that's too many groups of lights");
     for (i, g) in a.light_groups.iter().enumerate() {
+        ensure!(g.brightness.iter().chain(&g.kelvin).all(|v| v.is_finite()), "a group's numbers have to be numbers");
         let n = i as u8 + 1;
         for name in &g.lights {
             let mut found = false;
@@ -344,6 +347,8 @@ fn setup(stage: &Stage, camera: &Camera, ceiling: bool, a: &LightArgs, real: Opt
             None => surface_near(scene, Vec3::from(d.at)).with_context(|| format!("there's no surface within half a metre of {:?} for a decal to go on", d.at))?,
         };
         let picture = PathBuf::from(&d.picture);
+        ensure!(d.at.iter().chain(d.facing.iter().flatten()).chain(&d.width).chain(&d.turn).all(|v| v.is_finite()), "a decal's numbers have to be numbers");
+        safe::readable(&picture, safe::MOST_PICTURE)?;
         ensure!(image::image_dimensions(&picture).is_ok(), "\"{}\" isn't a picture that can be read", d.picture);
         coats.decals.push(crate::trace::Decal { width: d.width.unwrap_or(1.0).clamp(0.01, 100.0), turn: d.turn.unwrap_or(0.0), ..crate::trace::Decal::new(picture, at, facing) });
     }
@@ -589,6 +594,10 @@ impl Session {
     fn render_picture(&self, a: PictureArgs) -> Result<Value> {
         if let Some(to) = &a.save_to {
             may_write(to, &["png", "jpg"], a.replace, &held(&self.made))?;
+            // (the passes beside it are held to the same: one made here before, and replace said, or none there)
+            for p in crate::passes::names(to).iter().filter(|_| a.light.passes) {
+                may_write(p, &["png", "exr"], a.replace, &held(&self.made))?;
+            }
         }
         let made = self.made.clone();
         let want = a.image;
@@ -601,6 +610,9 @@ impl Session {
             let p = studio::still_kept(&s.card, stage, &camera, &setup, ceiling, size(a.size, studio::DEFAULT_SIZE), a.samples.unwrap_or(16).clamp(1, 1024), a.save_to.as_deref().map(|to| (to, a.replace)))?;
             if let Some(to) = &a.save_to {
                 held(&made).insert(plain(to));
+                if a.light.passes {
+                    held(&made).extend(crate::passes::names(to).iter().map(|p| plain(p)));
+                }
             }
             Ok((p, setup.sun, a.save_to))
         })?;
