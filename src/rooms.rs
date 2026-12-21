@@ -99,7 +99,7 @@ impl Room {
             }
             for turn in 0..24 {
                 let fwd = sun::toward(turn as f32 * 15.0, -6.0);
-                let c = Camera { eye, target: eye + fwd * 3.0, fov, lens: 0.0, focus: None };
+                let c = Camera { eye, target: eye + fwd * 3.0, fov, lens: 0.0, focus: None, shape: Default::default() };
                 let score = worth(s, &c);
                 if best.as_ref().is_none_or(|b| score > b.0) {
                     best = Some((score, c));
@@ -115,8 +115,8 @@ fn worth(s: &trace::Scene, c: &Camera) -> f32 {
     let (w, h) = (24, 14);
     let mut seen = std::collections::HashMap::new();
     let mut score = 0.0;
-    for d in sun::rays(c, 16.0 / 9.0, w, h) {
-        let (mut o, mut far, mut glass) = (c.eye, 0.0, false);
+    for (mut o, d) in sun::rays(c, 16.0 / 9.0, w, h) {
+        let (mut far, mut glass) = (0.0, false);
         loop {
             let Some((t, i)) = s.bvh.hit(o, d) else {
                 score -= if glass { 0.0 } else { 1.5 };

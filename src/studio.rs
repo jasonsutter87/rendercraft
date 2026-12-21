@@ -38,7 +38,7 @@ pub struct Stage {
 
 impl From<CameraSpec> for Camera {
     fn from(c: CameraSpec) -> Camera {
-        Camera { eye: DVec3::from(c.eye).as_vec3(), target: DVec3::from(c.target).as_vec3(), fov: c.fov as f32, lens: 0.0, focus: None }
+        Camera { eye: DVec3::from(c.eye).as_vec3(), target: DVec3::from(c.target).as_vec3(), fov: c.fov as f32, lens: 0.0, focus: None, shape: Default::default() }
     }
 }
 
@@ -1024,7 +1024,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let stage = Stage::open(&card, Path::new("scene/room.sketchcraft"), None).unwrap();
         let eye = glam::vec3(26.0, -26.0, 10.0);
-        let camera = Camera { eye, target: eye + glam::vec3(-0.5, 0.5, 0.25), fov: 60.0, lens: 0.0, focus: None };
+        let camera = Camera { eye, target: eye + glam::vec3(-0.5, 0.5, 0.25), fov: 60.0, lens: 0.0, focus: None, shape: Default::default() };
         for (name, w) in crate::weather::SKIES {
             let setup = Setup { sun: [250.0, 30.0], weather: w, ..Default::default() };
             let img = still(&card, &stage, &camera, &setup, true, [960, 540], 64).unwrap();

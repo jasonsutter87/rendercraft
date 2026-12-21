@@ -63,7 +63,7 @@ impl App {
             self.paint = None;
         }
         let lens = Lens::of(&self.camera, space, self.taller(space));
-        let at = |p: egui::Pos2| self.seen().and_then(|s| s.material_at(self.camera.eye, lens.ray(p)).map(str::to_string));
+        let at = |p: egui::Pos2| self.seen().and_then(|s| { let (from, d) = lens.ray_from(p); s.material_at(from, d) }.map(str::to_string));
         if let Some(p) = r.hover_pos().filter(|_| !r.dragged()) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             // the name of what's under the pointer, in a little tag above it

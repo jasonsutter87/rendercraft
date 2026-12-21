@@ -1,6 +1,6 @@
 //! Where things are in the picture on the screen, and moving the camera by hand.
 
-use crate::trace::Camera;
+use crate::trace::{Camera, Frame};
 use eframe::egui;
 use glam::{Quat, Vec3};
 
@@ -11,29 +11,35 @@ pub(super) struct Lens {
     /// across and up, as far as half the picture's height is
     pub(super) right: Vec3,
     pub(super) up: Vec3,
+    pub(super) flat: bool,
     middle: egui::Pos2,
     half: f32,
 }
 
 impl Lens {
     pub(super) fn of(c: &Camera, space: egui::Rect, taller: f32) -> Lens {
-        let fwd = (c.target - c.eye).normalize_or(Vec3::Y);
-        let right = fwd.cross(if fwd.cross(Vec3::Z).length() < 1e-3 { Vec3::Y } else { Vec3::Z }).normalize();
-        let tan = (c.fov.to_radians() * 0.5).tan() * taller;
-        Lens { eye: c.eye, fwd, right: right * tan, up: right.cross(fwd) * tan, middle: space.center(), half: (space.height() * 0.5).max(1.0) }
+        let f = c.frame(1.0);
+        Lens { eye: f.eye, fwd: f.fwd, right: f.right * taller, up: f.up * taller, flat: f.flat, middle: space.center(), half: (space.height() * 0.5).max(1.0) }
+    }
+
+    fn frame(&self) -> Frame {
+        Frame { eye: self.eye, fwd: self.fwd, right: self.right, up: self.up, flat: self.flat }
+    }
+
+    /// Where the ray through a point on the screen starts, and which way it goes.
+    pub(super) fn ray_from(&self, p: egui::Pos2) -> (Vec3, Vec3) {
+        let d = (p - self.middle) / self.half;
+        self.frame().ray(d.x, -d.y)
     }
 
     pub(super) fn ray(&self, p: egui::Pos2) -> Vec3 {
-        let d = (p - self.middle) / self.half;
-        (self.fwd + self.right * d.x - self.up * d.y).normalize()
+        self.ray_from(p).1
     }
 
     /// None behind the camera.
     pub(super) fn shows(&self, p: Vec3) -> Option<egui::Pos2> {
-        let v = p - self.eye;
-        let far = v.dot(self.fwd);
-        let part = |a: Vec3| v.dot(a) / a.length_squared() / far;
-        (far > 0.05).then(|| self.middle + egui::vec2(part(self.right), -part(self.up)) * self.half)
+        let (x, y, far) = self.frame().place(p)?;
+        (far > 0.05).then(|| self.middle + egui::vec2(x, -y) * self.half)
     }
 
     pub(super) fn covers(&self, lo: Vec3, hi: Vec3) -> Option<egui::Rect> {
@@ -115,7 +121,7 @@ mod tests {
     use super::*;
 
     fn camera(away: f32) -> Camera {
-        Camera { eye: Vec3::new(0.0, -away, 1.5), target: Vec3::new(0.0, 0.0, 1.5), fov: 45.0, lens: 0.0, focus: None }
+        Camera { eye: Vec3::new(0.0, -away, 1.5), target: Vec3::new(0.0, 0.0, 1.5), fov: 45.0, lens: 0.0, focus: None, shape: Default::default() }
     }
 
     #[test]

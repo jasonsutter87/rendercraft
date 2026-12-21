@@ -123,7 +123,7 @@ fn camera(keys: &[(f32, Camera)], t: f32, ease: f32) -> Option<Camera> {
         let eye = curve3(&keys.iter().map(|(t, c)| (*t, c.eye)).collect::<Vec<_>>(), t, ease);
         (eye, eye + way * far)
     };
-    Some(Camera { eye, target, fov: curve(&part(&|c| c.fov), t, ease), lens: first.lens, focus: first.focus })
+    Some(Camera { eye, target, fov: curve(&part(&|c| c.fov), t, ease), lens: first.lens, focus: first.focus, shape: first.shape })
 }
 
 /// Between two ways a light is set. Off is as dark as can be, so that lights fade.
@@ -415,7 +415,7 @@ mod tests {
     use super::*;
 
     fn cam(eye: [f32; 3], target: [f32; 3]) -> Camera {
-        Camera { eye: eye.into(), target: target.into(), fov: 40.0, lens: 0.0, focus: None }
+        Camera { eye: eye.into(), target: target.into(), fov: 40.0, lens: 0.0, focus: None, shape: Default::default() }
     }
 
     #[test]

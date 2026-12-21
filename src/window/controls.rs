@@ -1,6 +1,7 @@
 //! The page of controls: view, time of day, size and quality.
 
 use crate::{codec, film, place, sun};
+use crate::trace::Shape;
 use crate::studio::Ask;
 use crate::style::{self, button, colours, heading, hint, strong, WIDE};
 use eframe::egui::{self, Align, Layout, RichText};
@@ -15,6 +16,14 @@ const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Au
 const LIVE_SAMPLES: [u32; 7] = [8, 15, 32, 64, 128, SAMPLES_AT_REST, 512];
 
 /// A name, and what goes at the other end.
+fn shape_name(s: Shape) -> &'static str {
+    match s {
+        Shape::Usual => "As the eye sees",
+        Shape::Upright => "Walls upright",
+        Shape::Flat => "Flat (no perspective)",
+    }
+}
+
 fn plain_row<R>(ui: &mut egui::Ui, name: &str, end: impl FnOnce(&mut egui::Ui) -> R) -> R {
     ui.allocate_ui_with_layout(egui::vec2(WIDE, 34.0), Layout::left_to_right(Align::Center), |ui| {
         ui.label(name);
@@ -179,7 +188,10 @@ impl App {
         });
         self.save_several(ui);
         if let Some(i) = to {
+            // (a view is a place to stand; the lens's shape is kept)
+            let shape = self.camera.shape;
             (self.camera, self.view) = (self.views[i].1.clone(), Some(i));
+            self.camera.shape = shape;
             // (it stays the time of day it is)
             if self.time() == 0 && !self.place.real {
                 self.find_sun();
@@ -189,6 +201,24 @@ impl App {
         }
         if slider(ui, "Width", &mut self.camera.fov, 15.0..=90.0, 1.0, |v| format!("{v:.0}°")) {
             self.touch(true);
+        }
+        self.lens_shape(ui);
+    }
+
+    /// As the eye sees, with walls kept upright, or flat for plans and elevations.
+    fn lens_shape(&mut self, ui: &mut egui::Ui) {
+        let mut shape = self.camera.shape;
+        plain_row(ui, "Shape", |ui| {
+            let r = egui::ComboBox::from_id_salt("lens shape").width(150.0).selected_text(shape_name(shape)).show_ui(ui, |ui| {
+                for s in [Shape::Usual, Shape::Upright, Shape::Flat] {
+                    ui.selectable_value(&mut shape, s, shape_name(s));
+                }
+            });
+            style::says(r.response, "Walls upright: tall things don't lean, however you tip the camera. Flat: no perspective, for plans and elevations.");
+        });
+        if shape != self.camera.shape {
+            self.camera.shape = shape;
+            self.touch(false);
         }
     }
 

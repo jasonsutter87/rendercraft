@@ -25,6 +25,7 @@ struct CameraArgs {
     eye: Option<[f32; 3]>,
     target: Option<[f32; 3]>,
     fov: Option<f32>,
+    shape: Option<crate::trace::Shape>,
 }
 
 #[derive(Deserialize, Clone, Default)]
@@ -156,6 +157,7 @@ fn camera(stage: &Stage, a: &CameraArgs) -> Result<Camera> {
     c.eye = a.eye.map_or(c.eye, Vec3::from);
     c.target = a.target.map_or(c.target, Vec3::from);
     c.fov = a.fov.unwrap_or(c.fov).clamp(5.0, 120.0);
+    c.shape = a.shape.unwrap_or(c.shape);
     ensure!(c.eye.distance(c.target) > 1e-3, "the camera is where it's looking: eye and target have to differ");
     Ok(c)
 }
@@ -645,6 +647,7 @@ pub fn catalog() -> Value {
         "eye": place("where the camera is, in place of a view's"),
         "target": place("what it looks at"),
         "fov": number("how much it sees from top to bottom, in degrees"),
+        "shape": { "type": "string", "enum": ["usual", "upright", "flat"], "description": "usual: as the eye sees; upright: walls stay upright however the camera tips (two-point perspective); flat: no perspective (orthographic), as big far off as near" },
     });
     let light = json!({
         "time": { "type": "string", "enum": ["day", "dusk", "night"] },

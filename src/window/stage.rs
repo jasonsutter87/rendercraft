@@ -66,7 +66,7 @@ impl App {
         let found = s.fixtures.iter().filter(|f| !is_flame(&f.name)).map(|f| ((f.lo + f.hi) * 0.5, dial(f.key)));
         let own = self.dials.own.iter().map(|o| (o.at, o.dial));
         let lamps = own.chain(found).filter(|l| shines(&l.1)).map(|(at, d)| lamp_toward(at, &d)).take(sketch::LAMPS).collect();
-        let look = Look { eye: lens.eye, fwd: lens.fwd, right: lens.right, up: lens.up, day, lamps, lit: lit.take(sketch::LIT).collect() };
+        let look = Look { eye: lens.eye, fwd: lens.fwd, right: lens.right, up: lens.up, flat: lens.flat, day, lamps, lit: lit.take(sketch::LIT).collect() };
         let (pen, mesh, thick) = (self.pen.clone(), s.sketch.clone(), ui.ctx().pixels_per_point() * 1.3);
         let draw = eframe::egui_glow::CallbackFn::new(move |info, painter| {
             use eframe::glow::HasContext;

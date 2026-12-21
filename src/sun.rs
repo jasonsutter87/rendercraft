@@ -2,7 +2,7 @@
 //! camera's side, so that the model has a bright side and a dark one.
 
 use crate::trace::{Camera, Kind, Light, Scene};
-use glam::{Mat3, Vec3};
+use glam::Vec3;
 
 pub struct Place {
     /// toward the sun
@@ -64,22 +64,15 @@ fn sphere(n: usize) -> impl Iterator<Item = Vec3> {
     })
 }
 
-/// Rays through a picture, `w` across and `h` down.
-pub fn rays(c: &Camera, aspect: f32, w: usize, h: usize) -> impl Iterator<Item = Vec3> {
-    let fwd = (c.target - c.eye).normalize_or(Vec3::Y);
-    let right = fwd.cross(if fwd.cross(Vec3::Z).length() < 1e-3 { Vec3::Y } else { Vec3::Z }).normalize();
-    let view = Mat3::from_cols(right, right.cross(fwd), fwd);
-    let tan = (c.fov.to_radians() * 0.5).tan();
-    (0..w * h).map(move |i| {
-        let (x, y) = (((i % w) as f32 + 0.5) / w as f32 * 2.0 - 1.0, ((i / w) as f32 + 0.5) / h as f32 * 2.0 - 1.0);
-        (view * Vec3::new(x * tan * aspect, y * tan, 1.0)).normalize()
-    })
+/// Rays through a picture, `w` across and `h` down: where each starts, and which way it goes.
+pub fn rays(c: &Camera, aspect: f32, w: usize, h: usize) -> impl Iterator<Item = (Vec3, Vec3)> {
+    let f = c.frame(aspect);
+    (0..w * h).map(move |i| f.ray(((i % w) as f32 + 0.5) / w as f32 * 2.0 - 1.0, 1.0 - ((i / w) as f32 + 0.5) / h as f32 * 2.0))
 }
 
 /// The points in view, just off the surface, with the side it shows.
 fn in_view(s: &Scene, c: &Camera, aspect: f32) -> Vec<(Vec3, Vec3)> {
-    let seen = rays(c, aspect, 40, 24).filter_map(|d| {
-        let mut o = c.eye;
+    let seen = rays(c, aspect, 40, 24).filter_map(|(mut o, d)| {
         for _ in 0..8 {
             let (t, i) = s.bvh.hit(o, d)?;
             let tri = &s.bvh.tris[i];
@@ -141,7 +134,7 @@ mod tests {
         let m = crate::model::open(std::path::Path::new("scene/room.sketchcraft")).unwrap();
         let v = &m.views[0];
         let s = crate::build::scene(&crate::model::read(&m, DVec3::from(v.eye)));
-        let mut c = Camera { eye: DVec3::from(v.eye).as_vec3(), target: DVec3::from(v.target).as_vec3(), fov: v.fov as f32, lens: 0.0, focus: None };
+        let mut c = Camera { eye: DVec3::from(v.eye).as_vec3(), target: DVec3::from(v.target).as_vec3(), fov: v.fov as f32, lens: 0.0, focus: None, shape: Default::default() };
         let p = place(&s, &c, 1.78);
         // both windows are in the wall that faces west
         assert!(p.indoors && p.sun.x < -0.4, "{}", p.sun);
