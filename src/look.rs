@@ -350,7 +350,7 @@ mod tests {
         assert_eq!(Backdrop::parse("clear"), Ok(Backdrop::Clear));
         assert_eq!(Backdrop::parse("Sky"), Ok(Backdrop::Sky));
         assert_eq!(Backdrop::parse("#ff8000"), Ok(Backdrop::Colour([255, 128, 0])));
-        assert!(Backdrop::parse("/no/such/picture.jpg").unwrap_err().contains("couldn't be read"));
+        assert!(Backdrop::parse("/no/such/picture.jpg").unwrap_err().contains("there is no file"));
         // what's behind isn't part of the look: it doesn't stop the look being neutral
         assert!(Post { backdrop: Backdrop::Clear, ..Default::default() }.neutral());
     }
