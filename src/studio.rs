@@ -5,9 +5,9 @@ use crate::film::Film;
 use crate::setup::Setup;
 use crate::steady::{Seen, Steady};
 use crate::{build, look, model, rooms, sun, surfaces, video};
-use anyhow::{bail, Result};
+use anyhow::{bail, ensure, Result};
 use glam::{DVec3, Vec3};
-use image::RgbImage;
+use image::{RgbImage, RgbaImage};
 use sketchcraft::render::{camera_for, CameraSpec, RenderOpts};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
@@ -32,11 +32,13 @@ pub struct Stage {
     /// the same with a ceiling on, when it has a room without one, and how high that is
     pub closed: Option<(Arc<Scene>, Uploaded, f32)>,
     pub views: Vec<(String, Camera)>,
+    /// where the model says it is on Earth, if it does (#841)
+    pub location: Option<crate::place::Spot>,
 }
 
 impl From<CameraSpec> for Camera {
     fn from(c: CameraSpec) -> Camera {
-        Camera { eye: DVec3::from(c.eye).as_vec3(), target: DVec3::from(c.target).as_vec3(), fov: c.fov as f32, lens: 0.0, focus: None }
+        Camera { eye: DVec3::from(c.eye).as_vec3(), target: DVec3::from(c.target).as_vec3(), fov: c.fov as f32, lens: 0.0, focus: None, shape: Default::default(), cut: None }
     }
 }
 
@@ -63,6 +65,8 @@ impl Stage {
             views.push(("From the corner".into(), from_the_corner(&m).into()));
         }
         let mut from = model::read(&m, eye.map_or(views[0].1.eye.as_dvec3(), DVec3::from));
+        let environment = card.environment(m.hdri.as_ref())?;
+        let location = m.location.as_ref().map(crate::place::Spot::from).filter(crate::place::Spot::sane);
         // (a big one takes as much memory again as what's made of it)
         drop(m);
         let mut scene = build::scene(&from);
@@ -81,11 +85,11 @@ impl Stage {
             scene = build::scene(&from);
             let inside = rooms.iter().filter(|_| !saved).enumerate().filter_map(|(i, r)| Some((if i == 0 { "Inside".into() } else { format!("Inside {}", i + 1) }, r.view(&whole)?)));
             views = inside.collect::<Vec<_>>().into_iter().chain(views).collect();
-            let up = card.upload(&whole)?;
+            let up = card.upload(&whole, &environment)?;
             closed = Some((Arc::new(whole), up, rooms.iter().map(|r| r.top).fold(f64::NEG_INFINITY, f64::max) as f32));
         }
-        let up = card.upload(&scene)?;
-        Ok(Stage { scene: Arc::new(scene), up, closed, views })
+        let up = card.upload(&scene, &environment)?;
+        Ok(Stage { scene: Arc::new(scene), up, closed, views, location })
     }
 }
 
@@ -134,9 +138,44 @@ pub struct Metered {
 
 /// The picture so far. `gain`: 2 is twice as bright as it would be. `post`: the finishing touches.
 pub fn develop(sums: &Sums, gain: f32, dark: f32, by: Option<Metered>, post: &look::Post) -> RgbImage {
+    if !post.backdrop.is_sky() {
+        return look::behind(&cut_out(sums, gain, dark, by, post), &post.backdrop);
+    }
     let clean = sums.clean();
     let by = by.unwrap_or_else(|| look_at(&clean, sums, dark));
     look::picture(&clean, sums.width, sums.height, by.white * by.exposure * gain * post.tint(), post)
+}
+
+/// The model alone, see-through where the sky was (drawn with `Light::behind`).
+pub fn cut_out(sums: &Sums, gain: f32, dark: f32, by: Option<Metered>, post: &look::Post) -> RgbaImage {
+    let clean = sums.clean();
+    let by = by.unwrap_or_else(|| look_at(&clean, sums, dark));
+    look::cut_out(&clean, &sums.open_sky(), sums.width, sums.height, by.white * by.exposure * gain * post.tint(), post)
+}
+
+/// Saves a picture; one with nothing behind it keeps its see-through parts, so has to be a .png.
+#[allow(clippy::too_many_arguments)]
+/// And its passes beside it, if they're asked for (`post.passes`): `seen` is what it's of, and from where.
+/// `replace`: the picture may be written over; `passes_over`: so may the passes beside it. (A person who chose a picture's
+/// name in a window was asked only about the picture: theirs may not, and one already there stops the save.)
+pub fn keep(sums: &Sums, gain: f32, dark: f32, by: Option<Metered>, post: &look::Post, picture: &RgbImage, to: &Path, (replace, passes_over): (bool, bool), seen: (&Scene, &Camera), dpi: Option<u32>) -> Result<()> {
+    // (all that could stop it, before anything is written)
+    let clear = post.backdrop == look::Backdrop::Clear;
+    ensure!(!clear || is_kind(to, &["png"]), "a picture with nothing behind it has to be a .png, to keep what's see-through");
+    if post.passes && !passes_over {
+        if let Some(there) = crate::passes::names(to).into_iter().find(|p| p.symlink_metadata().is_ok()) {
+            bail!("{} is there already: save the picture under another name, so its passes don't write over it", there.display());
+        }
+    }
+    if post.passes {
+        let clean = sums.clean();
+        let by = by.unwrap_or_else(|| look_at(&clean, sums, dark));
+        crate::passes::save(sums, seen.0, seen.1, by.white * by.exposure * gain * post.tint(), !post.backdrop.is_sky(), to, passes_over)?;
+    }
+    if clear {
+        return crate::safe::see_through(&cut_out(sums, gain, dark, by, post), to, replace);
+    }
+    crate::safe::picture_at(picture, to, replace, dpi)
 }
 
 fn look_at(clean: &[Vec3], sums: &Sums, dark: f32) -> Metered {
@@ -172,7 +211,11 @@ pub struct Wish {
     pub ceiling: bool,
     pub gain: f32,
     pub size: [u32; 2],
+    /// dots an inch, written into a picture to keep, if it is for print
+    pub dpi: Option<u32>,
     pub samples: u32,
+    /// stop getting better after this long, if it hasn't done all its samples by then (for the picture on the screen, not for one to keep)
+    pub seconds: Option<f32>,
     /// still being dragged about: quick pictures, please
     pub moving: bool,
     /// the one to keep, and where
@@ -181,6 +224,12 @@ pub struct Wish {
 
 /// One picture, all at once.
 pub fn still(card: &Card, stage: &Stage, camera: &Camera, setup: &Setup, ceiling: bool, size: [u32; 2], samples: u32) -> Result<RgbImage> {
+    still_kept(card, stage, camera, setup, ceiling, size, samples, None)
+}
+
+/// One picture, all at once, saved to `to` (writing over what's there if it may) if it's said.
+#[allow(clippy::too_many_arguments)]
+pub fn still_kept(card: &Card, stage: &Stage, camera: &Camera, setup: &Setup, ceiling: bool, size: [u32; 2], samples: u32, to: Option<(&Path, bool, Option<u32>)>) -> Result<RgbImage> {
     let (scene, up) = stage.seen(camera, ceiling);
     let light = setup.light();
     card.recoat(up, scene, &setup.coats)?;
@@ -189,14 +238,20 @@ pub fn still(card: &Card, stage: &Stage, camera: &Camera, setup: &Setup, ceiling
     card.relight(up, scene, &setup.dials)?;
     let mut job = card.start(up, camera, &light, &shot(size, by.exposure / setup.dials.loudest()))?;
     job.add(samples)?;
-    Ok(develop(&job.sums()?, setup.brighter.exp2(), light.dark, Some(by), &setup.post))
+    let sums = job.sums()?;
+    let picture = develop(&sums, setup.brighter.exp2(), light.dark, Some(by), &setup.post);
+    if let Some((to, replace, dpi)) = to {
+        keep(&sums, setup.brighter.exp2(), light.dark, Some(by), &setup.post, &picture, to, (replace, replace), (scene, camera), dpi)?;
+    }
+    Ok(picture)
 }
 
 /// A 360 panorama from where the camera stands: a 2:1 equirectangular picture of all around, so many pixels tall.
 pub fn panorama(card: &Card, stage: &Stage, camera: &Camera, setup: &Setup, height: u32, samples: u32) -> Result<RgbImage> {
     let size = [height * 2, height];
     let (scene, up) = stage.seen(camera, true);
-    let light = setup.light();
+    // (a panorama is all around: it keeps its sky)
+    let light = Light { behind: false, ..setup.light() };
     card.recoat(up, scene, &setup.coats)?;
     card.relight(up, scene, &Dials::default())?;
     // meter across the whole sphere, not just the forward view
@@ -208,13 +263,13 @@ pub fn panorama(card: &Card, stage: &Stage, camera: &Camera, setup: &Setup, heig
     card.relight(up, scene, &setup.dials)?;
     let mut job = card.start(up, camera, &light, &pano(size[0], size[1], 12.0 / (by.exposure / setup.dials.loudest())))?;
     job.add(samples)?;
-    Ok(develop(&job.sums()?, setup.brighter.exp2(), light.dark, Some(by), &setup.post))
+    Ok(develop(&job.sums()?, setup.brighter.exp2(), light.dark, Some(by), &look::Post { backdrop: look::Backdrop::Sky, ..setup.post.clone() }))
 }
 
 /// Renders a panorama a few samples at a time, saying how far it's come, and writes the web page. `on(done)` returns false to stop.
 fn save_pano(card: &Card, stage: &Stage, pan: &Pan, mut on: impl FnMut(u32) -> bool) -> Result<bool> {
     let (scene, up) = stage.seen(&pan.camera, pan.ceiling);
-    let light = pan.setup.light();
+    let light = Light { behind: false, ..pan.setup.light() };
     card.recoat(up, scene, &pan.setup.coats)?;
     card.relight(up, scene, &Dials::default())?;
     let pano = |w: u32, h: u32, cap: f32| Shot { width: w, height: h, bounces: BOUNCES, cap, seed: 1, time: 0.0, pano: true };
@@ -233,7 +288,7 @@ fn save_pano(card: &Card, stage: &Stage, pan: &Pan, mut on: impl FnMut(u32) -> b
             return Ok(false);
         }
     }
-    let img = develop(&job.sums()?, pan.setup.brighter.exp2(), light.dark, Some(by), &pan.setup.post);
+    let img = develop(&job.sums()?, pan.setup.brighter.exp2(), light.dark, Some(by), &look::Post { backdrop: look::Backdrop::Sky, ..pan.setup.post.clone() });
     crate::pano::save(&img, &pan.to)?;
     Ok(true)
 }
@@ -266,7 +321,7 @@ struct Frame {
 impl Take {
     /// Pictures a second: that of the kind of file it is.
     fn rate(&self) -> f32 {
-        video::rate(video::is_gif(&self.to))
+        video::rate(video::is_gif(&self.to), self.film.fps)
     }
 
     pub fn frames(&self) -> u32 {
@@ -325,7 +380,7 @@ pub fn shoot(card: &Card, stage: &Stage, take: &Take, mut say: impl FnMut(u32, u
     let all: Vec<u64> = stage.scene.fixtures.iter().chain(stage.closed.iter().flat_map(|c| &c.0.fixtures)).map(|f| f.key).collect();
     let n = take.frames();
     let of = n * take.samples;
-    let mut file = video::Film::new(&take.to, take.size, take.replace, take.codec)?;
+    let mut file = video::Film::new(&take.to, take.size, take.replace, take.codec, take.film.fps)?;
     // exposed for what's coming as well as for what was, or it would flicker
     let still = take.film.camera.len() < 2 && take.film.light.len() < 2;
     let looks = if still { 1 } else { (take.film.length / LOOKS).ceil() as usize + 1 };
@@ -351,7 +406,8 @@ pub fn shoot(card: &Card, stage: &Stage, take: &Take, mut say: impl FnMut(u32, u
             let (scene, up) = stage.seen(&f.camera, take.ceiling);
             card.recoat(up, scene, &f.setup.coats)?;
             card.relight(up, scene, &f.setup.dials)?;
-            let (by, light) = (exposed_at(&seen, t), f.setup.light());
+            // (films keep the sky: what's behind a still picture isn't made for each frame of one)
+            let (by, light) = (exposed_at(&seen, t), Light { behind: false, ..f.setup.light() });
             let mut job = card.start(up, &f.camera, &light, &Shot { seed: i + 1, time: t, ..shot(take.size, by.exposure / f.setup.dials.loudest()) })?;
             for s in 0..take.samples {
                 job.add(1)?;
@@ -392,6 +448,8 @@ pub enum Ask {
     Film(Box<Take>),
     /// a 360 panorama to save as a web page
     Pano(Box<Pan>),
+    /// several pictures to keep, one after the other (each has somewhere to go)
+    Batch(Vec<Wish>),
     /// never mind the picture that's being saved
     Stop,
     /// a good place for the sun, seen from here
@@ -409,7 +467,8 @@ pub struct Pan {
 }
 
 pub enum Tell {
-    Opened { name: String, views: Vec<(String, Camera)>, roofless: bool, plain: Plain },
+    /// `sky`: the model brought its own picture of the sky; `location`: where it says it is
+    Opened { name: String, views: Vec<(String, Camera)>, roofless: bool, plain: Plain, sky: bool, location: Option<crate::place::Spot> },
     Sun(Vec3),
     /// the picture so far, where it's seen from, and how far it has come (1 when it's as good as it will get)
     Drawn(RgbImage, Camera, f32),
@@ -418,6 +477,8 @@ pub enum Tell {
     /// how far the picture to keep has come
     Saving { done: u32, of: u32 },
     Saved(PathBuf),
+    /// all the pictures of a batch that were kept
+    SavedMany(Vec<PathBuf>),
     Stopped,
     Trouble(String),
 }
@@ -478,8 +539,13 @@ pub fn run(asks: Receiver<Ask>, tell: impl Fn(Tell) -> bool) {
         }
         let (Some(s), Some(w)) = (&stage, &wish) else { continue };
         match draw(&card, s, w, &mut seen, &asks, &tell) {
-            Ok(Some(ask)) => hear(ask, &card, &mut stage, &mut wish, &mut seen, &asks, &tell),
-            Ok(None) => wish = None,
+            Ok(then) => {
+                wish = None;
+                // (all of what was asked meanwhile, in order: opening and saving are not to be lost)
+                for ask in then {
+                    hear(ask, &card, &mut stage, &mut wish, &mut seen, &asks, &tell);
+                }
+            }
             Err(e) => {
                 wish = None;
                 if !tell(Tell::Trouble(format!("{e:#}"))) {
@@ -551,6 +617,64 @@ fn hear(ask: Ask, card: &Card, stage: &mut Option<Stage>, wish: &mut Option<Wish
                 hear(ask, card, stage, wish, seen, asks, tell);
             }
         }
+        Ask::Batch(wishes) => {
+            let Some(s) = stage else { return };
+            let total: u32 = wishes.iter().map(|w| w.samples).sum();
+            let (mut then, mut kept, mut before, mut stopped) = (vec![], vec![], 0, false);
+            for w in &wishes {
+                let (saved, stopped_here) = (std::cell::Cell::new(false), std::cell::Cell::new(false));
+                // (it is one long save to the window: the pictures are counted together)
+                let said = |t: Tell| match t {
+                    Tell::Saving { done, .. } => tell(Tell::Saving { done: before + done, of: total }),
+                    Tell::Saved(_) => {
+                        saved.set(true);
+                        true
+                    }
+                    Tell::Stopped => {
+                        stopped_here.set(true);
+                        true
+                    }
+                    t => tell(t),
+                };
+                match draw(card, s, w, seen, asks, &said) {
+                    Ok(held) => then.extend(held),
+                    Err(e) => {
+                        tell(Tell::Trouble(format!("{e:#}")));
+                        break;
+                    }
+                }
+                // (a stop that came as the picture was finished is for the ones after it)
+                if let Some(at) = then.iter().position(|a| matches!(a, Ask::Stop)) {
+                    then.remove(at);
+                    stopped = true;
+                }
+                loop {
+                    match then_stop(asks, &mut then) {
+                        Some(true) => stopped = true,
+                        Some(false) => continue,
+                        None => break,
+                    }
+                }
+                if saved.get() {
+                    kept.extend(w.save.clone());
+                }
+                if stopped_here.get() || stopped {
+                    tell(Tell::Stopped);
+                    break;
+                }
+                if !saved.get() {
+                    // (the window has gone)
+                    return;
+                }
+                before += w.samples;
+                if kept.len() == wishes.len() {
+                    tell(Tell::SavedMany(std::mem::take(&mut kept)));
+                }
+            }
+            for ask in then {
+                hear(ask, card, stage, wish, seen, asks, tell);
+            }
+        }
         Ask::Sun { from, ceiling } => {
             if let Some(s) = stage {
                 tell(Tell::Sun(sun::place(s.seen(&from, ceiling).0, &from, ASPECT).sun));
@@ -559,7 +683,7 @@ fn hear(ask: Ask, card: &Card, stage: &mut Option<Stage>, wish: &mut Option<Wish
         Ask::Open(path) => match Stage::open(card, &path, None) {
             Ok(s) => {
                 let first = s.views[0].1.clone();
-                tell(Tell::Opened { name: path.file_stem().unwrap_or_default().to_string_lossy().into_owned(), views: s.views.clone(), roofless: s.closed.is_some(), plain: s.plain() });
+                tell(Tell::Opened { name: path.file_stem().unwrap_or_default().to_string_lossy().into_owned(), views: s.views.clone(), roofless: s.closed.is_some(), plain: s.plain(), sky: s.up.has_sky(), location: s.location });
                 tell(Tell::Sun(sun::place(s.seen(&first, true).0, &first, ASPECT).sun));
                 (*stage, *wish, *seen) = (Some(s), None, 0);
             }
@@ -570,8 +694,9 @@ fn hear(ask: Ask, card: &Card, stage: &mut Option<Stage>, wish: &mut Option<Wish
     }
 }
 
-/// Draws until it's done (None), or something else is asked for. A picture to keep is finished first.
-fn draw(card: &Card, stage: &Stage, w: &Wish, seen: &mut usize, asks: &Receiver<Ask>, tell: &impl Fn(Tell) -> bool) -> Result<Option<Ask>> {
+/// Draws until it's done, or something else is asked for, which comes back (all of it, if it was saving). A picture to keep is finished first.
+fn draw(card: &Card, stage: &Stage, w: &Wish, seen: &mut usize, asks: &Receiver<Ask>, tell: &impl Fn(Tell) -> bool) -> Result<Vec<Ask>> {
+    let began = std::time::Instant::now();
     let (scene, up) = stage.seen(&w.camera, w.ceiling);
     // it is exposed for the lights as they came: otherwise turning one down would only turn up all the rest
     let changed = w.lamps != w.plain || w.light.haze > 0.0;
@@ -587,18 +712,22 @@ fn draw(card: &Card, stage: &Stage, w: &Wish, seen: &mut usize, asks: &Receiver<
         let n = more.min(w.samples - done);
         job.add(n)?;
         done += n;
-        // pictures come further apart as they change less
+        // pictures come further apart as they change less; with a time limit, not much past it (as fast as they've gone so far)
         more = if w.save.is_some() { 1 } else { (done / 2).clamp(2, 48) };
+        if let (Some(s), None) = (w.seconds, &w.save) {
+            let (gone, each) = (began.elapsed().as_secs_f32(), began.elapsed().as_secs_f32() / done as f32);
+            more = more.min((((s - gone) / each.max(1e-6)).ceil() as u32).max(1));
+        }
         let last = done == w.samples;
         // cleaning up a big picture takes as long as several samples of it: one to keep is cleaned once
         if w.save.is_some() {
             if !tell(Tell::Saving { done, of: w.samples }) {
-                return Ok(None);
+                return Ok(vec![]);
             }
             match asks.try_recv() {
                 Ok(Ask::Stop) if !last => {
                     tell(Tell::Stopped);
-                    return Ok(None);
+                    return Ok(vec![]);
                 }
                 Ok(ask) => held.push(ask),
                 Err(_) => {}
@@ -607,27 +736,47 @@ fn draw(card: &Card, stage: &Stage, w: &Wish, seen: &mut usize, asks: &Receiver<
                 continue;
             }
         }
-        let picture = develop(&job.sums()?, w.gain, w.light.dark, (!last || changed).then_some(by), &w.post);
+        // (the picture on the screen can be given a time to stop at, though it hasn't got all its samples)
+        let late = w.save.is_none() && !last && w.seconds.is_some_and(|s| began.elapsed().as_secs_f32() >= s);
+        let sums = job.sums()?;
+        let metered = (!last || changed).then_some(by);
+        let picture = develop(&sums, w.gain, w.light.dark, metered, &w.post);
         if let (true, Some(to)) = (last, &w.save) {
             // (the window has asked, if there was one)
-            crate::safe::picture(&picture, to, true)?;
+            keep(&sums, w.gain, w.light.dark, metered, &w.post, &picture, to, (true, false), (scene, &w.camera), w.dpi)?;
         }
-        if !tell(Tell::Drawn(picture, w.camera.clone(), done as f32 / w.samples.max(1) as f32)) {
-            return Ok(None);
+        let far = shown_fraction(done, w.samples, began.elapsed().as_secs_f32(), w.seconds.filter(|_| w.save.is_none()), late);
+        if !tell(Tell::Drawn(picture, w.camera.clone(), far)) {
+            return Ok(vec![]);
         }
         if w.save.is_none() {
             if let Some(ask) = latest(asks) {
-                return Ok(Some(ask));
+                return Ok(vec![ask]);
             }
             if !w.moving {
                 next_small(card, stage, seen, tell);
+            }
+            if late {
+                break;
             }
         }
     }
     if let Some(to) = &w.save {
         tell(Tell::Saved(to.clone()));
     }
-    Ok(held.pop())
+    Ok(held)
+}
+
+/// How far a picture on the screen has come, as it is said to the window: of its samples, or of its time, whichever is further;
+/// 1 when it's all it will be.
+fn shown_fraction(done: u32, samples: u32, elapsed: f32, seconds: Option<f32>, late: bool) -> f32 {
+    if late {
+        return 1.0;
+    }
+    let by_time = seconds.map_or(0.0, |s| elapsed / s.max(1e-3));
+    let by_samples = done as f32 / samples.max(1) as f32;
+    // (until it is all done it isn't quite one)
+    if by_samples >= 1.0 { 1.0 } else { by_samples.max(by_time).min(0.99) }
 }
 
 /// The newest thing asked; what it replaces is dropped, if it's only a drawing: opening, saving and finding the sun are always done.
@@ -675,7 +824,7 @@ mod tests {
         assert_eq!((name.as_str(), views[0].0.as_str()), ("room", "Sofa"));
         let Tell::Sun(sun) = next() else { panic!("no sun") };
         let to = std::env::temp_dir().join(format!("rendercraft-test-{}.png", std::process::id()));
-        let wish = |samples, moving, save| Ask::Draw(Box::new(Wish { camera: views[0].1.clone(), light: Light { sun, ..Default::default() }, lamps: Dials::default(), plain: Dials::default(), coats: Coats::default(), post: look::Post::default(), ceiling: true, gain: 1.0, size: [160, 90], samples, moving, save }));
+        let wish = |samples, moving, save| Ask::Draw(Box::new(Wish { camera: views[0].1.clone(), light: Light { sun, ..Default::default() }, lamps: Dials::default(), plain: Dials::default(), coats: Coats::default(), post: look::Post::default(), ceiling: true, gain: 1.0, size: [160, 90], dpi: None, samples, seconds: None, moving, save }));
         for _ in 0..5 {
             ask.send(wish(2, true, None)).unwrap();
         }
@@ -707,6 +856,139 @@ mod tests {
         ask.send(Ask::Stop).unwrap();
         while !matches!(next(), Tell::Stopped) {}
         assert!(!to.exists());
+    }
+
+    #[test]
+    fn the_picture_on_the_screen_stops_at_its_samples_or_its_seconds() {
+        // (the time comes first when it's further along than the samples are)
+        assert_eq!(shown_fraction(5, 20, 1.0, None, false), 0.25);
+        assert_eq!(shown_fraction(5, 20, 4.0, Some(8.0), false), 0.5);
+        assert_eq!(shown_fraction(15, 20, 1.0, Some(8.0), false), 0.75);
+        assert_eq!(shown_fraction(5, 20, 9.0, Some(8.0), false), 0.99);
+        assert_eq!(shown_fraction(5, 20, 9.0, Some(8.0), true), 1.0);
+        assert_eq!(shown_fraction(20, 20, 1.0, Some(8.0), false), 1.0);
+        let Ok(card) = Card::open() else { return println!("no graphics card here: not tested") };
+        drop(card);
+        let (tx, told) = std::sync::mpsc::channel();
+        let ask = start(move |t| tx.send(t).is_ok());
+        let next = || loop {
+            match told.recv_timeout(std::time::Duration::from_secs(400)).expect("an answer") {
+                Tell::Small(..) => {}
+                other => break other,
+            }
+        };
+        ask.send(Ask::Open("scene/room.sketchcraft".into())).unwrap();
+        let Tell::Opened { views, .. } = next() else { panic!("not opened") };
+        let Tell::Sun(sun) = next() else { panic!("no sun") };
+        let wish = |samples, seconds| Ask::Draw(Box::new(Wish { camera: views[0].1.clone(), light: Light { sun, ..Default::default() }, lamps: Dials::default(), plain: Dials::default(), coats: Coats::default(), post: look::Post::default(), ceiling: true, gain: 1.0, size: [160, 90], dpi: None, samples, seconds, moving: false, save: None }));
+        // the samples first: it ends at one
+        ask.send(wish(6, Some(3600.0))).unwrap();
+        let ends = |at: u32| loop {
+            if let Tell::Drawn(_, _, f) = next() {
+                if f >= 1.0 {
+                    break at;
+                }
+            }
+        };
+        assert_eq!(ends(6), 6);
+        // the seconds first: no time at all, so it's cut short but is told to be done; and it isn't drawn again
+        ask.send(wish(100_000, Some(0.0))).unwrap();
+        let mut pictures = 0;
+        loop {
+            match next() {
+                Tell::Drawn(_, _, f) => {
+                    pictures += 1;
+                    if f >= 1.0 {
+                        break;
+                    }
+                }
+                Tell::Trouble(e) => panic!("{e}"),
+                _ => {}
+            }
+        }
+        assert_eq!(pictures, 1);
+        ask.send(Ask::Stop).unwrap();
+    }
+
+    /// What's asked while a picture is saved isn't lost: all of it is done after.
+    #[test]
+    fn everything_asked_while_a_picture_is_saved_is_kept() {
+        let Ok(card) = Card::open() else { return println!("no graphics card here: not tested") };
+        drop(card);
+        let (tx, told) = std::sync::mpsc::channel();
+        let ask = start(move |t| tx.send(t).is_ok());
+        let next = || loop {
+            match told.recv_timeout(std::time::Duration::from_secs(400)).expect("an answer") {
+                Tell::Small(..) => {}
+                other => break other,
+            }
+        };
+        ask.send(Ask::Open("scene/room.sketchcraft".into())).unwrap();
+        let Tell::Opened { views, .. } = next() else { panic!("not opened") };
+        let Tell::Sun(sun) = next() else { panic!("no sun") };
+        let to = std::env::temp_dir().join(format!("rendercraft-kept-{}.png", std::process::id()));
+        let wish = |samples, save| Ask::Draw(Box::new(Wish { camera: views[0].1.clone(), light: Light { sun, ..Default::default() }, lamps: Dials::default(), plain: Dials::default(), coats: Coats::default(), post: look::Post::default(), ceiling: true, gain: 1.0, size: [160, 90], dpi: None, samples, seconds: None, moving: false, save }));
+        ask.send(wish(24, Some(to.clone()))).unwrap();
+        // (opening a model finds its sun too) a sun to find, and a model to open, and a picture: the last of them used to be all there was left of it
+        ask.send(Ask::Sun { from: views[0].1.clone(), ceiling: true }).unwrap();
+        ask.send(Ask::Open("scene/room.sketchcraft".into())).unwrap();
+        ask.send(wish(2, None)).unwrap();
+        let (mut saved, mut suns, mut opened, mut drawn_after) = (false, 0, 0, false);
+        while !(saved && suns == 2 && opened == 1 && drawn_after) {
+            match next() {
+                Tell::Saved(_) => saved = true,
+                Tell::Sun(_) if saved => suns += 1,
+                Tell::Opened { .. } if saved => opened += 1,
+                Tell::Drawn(..) if saved && opened == 1 => drawn_after = true,
+                Tell::Trouble(e) => panic!("{e}"),
+                _ => {}
+            }
+        }
+        let _ = std::fs::remove_file(&to);
+    }
+
+    /// Several pictures to keep in one go: all of them, counted together, and a stop that keeps what is done.
+    #[test]
+    fn saves_several_pictures_at_once() {
+        let Ok(card) = Card::open() else { return println!("no graphics card here: not tested") };
+        let (tx, told) = std::sync::mpsc::channel();
+        let ask = start(move |t| tx.send(t).is_ok());
+        let next = || loop {
+            match told.recv_timeout(std::time::Duration::from_secs(400)).expect("an answer") {
+                Tell::Small(..) | Tell::Drawn(..) => {}
+                other => break other,
+            }
+        };
+        drop(card);
+        ask.send(Ask::Open("scene/room.sketchcraft".into())).unwrap();
+        let Tell::Opened { views, .. } = next() else { panic!("not opened") };
+        let Tell::Sun(sun) = next() else { panic!("no sun") };
+        let dir = std::env::temp_dir().join(format!("rendercraft-batch-{}", crate::safe::fresh()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wish = |samples, name: &str| Wish { camera: views[0].1.clone(), light: Light { sun, ..Default::default() }, lamps: Dials::default(), plain: Dials::default(), coats: Coats::default(), post: look::Post::default(), ceiling: true, gain: 1.0, size: [64, 36], dpi: None, samples, seconds: None, moving: false, save: Some(dir.join(name)) };
+        ask.send(Ask::Batch(vec![wish(4, "a.png"), wish(4, "b.png"), wish(4, "c.png")])).unwrap();
+        let mut seen = vec![];
+        let kept = loop {
+            match next() {
+                Tell::Saving { done, of } => {
+                    assert_eq!(of, 12);
+                    seen.push(done);
+                }
+                Tell::SavedMany(all) => break all,
+                Tell::Trouble(e) => panic!("{e}"),
+                _ => {}
+            }
+        };
+        assert_eq!(seen, (1..=12).collect::<Vec<_>>());
+        assert_eq!(kept, ["a.png", "b.png", "c.png"].map(|n| dir.join(n)));
+        assert!(kept.iter().all(|k| image::open(k).unwrap().width() == 64));
+        // changing one's mind keeps the ones that are done
+        ask.send(Ask::Batch(vec![wish(2, "d.png"), wish(500, "e.png"), wish(2, "f.png")])).unwrap();
+        while !matches!(next(), Tell::Saving { done: 3, .. }) {}
+        ask.send(Ask::Stop).unwrap();
+        while !matches!(next(), Tell::Stopped) {}
+        assert!(dir.join("d.png").exists() && !dir.join("e.png").exists() && !dir.join("f.png").exists());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Renders the room before and after a few coats, to a folder named by RENDERCRAFT_MATERIALS, to look at by eye.
@@ -743,7 +1025,7 @@ mod tests {
         let stage = Stage::open(&card, Path::new("scene/room.sketchcraft"), None).unwrap();
         let camera = stage.views[0].1.clone();
         let base = Setup { sun: [250.0, 30.0], lamps: true, ..Default::default() };
-        let warm = Setup { post: look::Post { warmth: 0.6, contrast: 0.35, bloom: 0.6 }, ..base.clone() };
+        let warm = Setup { post: look::Post { warmth: 0.6, contrast: 0.35, bloom: 0.6, ..Default::default() }, ..base.clone() };
         for (name, setup) in [("look-before", &base), ("look-after", &warm)] {
             let img = still(&card, &stage, &camera, setup, true, [960, 540], 96).unwrap();
             img.save(dir.join(format!("{name}.png"))).unwrap();
@@ -794,7 +1076,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let stage = Stage::open(&card, Path::new("scene/room.sketchcraft"), None).unwrap();
         let eye = glam::vec3(26.0, -26.0, 10.0);
-        let camera = Camera { eye, target: eye + glam::vec3(-0.5, 0.5, 0.25), fov: 60.0, lens: 0.0, focus: None };
+        let camera = Camera { eye, target: eye + glam::vec3(-0.5, 0.5, 0.25), fov: 60.0, lens: 0.0, focus: None, shape: Default::default(), cut: None };
         for (name, w) in crate::weather::SKIES {
             let setup = Setup { sun: [250.0, 30.0], weather: w, ..Default::default() };
             let img = still(&card, &stage, &camera, &setup, true, [960, 540], 64).unwrap();
@@ -841,7 +1123,7 @@ mod tests {
         let stage = Stage::open(&card, Path::new("scene/room.sketchcraft"), None).unwrap();
         let camera = stage.views[0].1.clone();
         let (scene, up) = stage.seen(&camera, true);
-        let setup = Setup { sun: [250.0, 22.0], lamps: true, coats: Coats { set: [("oak floor".into(), crate::trace::Coat { ripple: Some(0.6), ..Default::default() })].into() }, ..Default::default() };
+        let setup = Setup { sun: [250.0, 22.0], lamps: true, coats: Coats { set: [("oak floor".into(), crate::trace::Coat { ripple: Some(0.6), ..Default::default() })].into(), ..Default::default() }, ..Default::default() };
         card.recoat(up, scene, &setup.coats).unwrap();
         let light = setup.light();
         let frame = |time: f32| {
@@ -908,7 +1190,7 @@ mod tests {
         let camera = &stage.views[0].1;
         let shown = |name: &str, dials: Dials, haze: f32, height: f32| {
             let light = Light { haze, ..sun::light(250.0, height) };
-            let w = Wish { camera: camera.clone(), light, lamps: dials, plain: Dials::default(), coats: Coats::default(), post: look::Post::default(), ceiling: true, gain: 1.0, size, samples: if keep.is_some() { 64 } else { 16 }, moving: false, save: None };
+            let w = Wish { camera: camera.clone(), light, lamps: dials, plain: Dials::default(), coats: Coats::default(), post: look::Post::default(), ceiling: true, gain: 1.0, size, dpi: None, samples: if keep.is_some() { 64 } else { 16 }, seconds: None, moving: false, save: None };
             let (_tx, asks) = std::sync::mpsc::channel();
             let last = std::cell::RefCell::new(None);
             let mut seen = usize::MAX;
@@ -925,7 +1207,7 @@ mod tests {
             let n = (p.width() * p.height()) as f32;
             p.pixels().fold(Vec3::ZERO, |sum, p| sum + Vec3::from(p.0.map(f32::from)) / n)
         };
-        let set = |of: &[(u64, Dial)]| Dials { set: of.iter().copied().collect(), own: vec![] };
+        let set = |of: &[(u64, Dial)]| Dials { set: of.iter().copied().collect(), ..Default::default() };
         let d = Dial::default();
         let usual = shown("usual", set(&[]), 0.0, sun::NIGHT);
         let off = shown("floor-off", set(&[(floor.key, Dial { on: false, ..d })]), 0.0, sun::NIGHT);
@@ -935,7 +1217,7 @@ mod tests {
         let top = Vec3::new(2.4, 2.6, 2.3);
         let spot = |at: Vec3, colour| Own::new(at, Dial { beam: Some(34.0), aim: Some(Vec3::new(2.6, 2.4, 0.4)), colour: Some(colour), stops: 2.0, ..d });
         let off2 = Dial { on: false, ..d };
-        let staged = Dials { set: [(floor.key, off2), (table.key, off2)].into(), own: vec![spot(top, Vec3::new(1.0, 0.05, 0.3)), spot(top - Vec3::X * 1.6, Vec3::new(0.05, 0.25, 1.0)), spot(top + Vec3::X * 1.6, Vec3::new(1.0, 0.5, 0.05))] };
+        let staged = Dials { set: [(floor.key, off2), (table.key, off2)].into(), own: vec![spot(top, Vec3::new(1.0, 0.05, 0.3)), spot(top - Vec3::X * 1.6, Vec3::new(0.05, 0.25, 1.0)), spot(top + Vec3::X * 1.6, Vec3::new(1.0, 0.5, 0.05))], groups: vec![] };
         let stagey = shown("stage", staged, 0.12, sun::NIGHT);
         shown("sunbeams", set(&[]), 0.05, 26.0);
         assert!(usual.length() > off.length() * 1.1 && off.length() > 5.0, "{usual} {off}");

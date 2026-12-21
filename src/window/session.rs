@@ -15,14 +15,25 @@ use super::widgets::pixels;
 
 impl App {
     pub(super) fn load(&mut self, path: PathBuf) {
+        self.load_with(path, self.desk.follow);
+    }
+
+    /// Opens a model; and `watch`: it's taken in again whenever its file is saved.
+    pub(super) fn load_with(&mut self, path: PathBuf, watch: bool) {
         (self.followed, self.changed_there, self.again) = (None, false, None);
+        self.from = Some(path.clone());
+        if watch {
+            self.follow(path.clone(), &self.ctx.clone());
+        }
         self.keep_setup();
         self.keep = setup::file(&path);
+        (self.mine, self.mine_name, self.mine_renaming, self.mine_trouble) = (vec![], String::new(), None, None);
         self.names.clear();
         self.naming = None;
         (self.coats, self.paint, self.mat_naming, self.mat_find) = (Default::default(), None, None, String::new());
         (self.opening, self.note, self.picture, self.name, self.brighter) = (true, None, None, None, 0.0);
-        (self.post, self.weather) = Default::default();
+        (self.post, self.weather, self.place) = Default::default();
+        self.located = None;
         (self.dials, self.pick, self.click, self.haze) = (Dials::default(), None, Click::Look, 0.0);
         self.find.clear();
         self.lamps = true;
@@ -32,11 +43,11 @@ impl App {
     }
 
     pub(super) fn setup(&self) -> Setup {
-        Setup { sun: self.sun, brighter: self.brighter, haze: self.haze, lamps: self.lamps, dials: self.dials.clone(), names: self.names.clone(), coats: self.coats.clone(), post: self.post, weather: self.weather }
+        Setup { sun: self.sun, brighter: self.brighter, haze: self.haze, lamps: self.lamps, dials: self.dials.clone(), names: self.names.clone(), coats: self.coats.clone(), post: self.post.clone(), weather: self.weather, drawn_sky: self.drawn_sky, place: self.place.clone() }
     }
 
     pub(super) fn put(&mut self, s: Setup) {
-        (self.sun, self.brighter, self.haze, self.lamps, self.dials, self.names, self.coats, self.post, self.weather) = (s.sun, s.brighter, s.haze, s.lamps, s.dials, s.names, s.coats, s.post, s.weather);
+        (self.sun, self.brighter, self.haze, self.lamps, self.dials, self.names, self.coats, self.post, self.weather, self.drawn_sky, self.place) = (s.sun, s.brighter, s.haze, s.lamps, s.dials, s.names, s.coats, s.post, s.weather, s.drawn_sky, s.place);
         (self.pick, self.naming, self.click, self.paint, self.mat_naming) = (None, None, Click::Look, None, None);
     }
 
@@ -53,6 +64,7 @@ impl App {
             Some((_, s)) if !self.reel.film.light.is_empty() => Setup { names: self.names.clone(), ..s.clone() },
             _ => self.setup(),
         };
+        self.keep_views();
         let Some(at) = self.keep.as_ref().filter(|_| self.name.is_some() && !self.waiting && now != self.kept) else { return };
         // (it can't be helped, and there's a picture to make: said once, where it can be read)
         if let Err(e) = setup::write(at, &now) {
@@ -72,7 +84,11 @@ impl App {
         // lights are remembered too)
         let Some(to) = setup::place().map(|p| p.join(format!("{EXAMPLE_NAME}.sketchcraft"))) else { return };
         match crate::safe::write(&to, EXAMPLE) {
-            Ok(()) => self.load(to),
+            Ok(()) => {
+                self.load(to);
+                // (nobody else writes to it)
+                self.followed = None;
+            }
             Err(e) => self.note = Some(Note::Trouble(format!("The example couldn't be opened: {e}"))),
         }
     }
@@ -88,7 +104,10 @@ impl App {
         }
         while let Ok(t) = self.told.try_recv() {
             match t {
-                Tell::Opened { name, views, roofless, plain } => self.opened(ctx, name, views, roofless, plain),
+                Tell::Opened { name, views, roofless, plain, sky, location } => {
+                    self.located = location;
+                    self.opened(ctx, name, views, roofless, plain, sky);
+                }
                 Tell::Sun(to) => self.sun_found(ctx, to),
                 Tell::Small(i, p) => {
                     if let Some(s) = self.small.get_mut(i) {
@@ -111,30 +130,28 @@ impl App {
                         (p.0, p.1) = (done, of);
                     }
                 }
-                Tell::Saved(to) => {
-                    (self.note, self.progress, self.stopping) = (Some(Note::Saved(to)), None, false);
-                    if self.reel.on {
-                        self.touch(false);
-                    }
-                }
-                Tell::Stopped => {
-                    (self.progress, self.stopping) = (None, false);
-                    self.touch(false);
-                }
-                Tell::Trouble(what) => (self.note, self.opening, self.progress, self.stopping, self.refining) = (Some(Note::Trouble(what)), false, None, false, None),
+                Tell::Saved(to) => self.job_over([to], None),
+                Tell::SavedMany(all) => self.job_over(all, None),
+                Tell::Stopped => self.job_over([], None),
+                Tell::Trouble(what) if self.saving() => self.job_over([], Some(what)),
+                Tell::Trouble(what) => (self.note, self.opening, self.stopping, self.refining) = (Some(Note::Trouble(what)), false, false, None),
             }
         }
     }
 
     /// The model is in: its first view is looked at, until the sun has been placed for it.
-    fn opened(&mut self, ctx: &egui::Context, name: String, views: Vec<(String, Camera)>, roofless: bool, plain: Plain) {
+    fn opened(&mut self, ctx: &egui::Context, name: String, views: Vec<(String, Camera)>, roofless: bool, plain: Plain, sky: bool) {
         style::can_write(ctx, &name);
         views.iter().for_each(|v| style::can_write(ctx, &v.0));
         plain.seen(&views[0].1, true).fixtures.iter().for_each(|f| style::can_write(ctx, &f.name));
         self.model = Some(plain);
-        self.roofless = roofless;
+        // (what was saved was in the same file the model came from, and is there as it was)
+        self.mine = self.keep.as_deref().map(|k| crate::views::read(&crate::views::beside(k))).unwrap_or_default();
+        self.mine_kept = self.mine.clone();
+        (self.roofless, self.has_sky) = (roofless, sky);
         self.camera = views[0].1.clone();
         self.small = vec![None; views.len()];
+        self.ticked = vec![true; views.len() + self.mine.len()];
         (self.name, self.views, self.view, self.opening) = (Some(name), views, Some(0), false);
         if let Some(a) = &self.again {
             // (another program writes the same place down a little differently)
@@ -150,8 +167,9 @@ impl App {
 
     /// Where the sun goes is known. For a model just opened that's the moment to bring back how it was lit.
     fn sun_found(&mut self, ctx: &egui::Context, to: Vec3) {
-        self.sun = sun::where_is(to).map(f32::round);
+        let good = sun::where_is(to).map(f32::round);
         if std::mem::take(&mut self.waiting) {
+            self.sun = good;
             self.came = self.setup();
             self.kept = self.came.clone();
             if let Some(s) = self.keep.as_deref().and_then(setup::read::<Setup>) {
@@ -159,6 +177,9 @@ impl App {
                 self.kept = s.clone();
                 self.put(s);
             }
+            // (where the model says it is wins over what was kept, if it's said something new)
+            self.place.meets(self.located);
+            self.sync_place();
             if let Some(f) = self.keep.as_deref().and_then(|k| setup::read::<Film>(&k.with_extension("film.json"))) {
                 (self.reel.kept, self.reel.film) = (f.clone(), f);
             }
@@ -166,7 +187,24 @@ impl App {
                 self.reel.at = at;
                 self.turn_film(true);
             }
+        } else if !self.place.real {
+            self.sun = good;
         }
         self.touch(false);
+    }
+
+    /// The sun is put where the real one is, if that's what's wanted.
+    pub(super) fn follow_real(&mut self) {
+        if let Some(s) = self.place.sun(crate::place::local_offset()) {
+            self.sun = s;
+        }
+    }
+
+    /// The real sun, and the boxes for setting a place say what the place is.
+    pub(super) fn sync_place(&mut self) {
+        self.follow_real();
+        let spot = self.place.spot();
+        self.loc = spot.map_or_else(Default::default, |s| (s.lat.to_string(), s.lon.to_string(), s.north.round() as f32));
+        self.loc_error = None;
     }
 }

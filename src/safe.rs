@@ -16,6 +16,41 @@ const ENDS: &str = ".part";
 /// Nothing is still being written after this long: it was broken off, and left behind.
 const STALE: Duration = Duration::from_secs(24 * 3600);
 
+/// A file someone else named, to read: only an ordinary file here, no bigger than `most` bytes. Not a pipe or a device,
+/// which could be read for ever, and not a place on another computer (on Windows, opening one sends who you are).
+pub fn readable(at: &Path, most: u64) -> Result<()> {
+    here(at)?;
+    let m = std::fs::metadata(at).with_context(|| format!("there is no file {}", at.display()))?;
+    ensure!(m.is_file(), "{} isn't a file", at.display());
+    ensure!(m.len() <= most, "{} is too big ({} MB; {} MB at most)", at.display(), m.len() >> 20, most >> 20);
+    Ok(())
+}
+
+/// A text file someone else named, read with care (see `readable`).
+pub fn read_text(at: &Path, most: u64) -> Result<String> {
+    readable(at, most)?;
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut std::io::Read::take(File::open(at)?, most), &mut text).with_context(|| format!("{} isn't text", at.display()))?;
+    Ok(text)
+}
+
+/// The most a picture that's read (a decal, a backdrop) may be, as a file.
+pub const MOST_PICTURE: u64 = 64 << 20;
+
+/// Refuses a place on another computer: on Windows, merely opening one sends who you are to it. (Slashes either way,
+/// and Windows' own spellings of such a place: \\server, \\?\UNC, \\.\, \??\.)
+pub fn here(at: &Path) -> Result<()> {
+    let said = at.to_string_lossy().replace('/', "\\");
+    // (\\?\D:\… and \??\D:\… are Windows' long way of writing a place on this one's own drive D, as it gives them back)
+    let local = |rest: &str| rest.as_bytes().get(..3).is_some_and(|d| d[0].is_ascii_alphabetic() && d[1] == b':' && d[2] == b'\\');
+    let far = match said.get(..4) {
+        Some(r"\\?\" | r"\??\") => !local(&said[4..]),
+        _ => said.starts_with(r"\\"),
+    };
+    ensure!(!far, "{} is on another computer; copy it here first", at.display());
+    Ok(())
+}
+
 /// A word that wasn't used before, and is hard to guess.
 pub fn fresh() -> String {
     static COUNT: AtomicU64 = AtomicU64::new(0);
@@ -62,9 +97,45 @@ pub fn write(to: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 /// A picture, of the kind its name ends in.
+#[cfg(test)]
 pub fn picture(p: &image::RgbImage, to: &Path, replace: bool) -> Result<()> {
+    picture_at(p, to, replace, None)
+}
+
+/// A picture that says how many dots an inch it has, so it prints at its size (in a PNG or a JPEG; others have no place for it).
+pub fn picture_at(p: &image::RgbImage, to: &Path, replace: bool, dpi: Option<u32>) -> Result<()> {
+    use image::ImageFormat::{Jpeg, Png};
+    let kind = image::ImageFormat::from_path(to).with_context(|| format!("{} isn't the name of a picture", to.display()))?;
+    make(to, replace, |f| match (kind, dpi) {
+        (Png, Some(dpi)) => {
+            let mut png = vec![];
+            p.write_to(&mut std::io::Cursor::new(&mut png), Png)?;
+            let with = crate::output::png_with_dpi(&png, dpi);
+            Ok(f.write_all(with.as_deref().unwrap_or(&png))?)
+        }
+        (Jpeg, Some(dpi)) => {
+            let mut e = image::codecs::jpeg::JpegEncoder::new(f);
+            e.set_pixel_density(image::codecs::jpeg::PixelDensity::dpi(dpi.min(u32::from(u16::MAX)) as u16));
+            Ok(e.encode_image(p)?)
+        }
+        _ => Ok(p.write_to(f, kind)?),
+    })
+}
+
+/// A picture with see-through parts, as a .png.
+pub fn see_through(p: &image::RgbaImage, to: &Path, replace: bool) -> Result<()> {
+    make(to, replace, |f| Ok(p.write_to(f, image::ImageFormat::Png)?))
+}
+
+/// Any picture (16-bit grey, say), of the kind its name ends in.
+pub fn any_picture(p: &image::DynamicImage, to: &Path, replace: bool) -> Result<()> {
     let kind = image::ImageFormat::from_path(to).with_context(|| format!("{} isn't the name of a picture", to.display()))?;
     make(to, replace, |f| Ok(p.write_to(f, kind)?))
+}
+
+/// Some bytes, written whole or not at all; over what's there only if `replace`.
+pub fn bytes(to: &Path, bytes: &[u8], replace: bool) -> Result<()> {
+    make(to, replace, |f| Ok(f.write_all(bytes)?))
 }
 
 fn make(to: &Path, replace: bool, fill: impl FnOnce(&mut BufWriter<File>) -> Result<()>) -> Result<()> {
@@ -78,6 +149,41 @@ fn make(to: &Path, replace: bool, fill: impl FnOnce(&mut BufWriter<File>) -> Res
         return Err(e).with_context(|| format!("couldn't write {}", to.display()));
     }
     put(&at, to, replace)
+}
+
+/// A view's name as a file name: nothing a disk won't take, nothing it would read as a place or a device.
+fn file_name(of: &str) -> String {
+    let said: String = of.chars().map(|c| if c.is_control() || "/\\:*?\"<>|".contains(c) { '-' } else { c }).collect();
+    let said = said.trim_matches(|c: char| c.is_whitespace() || c == '.');
+    let said: String = said.chars().take(80).collect();
+    let device = said.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let reserved = ["CON", "PRN", "AUX", "NUL"].contains(&device.as_str()) || (device.len() == 4 && (device.starts_with("COM") || device.starts_with("LPT")) && device.ends_with(|c: char| c.is_ascii_digit()));
+    match said.as_str() {
+        "" => "View".into(),
+        _ if reserved => format!("{said} view"),
+        _ => said,
+    }
+}
+
+/// A file name for each view, with its extension, none the same as another (a disk may not tell "Sofa" from "sofa").
+pub fn view_files(views: &[&str], kind: &str) -> Vec<String> {
+    let mut taken: Vec<String> = vec![];
+    views
+        .iter()
+        .map(|v| {
+            let stem = file_name(v);
+            let name = (1..).map(|n| if n == 1 { stem.clone() } else { format!("{stem} {n}") }).find(|c| !taken.contains(&c.to_lowercase())).unwrap_or_default();
+            taken.push(name.to_lowercase());
+            format!("{name}.{kind}")
+        })
+        .collect()
+}
+
+/// Where `name` can go in `dir` without writing over anything: as it is, or with a number before its end.
+pub fn unused(dir: &Path, name: &str) -> PathBuf {
+    let free = |n: &str| dir.join(n).symlink_metadata().is_err();
+    let (stem, kind) = name.rsplit_once('.').unwrap_or((name, ""));
+    (1..).map(|n| if n == 1 { name.to_string() } else { format!("{stem} {n}.{kind}") }).find(|n| free(n)).map_or_else(|| dir.join(name), |n| dir.join(n))
 }
 
 /// Removes what a program that was stopped half way left beside `near`.
@@ -95,6 +201,31 @@ pub fn sweep(near: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_place_on_another_computer_is_refused() {
+        for far in [r"\\server\share\a.png", r"\\?\UNC\server\a.png", r"\\.\pipe\x", r"\??\UNC\s\a", "//server/a.png", r"/\server\a", r"\/server\a"] {
+            assert!(here(Path::new(far)).is_err(), "{far}");
+        }
+        for near in ["/home/a/b.png", r"C:\Users\a\b.png", "b.png", r"\Users\a.png", r"\\?\D:\a\room.sketchcraft", r"\??\C:\x"] {
+            assert!(here(Path::new(near)).is_ok(), "{near}");
+        }
+    }
+
+    #[test]
+    fn only_an_ordinary_file_of_a_sensible_size_is_read() {
+        let dir = std::env::temp_dir().join(format!("rendercraft-readable-{}", fresh()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let small = dir.join("a.ies");
+        std::fs::write(&small, "TILT=NONE").unwrap();
+        assert_eq!(read_text(&small, 100).unwrap(), "TILT=NONE");
+        assert!(read_text(&small, 4).unwrap_err().to_string().contains("too big"));
+        assert!(readable(&dir, 100).unwrap_err().to_string().contains("isn't a file"));
+        assert!(readable(Path::new("//elsewhere/share/a.png"), 100).is_err());
+        #[cfg(unix)]
+        assert!(read_text(Path::new("/dev/zero"), 100).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     fn names(dir: &Path) -> Vec<String> {
         let mut all: Vec<_> = std::fs::read_dir(dir).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
@@ -118,6 +249,23 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[test]
+    fn a_picture_for_print_says_its_dots_an_inch() {
+        let dir = std::env::temp_dir().join(format!("rendercraft-safe-{}", fresh()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = image::RgbImage::new(8, 8);
+        picture_at(&p, &dir.join("a.png"), false, Some(300)).unwrap();
+        let png = std::fs::read(dir.join("a.png")).unwrap();
+        assert!(png.windows(4).any(|w| w == b"pHYs"));
+        assert_eq!(image::open(dir.join("a.png")).unwrap().width(), 8);
+        picture_at(&p, &dir.join("a.jpg"), false, Some(300)).unwrap();
+        let jpg = std::fs::read(dir.join("a.jpg")).unwrap();
+        // JFIF: units are dots an inch (1), then 300 across and 300 down
+        assert!(jpg.windows(10).any(|w| w[..5] == *b"JFIF\0" && w[7] == 1 && w[8..10] == [1, 44]), "{:?}", &jpg[..24]);
+        assert_eq!(image::open(dir.join("a.jpg")).unwrap().height(), 8);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_link_is_replaced_and_not_followed() {
@@ -130,6 +278,23 @@ mod tests {
         picture(&p, &to, true).unwrap();
         assert_eq!(std::fs::read(&precious).unwrap(), b"mine");
         assert!(to.symlink_metadata().unwrap().is_file());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn views_get_file_names_that_differ() {
+        let files = view_files(&["Sofa", "sofa", "Kitchen/Dining", "  ", "CON", "a:b?", "Sofa"], "png");
+        assert_eq!(files, ["Sofa.png", "sofa 2.png", "Kitchen-Dining.png", "View.png", "CON view.png", "a-b-.png", "Sofa 3.png"]);
+        assert!(view_files(&[&"x".repeat(500)], "png")[0].len() < 100);
+    }
+
+    #[test]
+    fn nothing_there_is_written_over() {
+        let dir = std::env::temp_dir().join(format!("rendercraft-safe-{}", fresh()));
+        assert_eq!(unused(&dir, "Sofa.png"), dir.join("Sofa.png"));
+        write(&dir.join("Sofa.png"), b"mine").unwrap();
+        write(&dir.join("Sofa 2.png"), b"mine").unwrap();
+        assert_eq!(unused(&dir, "Sofa.png"), dir.join("Sofa 3.png"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
