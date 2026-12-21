@@ -269,7 +269,7 @@ struct Frame {
 impl Take {
     /// Pictures a second: that of the kind of file it is.
     fn rate(&self) -> f32 {
-        video::rate(video::is_gif(&self.to))
+        video::rate(video::is_gif(&self.to), self.film.fps)
     }
 
     pub fn frames(&self) -> u32 {
@@ -328,7 +328,7 @@ pub fn shoot(card: &Card, stage: &Stage, take: &Take, mut say: impl FnMut(u32, u
     let all: Vec<u64> = stage.scene.fixtures.iter().chain(stage.closed.iter().flat_map(|c| &c.0.fixtures)).map(|f| f.key).collect();
     let n = take.frames();
     let of = n * take.samples;
-    let mut file = video::Film::new(&take.to, take.size, take.replace, take.codec)?;
+    let mut file = video::Film::new(&take.to, take.size, take.replace, take.codec, take.film.fps)?;
     // exposed for what's coming as well as for what was, or it would flicker
     let still = take.film.camera.len() < 2 && take.film.light.len() < 2;
     let looks = if still { 1 } else { (take.film.length / LOOKS).ceil() as usize + 1 };
@@ -395,6 +395,8 @@ pub enum Ask {
     Film(Box<Take>),
     /// a 360 panorama to save as a web page
     Pano(Box<Pan>),
+    /// several pictures to keep, one after the other (each has somewhere to go)
+    Batch(Vec<Wish>),
     /// never mind the picture that's being saved
     Stop,
     /// a good place for the sun, seen from here
@@ -412,7 +414,8 @@ pub struct Pan {
 }
 
 pub enum Tell {
-    Opened { name: String, views: Vec<(String, Camera)>, roofless: bool, plain: Plain },
+    /// `sky`: the model brought its own picture of the sky
+    Opened { name: String, views: Vec<(String, Camera)>, roofless: bool, plain: Plain, sky: bool },
     Sun(Vec3),
     /// the picture so far, where it's seen from, and how far it has come (1 when it's as good as it will get)
     Drawn(RgbImage, Camera, f32),
@@ -421,6 +424,8 @@ pub enum Tell {
     /// how far the picture to keep has come
     Saving { done: u32, of: u32 },
     Saved(PathBuf),
+    /// all the pictures of a batch that were kept
+    SavedMany(Vec<PathBuf>),
     Stopped,
     Trouble(String),
 }
@@ -559,6 +564,64 @@ fn hear(ask: Ask, card: &Card, stage: &mut Option<Stage>, wish: &mut Option<Wish
                 hear(ask, card, stage, wish, seen, asks, tell);
             }
         }
+        Ask::Batch(wishes) => {
+            let Some(s) = stage else { return };
+            let total: u32 = wishes.iter().map(|w| w.samples).sum();
+            let (mut then, mut kept, mut before, mut stopped) = (vec![], vec![], 0, false);
+            for w in &wishes {
+                let (saved, stopped_here) = (std::cell::Cell::new(false), std::cell::Cell::new(false));
+                // (it is one long save to the window: the pictures are counted together)
+                let said = |t: Tell| match t {
+                    Tell::Saving { done, .. } => tell(Tell::Saving { done: before + done, of: total }),
+                    Tell::Saved(_) => {
+                        saved.set(true);
+                        true
+                    }
+                    Tell::Stopped => {
+                        stopped_here.set(true);
+                        true
+                    }
+                    t => tell(t),
+                };
+                match draw(card, s, w, seen, asks, &said) {
+                    Ok(held) => then.extend(held),
+                    Err(e) => {
+                        tell(Tell::Trouble(format!("{e:#}")));
+                        break;
+                    }
+                }
+                // (a stop that came as the picture was finished is for the ones after it)
+                if let Some(at) = then.iter().position(|a| matches!(a, Ask::Stop)) {
+                    then.remove(at);
+                    stopped = true;
+                }
+                loop {
+                    match then_stop(asks, &mut then) {
+                        Some(true) => stopped = true,
+                        Some(false) => continue,
+                        None => break,
+                    }
+                }
+                if saved.get() {
+                    kept.extend(w.save.clone());
+                }
+                if stopped_here.get() || stopped {
+                    tell(Tell::Stopped);
+                    break;
+                }
+                if !saved.get() {
+                    // (the window has gone)
+                    return;
+                }
+                before += w.samples;
+                if kept.len() == wishes.len() {
+                    tell(Tell::SavedMany(std::mem::take(&mut kept)));
+                }
+            }
+            for ask in then {
+                hear(ask, card, stage, wish, seen, asks, tell);
+            }
+        }
         Ask::Sun { from, ceiling } => {
             if let Some(s) = stage {
                 tell(Tell::Sun(sun::place(s.seen(&from, ceiling).0, &from, ASPECT).sun));
@@ -567,7 +630,7 @@ fn hear(ask: Ask, card: &Card, stage: &mut Option<Stage>, wish: &mut Option<Wish
         Ask::Open(path) => match Stage::open(card, &path, None) {
             Ok(s) => {
                 let first = s.views[0].1.clone();
-                tell(Tell::Opened { name: path.file_stem().unwrap_or_default().to_string_lossy().into_owned(), views: s.views.clone(), roofless: s.closed.is_some(), plain: s.plain() });
+                tell(Tell::Opened { name: path.file_stem().unwrap_or_default().to_string_lossy().into_owned(), views: s.views.clone(), roofless: s.closed.is_some(), plain: s.plain(), sky: s.up.has_sky() });
                 tell(Tell::Sun(sun::place(s.seen(&first, true).0, &first, ASPECT).sun));
                 (*stage, *wish, *seen) = (Some(s), None, 0);
             }
@@ -827,6 +890,50 @@ mod tests {
             }
         }
         let _ = std::fs::remove_file(&to);
+    }
+
+    /// Several pictures to keep in one go: all of them, counted together, and a stop that keeps what is done.
+    #[test]
+    fn saves_several_pictures_at_once() {
+        let Ok(card) = Card::open() else { return println!("no graphics card here: not tested") };
+        let (tx, told) = std::sync::mpsc::channel();
+        let ask = start(move |t| tx.send(t).is_ok());
+        let next = || loop {
+            match told.recv_timeout(std::time::Duration::from_secs(400)).expect("an answer") {
+                Tell::Small(..) | Tell::Drawn(..) => {}
+                other => break other,
+            }
+        };
+        drop(card);
+        ask.send(Ask::Open("scene/room.sketchcraft".into())).unwrap();
+        let Tell::Opened { views, .. } = next() else { panic!("not opened") };
+        let Tell::Sun(sun) = next() else { panic!("no sun") };
+        let dir = std::env::temp_dir().join(format!("rendercraft-batch-{}", crate::safe::fresh()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wish = |samples, name: &str| Wish { camera: views[0].1.clone(), light: Light { sun, ..Default::default() }, lamps: Dials::default(), plain: Dials::default(), coats: Coats::default(), post: look::Post::default(), ceiling: true, gain: 1.0, size: [64, 36], samples, seconds: None, moving: false, save: Some(dir.join(name)) };
+        ask.send(Ask::Batch(vec![wish(4, "a.png"), wish(4, "b.png"), wish(4, "c.png")])).unwrap();
+        let mut seen = vec![];
+        let kept = loop {
+            match next() {
+                Tell::Saving { done, of } => {
+                    assert_eq!(of, 12);
+                    seen.push(done);
+                }
+                Tell::SavedMany(all) => break all,
+                Tell::Trouble(e) => panic!("{e}"),
+                _ => {}
+            }
+        };
+        assert_eq!(seen, (1..=12).collect::<Vec<_>>());
+        assert_eq!(kept, ["a.png", "b.png", "c.png"].map(|n| dir.join(n)));
+        assert!(kept.iter().all(|k| image::open(k).unwrap().width() == 64));
+        // changing one's mind keeps the ones that are done
+        ask.send(Ask::Batch(vec![wish(2, "d.png"), wish(500, "e.png"), wish(2, "f.png")])).unwrap();
+        while !matches!(next(), Tell::Saving { done: 3, .. }) {}
+        ask.send(Ask::Stop).unwrap();
+        while !matches!(next(), Tell::Stopped) {}
+        assert!(dir.join("d.png").exists() && !dir.join("e.png").exists() && !dir.join("f.png").exists());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Renders the room before and after a few coats, to a folder named by RENDERCRAFT_MATERIALS, to look at by eye.

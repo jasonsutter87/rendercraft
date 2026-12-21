@@ -112,6 +112,10 @@ struct FilmArgs {
     how: Option<String>,
     #[serde(default)]
     day: bool,
+    /// how it starts and stops: smooth (if not said), soft or even
+    ease: Option<String>,
+    /// pictures a second in an .mp4: 24 (if not said), 30 or 60
+    fps: Option<f32>,
     #[serde(default)]
     camera_points: Vec<CameraPoint>,
     #[serde(default)]
@@ -486,7 +490,13 @@ fn take(s: &mut Studio, a: FilmArgs, to: PathBuf) -> Result<Take> {
     let lit = setup(stage, &from, ceiling, &a.shot.light)?;
     let length = a.seconds.unwrap_or(5.0);
     ensure!((film::SHORTEST..=film::LONGEST).contains(&length), "a film is {} to {} seconds", film::SHORTEST, film::LONGEST);
-    let mut f = Film { length, ..Default::default() };
+    let ease = match &a.ease {
+        Some(name) => film::eased(name).with_context(|| format!("there is no \"{name}\" way to ease; there is: {}", film::EASES.map(|e| film::called(e.1)).join(", ")))?,
+        None => 1.0,
+    };
+    let fps = a.fps.unwrap_or(film::FRAME_RATES[0]);
+    ensure!(film::FRAME_RATES.contains(&fps), "a film has 24, 30 or 60 pictures a second");
+    let mut f = Film { length, ease, fps, ..Default::default() };
     if let Some(name) = &a.how {
         ensure!(a.camera_points.is_empty(), "either a move or camera_points, not both");
         let how = film::named(name).with_context(|| format!("there is no move called \"{name}\"; there is: {}", MOVES.map(|m| film::called(m.1)).join(", ")))?;
@@ -578,6 +588,8 @@ fn tools() -> Value {
         "move": { "type": "string", "enum": MOVES.map(|m| film::called(m.1)), "description": "a ready-made camera move" },
         "day": { "type": "boolean", "description": "a whole day goes by, from sunrise to night" },
         "av1": { "type": "boolean", "description": "pack an .mp4 as AV1 (patent-free, smaller); the default is H.264, which plays everywhere" },
+        "ease": { "type": "string", "enum": film::EASES.map(|e| film::called(e.1)), "description": "how the camera starts and stops: smooth (if not said), soft, or even for one speed all the way" },
+        "fps": { "type": "number", "enum": film::FRAME_RATES, "description": "pictures a second in an .mp4: 24 (if not said), 30 or 60; a .gif keeps its own" },
         "camera_points": { "type": "array", "description": "or where the camera is at some moments; it moves smoothly between them", "items": { "type": "object", "required": ["at"], "properties": join(&[&json!({ "at": number("seconds from the start") }), &camera]) } },
         "light_points": { "type": "array", "description": "or how it's lit at some moments", "items": { "type": "object", "required": ["at"], "properties": join(&[&json!({ "at": number("seconds from the start") }), &light]) } },
     });

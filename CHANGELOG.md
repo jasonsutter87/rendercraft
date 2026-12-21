@@ -3,8 +3,11 @@
 ## Unreleased
 
 ### New
+- Save several views at once. Under **Views**, **Save several views** lets you tick the views you want and press one button: a folder is asked for once, and each view is saved as a picture named after it, with the progress shown and a **Stop** that keeps the ones already done. Nothing there is written over (a clash gets a number). It is lit as it is now, so set **Day** or **Dusk** first for a before and after. On the command line, `--view all` does the same into a folder. (#40)
+- Films feel less mechanical. A film starts and stops gently by default, and **Easing** on the timeline lets you choose **Even**, **Soft** or **Smooth**. **Hold** makes everything stand still for half a second, a second or two, while what comes after waits. An .mp4 can be 24, 30 or 60 pictures a second (in the video controls, or `--fps` and `--ease` on the command line). Films you saved before are exactly as they were. (#39)
 - **Help › About RenderCraft** (on a Mac, **RenderCraft › About RenderCraft**): the version, the links, and a thank-you to everyone who has written code for RenderCraft — read from the project's history when the app is built, so nobody is left off by hand.
 - A model that carries its own sky — an HDRI made in SketchCraft — is lit by it: the light, the reflections and what you see through the windows all come from the picture of the sky. Thanks to @rsiqueira. (#49, #15)
+- A model that brings its own sky (an HDRI) now says so in the **Weather** section, with a **The model's own sky** switch: on, the model's sky lights the scene and the weather buttons step aside; off, the sky and its weather are set here as for any other model. Kept per model. (#50)
 - **Live picture** settings, in the Scene panel: stop the picture on the screen at the number of samples you choose (say 15, for a quick look), and/or after a number of seconds (say 8) — whichever comes first — and the **Rendering** sign counts towards it. They're kept between runs, and only change the picture on the screen; saved pictures and films still use Draft, Good or Best.
 - **Redraw when the model is saved**: a model you open in RenderCraft is now watched, so saving in SketchUp draws the picture again with your lights, materials and view kept. It's on by default and can be turned off in the same section. (`--follow` still works from the command line.)
 

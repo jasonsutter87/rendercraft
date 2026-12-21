@@ -29,6 +29,9 @@ pub struct Setup {
     /// the sky's mood: clouds and overcast
     #[serde(default)]
     pub weather: Weather,
+    /// the sky drawn here, with its weather, even though the model brought its own picture of one
+    #[serde(default)]
+    pub drawn_sky: bool,
 }
 
 impl Setup {
@@ -44,6 +47,7 @@ impl Setup {
         l.sun_strength *= 1.0 - 0.9 * w.grey;
         l.sun_size += w.grey * 7.0;
         l.sky *= 1.0 + 0.8 * w.grey;
+        l.map = !self.drawn_sky;
         l
     }
 }
@@ -136,7 +140,7 @@ mod tests {
         let coat = Coat { name: Some("Oak".into()), rough: Some(0.2), glass: Some(true), color: Some(Vec3::new(0.3, 0.2, 0.1)), ..Default::default() };
         let post = Post { warmth: 0.4, contrast: -0.2, bloom: 0.3 };
         let weather = Weather { clouds: 0.7, grey: 0.3 };
-        let s = Setup { sun: [250.0, -14.0], brighter: 0.5, haze: 35.0, lamps: true, dials: Dials { set: [(u64::MAX, dial)].into(), own }, names: [(7, "By the door".into())].into(), coats: Coats { set: [("walnut".into(), coat)].into() }, post, weather };
+        let s = Setup { sun: [250.0, -14.0], brighter: 0.5, haze: 35.0, lamps: true, dials: Dials { set: [(u64::MAX, dial)].into(), own }, names: [(7, "By the door".into())].into(), coats: Coats { set: [("walnut".into(), coat)].into() }, post, weather, drawn_sky: true };
         let at = std::env::temp_dir().join(format!("rendercraft-setup-{}", std::process::id())).join("a.json");
         assert!(read::<Setup>(&at).is_none());
         write(&at, &s).unwrap();
