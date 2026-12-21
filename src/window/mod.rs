@@ -162,6 +162,8 @@ struct App {
     asked: Option<Camera>,
     /// how far the picture to look at has come, while it's still getting better
     refining: Option<f32>,
+    /// where the "Rendering" sign was last drawn, to tell when the pointer is on it
+    rendering_at: Option<egui::Rect>,
     desk: Desk,
     /// as it was last kept, and where the windows were when they opened
     desk_kept: Desk,
@@ -206,7 +208,7 @@ impl App {
             art: Art::load(ctx), ask, told, name: None, opening: false, waiting: false, views: vec![], small: vec![], view: None, ticked: vec![],
             camera: Camera { eye: Vec3::ZERO, target: Vec3::Y, fov: 45.0, lens: 0.0, focus: None },
             sun: [135.0, 35.0], brighter: 0.0, post: Default::default(), weather: Default::default(), has_sky: false, drawn_sky: false, lamps: true, dials: Dials::default(), pick: None, under: None, pointed: None, names: HashMap::new(), naming: None, coats: Coats::default(), paint: None, mat_naming: None, mat_find: String::new(), mat_reveal: false, keep: None, kept: Setup::default(), came: Setup::default(), find: String::new(), click: Click::Look, reveal: false, grab: None, update: Update::None, news, tell_news, tab: 0, haze: 0.0, model: None, roofless: false, ceiling: true, size: 1, quality: 1,
-            picture: None, progress: None, stopping: false, note: None, knows: false, changed: None, moving: false, asked_for: [0, 0], reel: Filming { quality: 1, ..Default::default() }, followed: None, from: None, ctx: ctx.clone(), changed_there: false, again: None, pen: Arc::default(), sketch: false, shown: None, asked: None, refining: None, desk: Desk::default(), desk_kept: Desk::default(), opened: [None; 2], menu: menu::Bar::default(), about_open: false,
+            picture: None, progress: None, stopping: false, note: None, knows: false, changed: None, moving: false, asked_for: [0, 0], reel: Filming { quality: 1, ..Default::default() }, followed: None, from: None, ctx: ctx.clone(), changed_there: false, again: None, pen: Arc::default(), sketch: false, shown: None, asked: None, refining: None, rendering_at: None, desk: Desk::default(), desk_kept: Desk::default(), opened: [None; 2], menu: menu::Bar::default(), about_open: false,
         }
     }
 

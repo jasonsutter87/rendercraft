@@ -207,24 +207,39 @@ impl App {
     }
 
     /// In a corner of the picture while the one to look at is still being drawn: that it is, and how far it has come.
-    fn rendering(&self, ui: &mut egui::Ui, space: egui::Rect) {
+    /// Clicked, it stops there: the picture is kept as it is, until something changes.
+    fn rendering(&mut self, ui: &mut egui::Ui, space: egui::Rect) {
         let on = self.refining.filter(|_| !self.saving() && !self.sketch && self.reel.playing.is_none());
         let shown = ui.ctx().animate_bool_with_time(egui::Id::unique("rendering"), on.is_some(), 0.25);
         if shown <= 0.0 {
             return;
         }
         let done = on.unwrap_or(1.0);
-        let words = format!("Rendering {:.0}%", done * 100.0);
+        // (the same size either way, so it doesn't jump under the pointer)
+        let hover = on.is_some() && ui.rect_contains_pointer(self.rendering_at.unwrap_or(egui::Rect::NOTHING));
+        let words = if hover { format!("Stop at {:.0}%", done * 100.0) } else { format!("Rendering {:.0}%", done * 100.0) };
         let text = ui.painter().layout_no_wrap(words.clone(), egui::FontId::proportional(14.0), Color32::WHITE.gamma_multiply(shown));
         let size = egui::vec2(text.size().x + 50.0, 34.0);
         let at = egui::Rect::from_min_size(egui::pos2(space.max.x - 14.0 - size.x, space.min.y + 14.0), size);
-        ui.painter().rect_filled(at, 17.0, style::NIGHT.gamma_multiply(0.85 * shown));
+        self.rendering_at = Some(at);
+        ui.painter().rect_filled(at, 17.0, style::NIGHT.gamma_multiply(if hover { shown } else { 0.85 * shown }));
         let spin = egui::Rect::from_center_size(egui::pos2(at.min.x + 20.0, at.center().y), egui::vec2(16.0, 16.0));
         ui.put(spin, egui::Spinner::new().size(16.0).color(style::SUN.gamma_multiply(shown)));
         ui.painter().galley(egui::pos2(at.min.x + 36.0, at.center().y - text.size().y * 0.5), text, Color32::WHITE);
         // (told to a screen reader once, as it starts, and not at every step)
-        let r = ui.interact(at, egui::Id::unique("rendering words"), Sense::hover());
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, words.as_str()));
+        let r = ui.interact(at, egui::Id::unique("rendering words"), if on.is_some() { Sense::click() } else { Sense::hover() });
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, words.as_str()));
+        let r = style::says(r.on_hover_cursor(egui::CursorIcon::PointingHand), "Keep the picture as it is now. It starts again when something changes.");
+        if r.clicked() && on.is_some() {
+            self.stop_refining();
+        }
+    }
+
+    /// The picture on the screen is good enough: no more samples, and it isn't asked for again until something changes.
+    pub(super) fn stop_refining(&mut self) {
+        if self.refining.take().is_some() {
+            let _ = self.ask.send(Ask::Stop);
+        }
     }
 
     /// While something is being saved, and something was changed meanwhile: where to see it, and when.
@@ -367,5 +382,32 @@ mod tests {
         app.listen(&ctx);
         app.keep_drawing(&ctx, SPACE);
         assert_eq!(wishes(&asks).len(), 1);
+    }
+
+    #[test]
+    fn the_live_picture_can_be_stopped_where_it_is() {
+        let (mut app, asks, tell) = quiet();
+        let ctx = egui::Context::default();
+        app.name = Some("room".into());
+        app.touch(false);
+        app.keep_drawing(&ctx, SPACE);
+        let camera = wishes(&asks)[0].camera.clone();
+        assert_eq!(app.refining, Some(0.0));
+        app.stop_refining();
+        assert!(matches!(asks.try_recv(), Ok(Ask::Stop)) && app.refining.is_none());
+        // a picture still on its way doesn't bring the sign back, and nothing more is asked for
+        tell.send(Tell::Drawn(image::RgbImage::new(2, 2), camera, 0.4)).unwrap();
+        app.listen(&ctx);
+        app.keep_drawing(&ctx, SPACE);
+        assert!(app.refining.is_none() && asks.try_recv().is_err());
+        // stopping again does nothing
+        app.stop_refining();
+        assert!(asks.try_recv().is_err());
+        // until something changes
+        app.post.bloom = 0.5;
+        app.touch(false);
+        app.keep_drawing(&ctx, SPACE);
+        assert_eq!(wishes(&asks).len(), 1);
+        assert_eq!(app.refining, Some(0.0));
     }
 }
