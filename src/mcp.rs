@@ -666,13 +666,9 @@ mod tests {
 
     #[test]
     fn it_draws_films_and_stops() {
-        let soft = match Card::open() {
-            Ok(card) => card.software,
-            Err(_) => return println!("no graphics card here: not tested"),
-        };
-        // A CPU stand-in (e.g. WARP on CI's Windows runner) draws far too slowly for the full-size
-        // render to finish inside the card's timeout, so shrink it there — it still exercises the path.
-        let dim: [u32; 2] = if soft { [80, 45] } else { [160, 90] };
+        if Card::open().is_err() {
+            return println!("no graphics card here: not tested");
+        }
         let dir = std::env::temp_dir().join(format!("rendercraft-mcp-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let at = |n: &str| dir.join(n).to_string_lossy().into_owned();
@@ -684,11 +680,11 @@ mod tests {
         // (the whole room, and neither its lamps nor the ground around it)
         let wide = about["to"][0].as_f64().unwrap() - about["from"][0].as_f64().unwrap();
         assert!((4.0..20.0).contains(&wide), "{about}");
-        let small = json!({ "model": room, "size": dim, "samples": if soft { 2 } else { 4 }, "time": "night" });
+        let small = json!({ "model": room, "size": [160, 90], "samples": 4, "time": "night" });
         let with = |more: Value| Value::Object(small.as_object().unwrap().clone().into_iter().chain(more.as_object().unwrap().clone()).collect());
         let (bad, said) = call(&s, "render_picture", with(json!({ "save_to": at("a.png"), "lights": [{ "name": "table lamp", "on": false }], "add_lights": [{ "kind": "panel", "at": [3.2, 4.2, 1.5], "aim": [3.2, 0.0, 1.5], "colour": "#2050ff" }, { "kind": "spotlight", "at": [2.4, 2.5, 2.3] }] })));
         assert!(!bad && said[1]["mimeType"] == "image/jpeg" && said[1]["data"].as_str().unwrap().starts_with("/9j/"), "{:?}", said[0]);
-        assert_eq!(image::open(at("a.png")).unwrap().width(), dim[0]);
+        assert_eq!(image::open(at("a.png")).unwrap().width(), 160);
         // what's wrong is said so that it can be put right
         for (args, says) in [(json!({ "save_to": at("a.png") }), "replace: true"), (json!({ "save_to": at("a.txt") }), ".png"), (json!({ "view": "Attic" }), "Sofa"), (json!({ "lights": [{ "name": "Sun" }] }), "Floor lamp"), (json!({ "model": "no.skp" }), "there is no")] {
             let (bad, said) = call(&s, "render_picture", with(args));

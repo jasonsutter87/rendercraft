@@ -10,6 +10,9 @@ print((root / "assets/CREDITS.md").read_text(encoding="utf-8"))
 print((root / "assets/HankenGrotesk-OFL.txt").read_text(encoding="utf-8"))
 for f in ("NOTICE.md", "LICENSE.txt"):
     print((root / "src/denoise" / f).read_text(encoding="utf-8"))
+print("=" * 80 + "\nDirectX Shader Compiler (built into the Windows program, from the mach-dxcompiler build) https://github.com/microsoft/DirectXShaderCompiler\n")
+for f in ("LICENSE-LLVM.txt", "LICENSE-MIT.txt"):
+    print((root / "packaging/dxc" / f).read_text(encoding="utf-8") + "\n")
 for p in sorted(meta["packages"], key=lambda p: p["name"]):
     if p["id"] == meta["resolve"]["root"]:
         continue

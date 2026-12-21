@@ -292,17 +292,11 @@ fn cloudiness(d: vec3f, amount: f32) -> f32 {
 
 // ---- the model's latitude-longitude sky, with SketchCraft's counter-clockwise rotation
 fn sky_cell(d: vec3f) -> u32 {
-  // Kept scalar and branch-explicit: the vector `select`/`vec2u(...)-1u` form tripped the
-  // Windows DX12 shader toolchain (see issue #51); plain scalar math translates cleanly.
-  let w = u32(P.env.x);
-  let h = u32(P.env.y);
-  var longitude = 0.0;
-  if (d.x != 0.0 || d.y != 0.0) { longitude = atan2(d.y, d.x); }
-  let u = fract(0.5 - (longitude - P.env.z) / TAU);
-  let v = acos(clamp(d.z, -1.0, 1.0)) / PI;
-  let cx = min(u32(u * P.env.x), w - 1u);
-  let cy = min(u32(v * P.env.y), h - 1u);
-  return cy * w + cx;
+  let size = vec2u(P.env.xy);
+  let longitude = select(atan2(d.y, d.x), 0.0, d.x == 0.0 && d.y == 0.0);
+  let uv = vec2f(fract(0.5 - (longitude - P.env.z) / TAU), acos(clamp(d.z, -1.0, 1.0)) / PI);
+  let cell = min(vec2u(uv * P.env.xy), size - 1u);
+  return cell.y * size.x + cell.x;
 }
 
 fn sky_pdf(i: u32) -> f32 {
@@ -326,7 +320,7 @@ fn sky_sample() -> vec4f {
   let lon = P.env.z + TAU * (0.5 - (f32(lo % u32(P.env.x)) + rnd()) / P.env.x);
   let z = mix(cos(PI * row / P.env.y), cos(PI * (row + 1.0) / P.env.y), rnd());
   let r = sqrt(max(0.0, 1.0 - z * z));
-  return vec4f(r * cos(lon), r * sin(lon), z, bitcast<f32>(lo));
+  return vec4f(r * cos(lon), r * sin(lon), z, f32(lo));
 }
 
 fn sky(d: vec3f) -> vec3f {
@@ -586,7 +580,7 @@ fn trace(o0: vec3f, d0: vec3f) -> Path {
     if (P.env.x > 0.0) {
       let sample = sky_sample();
       let to = sample.xyz;
-      let i = bitcast<u32>(sample.w);
+      let i = u32(sample.w);
       let pdf = sky_pdf(i);
       let side = select(-1.0, 1.0, dot(s.n, to) > 0.0);
       let ci = dot(s.ns, to) * side;
