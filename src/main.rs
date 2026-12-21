@@ -3,6 +3,7 @@
 
 mod build;
 mod codec;
+mod contributors;
 #[allow(dead_code)]
 mod denoise;
 mod film;
