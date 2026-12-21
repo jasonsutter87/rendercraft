@@ -33,3 +33,7 @@ jobs:
       #  Cargo.toml. The shipped app is built --release, at opt-level 3, and is unaffected.)
       - run: cargo test --workspace --profile citest --locked -- --test-threads=1
         env: { RENDERCRAFT_NO_UPDATES: "1" }
+      - name: The shader compiler linked in is the one we know (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: bash packaging/dxc/check.sh

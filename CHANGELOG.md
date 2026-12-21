@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### New
+- A model that carries its own sky — an HDRI made in SketchCraft — is lit by it: the light, the reflections and what you see through the windows all come from the picture of the sky. Thanks to @rsiqueira. (#49, #15)
+
+### Fixed
+- On Windows the picture is now made with Microsoft's newer shader compiler (DXC), built into the program, instead of the old one Windows has, which got the sky lighting wrong and could hang. (#51)
+
 ## 0.3.0
 
 ### New

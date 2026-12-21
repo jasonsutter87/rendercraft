@@ -46,6 +46,7 @@ jobs:
         env: { RUSTFLAGS: "-C target-feature=+crt-static" }
         run: |
           cargo build --release --locked --target x86_64-pc-windows-msvc
+          bash packaging/dxc/check.sh
           v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           mkdir -p dist/RenderCraft
           cp target/x86_64-pc-windows-msvc/release/rendercraft.exe dist/RenderCraft/RenderCraft.exe
