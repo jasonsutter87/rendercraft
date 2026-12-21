@@ -2174,6 +2174,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "22f9645cb765ea72b8111f36c522475d2daa0d22c957a9826437e97534bc4e9e"
 
 [[package]]
+name = "minisign-verify"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "beec7eed7f5c4e28fcd0d431e33deda1cc005573e05cf652d00039e7a8877075"
+
+[[package]]
 name = "miniz_oxide"
 version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3422,7 +3428,7 @@ dependencies = [
  "glam",
  "image",
  "libc",
- "minisign-verify",
+ "minisign-verify 0.2.5",
  "muda",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -3773,11 +3779,12 @@ checksum = "54b968a05db2b6e4775083dace666558c5ebb5fce602385006c48dfe8d68454e"
 
 [[package]]
 name = "sketchcraft-core"
-version = "0.3.21"
-source = "git+https://github.com/jasonsutter87/sketchcraft?rev=9266cdc3370efdf60d6d9bc109bf7d16947e714d#9266cdc3370efdf60d6d9bc109bf7d16947e714d"
+version = "0.3.23"
+source = "git+https://github.com/jasonsutter87/sketchcraft?rev=d50feed0806d473c148ccc3f4fd023c8f5a9414f#d50feed0806d473c148ccc3f4fd023c8f5a9414f"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
+ "crc32fast",
  "delaunator",
  "earcutr",
  "flate2",
@@ -3786,6 +3793,7 @@ dependencies = [
  "glam",
  "image",
  "libc",
+ "minisign-verify 0.3.2",
  "pdf-writer",
  "quick-xml 0.42.0",
  "serde",
@@ -3801,8 +3809,8 @@ dependencies = [
 
 [[package]]
 name = "sketchcraft-viewmath"
-version = "0.3.21"
-source = "git+https://github.com/jasonsutter87/sketchcraft?rev=9266cdc3370efdf60d6d9bc109bf7d16947e714d#9266cdc3370efdf60d6d9bc109bf7d16947e714d"
+version = "0.3.23"
+source = "git+https://github.com/jasonsutter87/sketchcraft?rev=d50feed0806d473c148ccc3f4fd023c8f5a9414f#d50feed0806d473c148ccc3f4fd023c8f5a9414f"
 dependencies = [
  "glam",
 ]

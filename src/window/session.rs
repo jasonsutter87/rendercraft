@@ -22,7 +22,8 @@ impl App {
         self.naming = None;
         (self.coats, self.paint, self.mat_naming, self.mat_find) = (Default::default(), None, None, String::new());
         (self.opening, self.note, self.picture, self.name, self.brighter) = (true, None, None, None, 0.0);
-        (self.post, self.weather) = Default::default();
+        (self.post, self.weather, self.place) = Default::default();
+        self.located = None;
         (self.dials, self.pick, self.click, self.haze) = (Dials::default(), None, Click::Look, 0.0);
         self.find.clear();
         self.lamps = true;
@@ -32,11 +33,11 @@ impl App {
     }
 
     pub(super) fn setup(&self) -> Setup {
-        Setup { sun: self.sun, brighter: self.brighter, haze: self.haze, lamps: self.lamps, dials: self.dials.clone(), names: self.names.clone(), coats: self.coats.clone(), post: self.post, weather: self.weather, drawn_sky: self.drawn_sky }
+        Setup { sun: self.sun, brighter: self.brighter, haze: self.haze, lamps: self.lamps, dials: self.dials.clone(), names: self.names.clone(), coats: self.coats.clone(), post: self.post, weather: self.weather, drawn_sky: self.drawn_sky, place: self.place.clone() }
     }
 
     pub(super) fn put(&mut self, s: Setup) {
-        (self.sun, self.brighter, self.haze, self.lamps, self.dials, self.names, self.coats, self.post, self.weather, self.drawn_sky) = (s.sun, s.brighter, s.haze, s.lamps, s.dials, s.names, s.coats, s.post, s.weather, s.drawn_sky);
+        (self.sun, self.brighter, self.haze, self.lamps, self.dials, self.names, self.coats, self.post, self.weather, self.drawn_sky, self.place) = (s.sun, s.brighter, s.haze, s.lamps, s.dials, s.names, s.coats, s.post, s.weather, s.drawn_sky, s.place);
         (self.pick, self.naming, self.click, self.paint, self.mat_naming) = (None, None, Click::Look, None, None);
     }
 
@@ -88,7 +89,10 @@ impl App {
         }
         while let Ok(t) = self.told.try_recv() {
             match t {
-                Tell::Opened { name, views, roofless, plain, sky } => self.opened(ctx, name, views, roofless, plain, sky),
+                Tell::Opened { name, views, roofless, plain, sky, location } => {
+                    self.located = location;
+                    self.opened(ctx, name, views, roofless, plain, sky);
+                }
                 Tell::Sun(to) => self.sun_found(ctx, to),
                 Tell::Small(i, p) => {
                     if let Some(s) = self.small.get_mut(i) {
@@ -152,8 +156,9 @@ impl App {
 
     /// Where the sun goes is known. For a model just opened that's the moment to bring back how it was lit.
     fn sun_found(&mut self, ctx: &egui::Context, to: Vec3) {
-        self.sun = sun::where_is(to).map(f32::round);
+        let good = sun::where_is(to).map(f32::round);
         if std::mem::take(&mut self.waiting) {
+            self.sun = good;
             self.came = self.setup();
             self.kept = self.came.clone();
             if let Some(s) = self.keep.as_deref().and_then(setup::read::<Setup>) {
@@ -161,6 +166,9 @@ impl App {
                 self.kept = s.clone();
                 self.put(s);
             }
+            // (where the model says it is wins over what was kept, if it's said something new)
+            self.place.meets(self.located);
+            self.sync_place();
             if let Some(f) = self.keep.as_deref().and_then(|k| setup::read::<Film>(&k.with_extension("film.json"))) {
                 (self.reel.kept, self.reel.film) = (f.clone(), f);
             }
@@ -168,7 +176,24 @@ impl App {
                 self.reel.at = at;
                 self.turn_film(true);
             }
+        } else if !self.place.real {
+            self.sun = good;
         }
         self.touch(false);
+    }
+
+    /// The sun is put where the real one is, if that's what's wanted.
+    pub(super) fn follow_real(&mut self) {
+        if let Some(s) = self.place.sun(crate::place::local_offset()) {
+            self.sun = s;
+        }
+    }
+
+    /// The real sun, and the boxes for setting a place say what the place is.
+    pub(super) fn sync_place(&mut self) {
+        self.follow_real();
+        let spot = self.place.spot();
+        self.loc = spot.map_or_else(Default::default, |s| (s.lat.to_string(), s.lon.to_string(), s.north.round() as f32));
+        self.loc_error = None;
     }
 }

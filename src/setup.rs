@@ -2,6 +2,7 @@
 //! file is never touched.
 
 use crate::look::Post;
+use crate::place::Place;
 use crate::sun;
 use crate::trace::{Coats, Dial, Dials, Light, Own, MOST_OWN};
 use crate::weather::Weather;
@@ -32,6 +33,9 @@ pub struct Setup {
     /// the sky drawn here, with its weather, even though the model brought its own picture of one
     #[serde(default)]
     pub drawn_sky: bool,
+    /// where the model is on Earth, if that's known, and when: for the real sun (#841)
+    #[serde(default)]
+    pub place: Place,
 }
 
 impl Setup {
@@ -108,6 +112,7 @@ impl Sane for Setup {
             && self.coats.set.len() <= MOST_LISTED
             && self.post.sane()
             && self.weather.sane()
+            && self.place.sane()
             && self.dials.set.values().all(dial)
             && self.dials.own.iter().all(own)
             && self.coats.set.values().all(|c| c.sane())
@@ -130,6 +135,7 @@ pub fn write(at: &Path, s: &impl Serialize) -> anyhow::Result<()> {
 mod tests {
     use super::*;
     use crate::trace::{Coat, Coats, Dial, Own, Within};
+    use crate::place::{Date, Spot};
     use glam::Vec3;
 
     #[test]
@@ -140,7 +146,7 @@ mod tests {
         let coat = Coat { name: Some("Oak".into()), rough: Some(0.2), glass: Some(true), color: Some(Vec3::new(0.3, 0.2, 0.1)), ..Default::default() };
         let post = Post { warmth: 0.4, contrast: -0.2, bloom: 0.3 };
         let weather = Weather { clouds: 0.7, grey: 0.3 };
-        let s = Setup { sun: [250.0, -14.0], brighter: 0.5, haze: 35.0, lamps: true, dials: Dials { set: [(u64::MAX, dial)].into(), own }, names: [(7, "By the door".into())].into(), coats: Coats { set: [("walnut".into(), coat)].into() }, post, weather, drawn_sky: true };
+        let s = Setup { sun: [250.0, -14.0], brighter: 0.5, haze: 35.0, lamps: true, dials: Dials { set: [(u64::MAX, dial)].into(), own }, names: [(7, "By the door".into())].into(), coats: Coats { set: [("walnut".into(), coat)].into() }, post, weather, drawn_sky: true, place: Place { own: Some(Spot { lat: -23.5, lon: -46.6, north: 15.0 }), file: None, real: true, date: Some(Date { year: 2026, month: 6, day: 21 }), hours: 16.5 } };
         let at = std::env::temp_dir().join(format!("rendercraft-setup-{}", std::process::id())).join("a.json");
         assert!(read::<Setup>(&at).is_none());
         write(&at, &s).unwrap();
@@ -149,6 +155,20 @@ mod tests {
         std::fs::write(&at, b"{\"sun\":").unwrap();
         assert!(read::<Setup>(&at).is_none());
         let _ = std::fs::remove_dir_all(at.parent().unwrap());
+    }
+
+    #[test]
+    fn a_setup_kept_before_places_still_opens_and_one_nobody_could_have_made_does_not() {
+        // (as 0.3 wrote it: nothing about a place)
+        let old = r#"{"sun":[250.0,30.0],"brighter":0.0,"haze":0.0,"lamps":true,"dials":{"set":{},"own":[]},"names":{}}"#;
+        let s: Setup = serde_json::from_str(old).unwrap();
+        assert!(s.sane() && s.place == Place::default() && s.place.hours == 13.0 && !s.place.real);
+        let at = std::env::temp_dir().join(format!("rendercraft-place-{}.json", crate::safe::fresh()));
+        for (place, ok) in [(r#"{"own":{"lat":-23.5,"lon":-46.6}}"#, true), (r#"{"own":{"lat":123.0,"lon":0.0}}"#, false), (r#"{"hours":30.0}"#, false), (r#"{"date":{"year":2026,"month":2,"day":31}}"#, false), (r#"{"own":{"lat":1.0,"lon":1.0,"north":720.0}}"#, false)] {
+            std::fs::write(&at, old.replace(r#""names":{}"#, &format!(r#""names":{{}},"place":{place}"#))).unwrap();
+            assert_eq!(read::<Setup>(&at).is_some(), ok, "{place}");
+        }
+        std::fs::remove_file(at).unwrap();
     }
 
     #[test]

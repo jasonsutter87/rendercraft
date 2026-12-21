@@ -12,6 +12,7 @@ mod materials;
 mod mcp;
 mod model;
 mod pano;
+mod place;
 mod rooms;
 mod safe;
 mod setup;
@@ -50,6 +51,9 @@ rendercraft <model> [options]       draws a picture without one (.sketchcraft, .
   --samples 32          more is slower and has less grain
   --sun DIRECTION,HEIGHT    degrees from north, and above the horizon (if you don't say, it finds a good
                         place: through a window, indoors). Below it, -4 is dusk and -14 night
+  --date 2026-06-21     the real sun, for the place the model says it's at, on that day (today if you only
+  --time 15:30          give a time); the time is 13:00 if you only give a date. A model without a place has
+                        no real sun: it says so. --sun, if given, is used instead
   --exposure 1          2 is twice as bright as it would be, 0.5 half
   --move NAME           makes a film instead (-o film.mp4 or .gif): pan-left, pan-right, tilt-up, tilt-down,
                         track-left, track-right, push-in, pull-back or go-round
@@ -71,6 +75,9 @@ struct Args {
     size: [u32; 2],
     samples: u32,
     sun: Option<[f32; 2]>,
+    /// the day and the time of day (hours) for the real sun at the model's place
+    date: Option<place::Date>,
+    time: Option<f32>,
     exposure: f32,
     how: Option<film::Move>,
     day: bool,
@@ -94,7 +101,7 @@ fn numbers<T: std::str::FromStr + Copy + Default, const N: usize>(flag: &str, te
 }
 
 fn args() -> Result<Args> {
-    let mut a = Args { model: PathBuf::new(), out: None, view: None, eye: None, target: None, fov: None, size: studio::DEFAULT_SIZE, samples: 32, sun: None, exposure: 1.0, how: None, day: false, seconds: 5.0, ease: 1.0, fps: film::FRAME_RATES[0], dark: false, bare: false, window: false, follow: false, replace: false, codec: codec::Codec::H264 };
+    let mut a = Args { model: PathBuf::new(), out: None, view: None, eye: None, target: None, fov: None, size: studio::DEFAULT_SIZE, samples: 32, sun: None, date: None, time: None, exposure: 1.0, how: None, day: false, seconds: 5.0, ease: 1.0, fps: film::FRAME_RATES[0], dark: false, bare: false, window: false, follow: false, replace: false, codec: codec::Codec::H264 };
     let mut given = std::env::args().skip(1);
     while let Some(arg) = given.next() {
         let mut value = || given.next().with_context(|| format!("{arg} needs a value"));
@@ -107,6 +114,8 @@ fn args() -> Result<Args> {
             "--size" => a.size = numbers(&arg, &value()?)?,
             "--samples" => a.samples = numbers::<_, 1>(&arg, &value()?)?[0],
             "--sun" => a.sun = Some(numbers(&arg, &value()?)?),
+            "--date" => a.date = Some(place::Date::parse(&value()?).map_err(anyhow::Error::msg)?),
+            "--time" => a.time = Some(place::parse_time(&value()?).map_err(anyhow::Error::msg)?),
             "--exposure" => a.exposure = numbers::<_, 1>(&arg, &value()?)?[0],
             "--move" => {
                 let name = value()?;
@@ -143,6 +152,21 @@ fn may_write(to: &Path, kinds: &[&str], replace: bool) -> Result<()> {
     ensure!(studio::is_kind(to, kinds), "{} should end in .{}", to.display(), kinds.join(" or ."));
     ensure!(replace || to.symlink_metadata().is_err(), "{} is there already; add --replace to write over it", to.display());
     Ok(())
+}
+
+/// The real sun, when a day or a time of day was asked for and the sun wasn't said: it needs a place, which only a model that
+/// has one can give.
+fn real_sun(a: &Args, location: Option<place::Spot>) -> Result<Option<[f32; 2]>> {
+    if a.sun.is_some() || (a.date.is_none() && a.time.is_none()) {
+        return Ok(None);
+    }
+    let Some(spot) = location else {
+        bail!("{} doesn't say where it is, so there is no real sun to find for a date and time. Say where the sun is with --sun, or set a location in SketchCraft and save it again.", a.model.display())
+    };
+    let at = place::Place { file: Some(spot), ..Default::default() }.sun_on(a.date, a.time, place::local_offset()).context("no sun")?;
+    let day = a.date.unwrap_or_else(place::Date::today);
+    println!("the sun at {}, {} {}: --sun {:.0},{:.0}", spot.said(), day, place::clock(a.time.unwrap_or(13.0)), at[0], at[1]);
+    Ok(Some(at))
 }
 
 /// Where the sun goes: as said, or somewhere good for this view.
@@ -187,7 +211,7 @@ fn every_view(card: &Card, stage: &Stage, a: &Args) -> Result<()> {
     Ok(())
 }
 
-fn draw(a: Args) -> Result<()> {
+fn draw(mut a: Args) -> Result<()> {
     let filmed = a.how.is_some() || a.day;
     let every = a.view.as_deref() == Some("all");
     ensure!(!(every && filmed), "--view all makes pictures; for a film, name a view");
@@ -200,6 +224,7 @@ fn draw(a: Args) -> Result<()> {
     let card = Card::open()?;
     let stage = Stage::open(&card, &a.model, a.eye)?;
     println!("{} triangles on {}, ready in {:.1} s", stage.scene.bvh.tris.len(), card.name, t.elapsed().as_secs_f32());
+    a.sun = a.sun.or(real_sun(&a, stage.location)?);
     if every {
         return every_view(&card, &stage, &a);
     }

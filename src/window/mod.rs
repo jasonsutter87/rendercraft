@@ -95,6 +95,14 @@ struct App {
     has_sky: bool,
     drawn_sky: bool,
     lamps: bool,
+    /// where the model is on Earth, if it says (#841), and how that's used here: the real sun, and when
+    located: Option<crate::place::Spot>,
+    place: crate::place::Place,
+    /// the boxes for setting a place by hand: latitude, longitude, and which way north is; and what's wrong with them
+    loc: (String, String, f32),
+    loc_error: Option<String>,
+    /// the Location part is to be opened
+    loc_open: Option<bool>,
     /// how each is set, the one being changed, and what a click does
     dials: Dials,
     pick: Option<Pick>,
@@ -204,7 +212,7 @@ impl App {
         App {
             art: Art::load(ctx), ask, told, name: None, opening: false, waiting: false, views: vec![], small: vec![], view: None, ticked: vec![],
             camera: Camera { eye: Vec3::ZERO, target: Vec3::Y, fov: 45.0, lens: 0.0, focus: None },
-            sun: [135.0, 35.0], brighter: 0.0, post: Default::default(), weather: Default::default(), has_sky: false, drawn_sky: false, lamps: true, dials: Dials::default(), pick: None, under: None, pointed: None, names: HashMap::new(), naming: None, coats: Coats::default(), paint: None, mat_naming: None, mat_find: String::new(), mat_reveal: false, keep: None, kept: Setup::default(), came: Setup::default(), find: String::new(), click: Click::Look, reveal: false, grab: None, update: Update::None, news, tell_news, tab: 0, haze: 0.0, model: None, roofless: false, ceiling: true, size: 1, quality: 1,
+            sun: [135.0, 35.0], located: None, place: Default::default(), loc: Default::default(), loc_error: None, loc_open: None, brighter: 0.0, post: Default::default(), weather: Default::default(), has_sky: false, drawn_sky: false, lamps: true, dials: Dials::default(), pick: None, under: None, pointed: None, names: HashMap::new(), naming: None, coats: Coats::default(), paint: None, mat_naming: None, mat_find: String::new(), mat_reveal: false, keep: None, kept: Setup::default(), came: Setup::default(), find: String::new(), click: Click::Look, reveal: false, grab: None, update: Update::None, news, tell_news, tab: 0, haze: 0.0, model: None, roofless: false, ceiling: true, size: 1, quality: 1,
             picture: None, progress: None, stopping: false, note: None, knows: false, changed: None, moving: false, asked_for: [0, 0], reel: Filming { quality: 1, ..Default::default() }, followed: None, changed_there: false, again: None, pen: Arc::default(), sketch: false, shown: None, asked: None, refining: None, desk: Desk::default(), desk_kept: Desk::default(), opened: [None; 2], menu: menu::Bar::default(), about_open: false,
         }
     }

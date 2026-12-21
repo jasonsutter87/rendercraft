@@ -82,7 +82,7 @@ impl Room {
         // facing down
         let outer: Vec<DVec3> = grown.into_iter().rev().collect();
         let holes: Vec<Vec<DVec3>> = self.holes.iter().map(|h| h.iter().rev().map(|p| p.with_z(z)).collect()).collect();
-        let face = WFace { owner: 0, group: None, face: None, outer: outer.clone(), holes: holes.clone(), normal: DVec3::NEG_Z, color: Some(CEILING), material: None, place: None, uv: None, vcol: None, uv2: None, cut: 0, tag: None };
+        let face = WFace { owner: 0, group: None, face: None, outer: outer.clone(), holes: holes.clone(), normal: DVec3::NEG_Z, color: Some(CEILING), back_color: None, material: None, place: None, uv: None, vcol: None, uv2: None, cut: 0, tag: None };
         Surface { outer, holes, normal: DVec3::NEG_Z, names: vec!["Ceiling".into()], material: None, color: CEILING, face }
     }
 
@@ -163,7 +163,7 @@ mod tests {
                     if side == 0 {
                         outer.reverse();
                     }
-                    let face = WFace { owner: f.len() as u32, group: None, face: None, outer: outer.clone(), holes: vec![], normal, color: None, material: None, place: None, uv: None, vcol: None, uv2: None, cut: 0, tag: None };
+                    let face = WFace { owner: f.len() as u32, group: None, face: None, outer: outer.clone(), holes: vec![], normal, color: None, back_color: None, material: None, place: None, uv: None, vcol: None, uv2: None, cut: 0, tag: None };
                     f.push(Surface { outer, holes: vec![], normal, names: vec![name.into()], material: None, color: [0.8; 3], face });
                 }
             }

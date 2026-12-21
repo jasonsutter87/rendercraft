@@ -5,7 +5,7 @@ use crate::film::{self, Film, MOVES};
 use crate::setup::Setup;
 use crate::studio::{self, Stage, Take};
 use crate::trace::{Camera, Card, Dial, Dials, Own, Scene, MOST_OWN};
-use crate::{safe, sun, window};
+use crate::{place, safe, sun, window};
 use anyhow::{bail, ensure, Context, Result};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
@@ -96,6 +96,9 @@ struct PictureArgs {
     #[serde(flatten)]
     light: LightArgs,
     ceiling: Option<bool>,
+    /// the real sun at the place the model says it is: the day ("2026-06-21", today if not said) and the time ("15:30", 13:00)
+    date: Option<String>,
+    clock: Option<String>,
     size: Option<[u32; 2]>,
     samples: Option<u32>,
     save_to: Option<PathBuf>,
@@ -184,7 +187,21 @@ impl LightArg {
     }
 }
 
-fn setup(stage: &Stage, camera: &Camera, ceiling: bool, a: &LightArgs) -> Result<Setup> {
+/// The sun for a date and a time of day at the model's place; nothing if neither was asked for, and a plain refusal if there's
+/// no place to have a real sun at.
+fn real_sun(stage: &Stage, date: &Option<String>, clock: &Option<String>) -> Result<Option<[f32; 2]>> {
+    if date.is_none() && clock.is_none() {
+        return Ok(None);
+    }
+    let day = date.as_deref().map(place::Date::parse).transpose().map_err(anyhow::Error::msg)?;
+    let hours = clock.as_deref().map(place::parse_time).transpose().map_err(anyhow::Error::msg)?;
+    let Some(spot) = stage.location else {
+        bail!("this model doesn't say where it is, so there is no real sun for a date and clock time: give sun, or time (day, dusk or night), or set a location in SketchCraft and save it again")
+    };
+    Ok(place::Place { file: Some(spot), ..Default::default() }.sun_on(day, hours, place::local_offset()))
+}
+
+fn setup(stage: &Stage, camera: &Camera, ceiling: bool, a: &LightArgs, real: Option<[f32; 2]>) -> Result<Setup> {
     let scene = seen(stage, camera, ceiling);
     let mut at = sun::where_is(sun::place(scene, camera, studio::ASPECT).sun);
     at[1] = match a.time {
@@ -192,7 +209,8 @@ fn setup(stage: &Stage, camera: &Camera, ceiling: bool, a: &LightArgs) -> Result
         Some(Time::Night) => sun::NIGHT,
         _ => at[1],
     };
-    let at = a.sun.unwrap_or(at);
+    // (said outright, then the real sun, then the time of day)
+    let at = a.sun.or(real).unwrap_or(at);
     ensure!(at.iter().all(|v| v.is_finite()), "the sun's direction and height are two numbers of degrees");
     let mut dials = Dials::default();
     for l in &a.lights {
@@ -360,6 +378,7 @@ impl Server {
                 "from": lo, "to": hi,
                 "indoors": place.indoors,
                 "good_sun": sun::where_is(place.sun),
+                "location": stage.location.map(|l| json!({ "lat": l.lat, "lon": l.lon, "north": l.north })),
                 "triangles": scene.bvh.tris.len(),
             }))
         })?;
@@ -376,7 +395,8 @@ impl Server {
             s.stage(&a.model)?;
             let (stage, ceiling) = (s.now()?, a.ceiling.unwrap_or(true));
             let camera = camera(stage, &a.camera)?;
-            let setup = setup(stage, &camera, ceiling, &a.light)?;
+            let real = real_sun(stage, &a.date, &a.clock)?;
+            let setup = setup(stage, &camera, ceiling, &a.light, real)?;
             let p = studio::still(&s.card, stage, &camera, &setup, ceiling, size(a.size, studio::DEFAULT_SIZE), a.samples.unwrap_or(16).clamp(1, 1024))?;
             if let Some(to) = &a.save_to {
                 safe::picture(&p, to, a.replace)?;
@@ -487,7 +507,7 @@ fn take(s: &mut Studio, a: FilmArgs, to: PathBuf) -> Result<Take> {
     s.stage(&a.shot.model)?;
     let (stage, ceiling) = (s.now()?, a.shot.ceiling.unwrap_or(true));
     let from = camera(stage, &a.shot.camera)?;
-    let lit = setup(stage, &from, ceiling, &a.shot.light)?;
+    let lit = setup(stage, &from, ceiling, &a.shot.light, real_sun(stage, &a.shot.date, &a.shot.clock)?)?;
     let length = a.seconds.unwrap_or(5.0);
     ensure!((film::SHORTEST..=film::LONGEST).contains(&length), "a film is {} to {} seconds", film::SHORTEST, film::LONGEST);
     let ease = match &a.ease {
@@ -512,7 +532,7 @@ fn take(s: &mut Studio, a: FilmArgs, to: PathBuf) -> Result<Take> {
         f.put_camera(within(p.at)?, camera(stage, &p.camera)?);
     }
     for p in &a.light_points {
-        f.put_light(within(p.at)?, setup(stage, &from, ceiling, &p.light)?);
+        f.put_light(within(p.at)?, setup(stage, &from, ceiling, &p.light, None)?);
     }
     let gif = crate::video::is_gif(&to);
     let size = size(a.shot.size, if gif { crate::video::GIF_SIZE } else { studio::DEFAULT_SIZE });
@@ -577,6 +597,10 @@ fn tools() -> Value {
         }), &dial]) } },
     });
     let model = json!({ "model": { "type": "string", "description": "the model's file (.sketchcraft, .skp, .fbx or .obj), best as a whole path" } });
+    let real = json!({
+        "date": { "type": "string", "description": "for the real sun at the place the model says it is (open_model says if it does): the day, like 2026-06-21 (today if not said). sun said outright wins over it" },
+        "clock": { "type": "string", "description": "the time of day for the real sun, like 15:30 (13:00 if not said); a model with no place has no real sun" },
+    });
     let out = json!({
         "ceiling": { "type": "boolean", "description": "false leaves a room open that was drawn without a ceiling" },
         "size": { "type": "array", "items": { "type": "integer" }, "minItems": 2, "maxItems": 2, "description": "width and height, 1280 x 720 if not said" },
@@ -596,9 +620,9 @@ fn tools() -> Value {
     let tool = |name: &str, what: &str, props: Value, needs: &[&str], reads: bool| json!({ "name": name, "description": what, "inputSchema": { "type": "object", "properties": props, "required": needs }, "annotations": { "readOnlyHint": reads, "openWorldHint": false } });
     let save = |what: &str| json!({ "save_to": { "type": "string", "description": what } });
     json!([
-        tool("open_model", "Opens a model, and says which views and lights it has, how big it is and where the sun would be good.", model.clone(), &["model"], true),
-        tool("render_picture", "Draws a picture of a model and shows it. It's only kept if save_to says where.", join(&[&model, &camera, &light, &out, &save("where to keep it, ending in .png or .jpg")]), &["model"], false),
-        tool("make_film", "Makes a film of a model: the camera moves, the sun goes round, lights change. It works on after it answers.", join(&[&model, &camera, &light, &out, &film, &save("where to put it, ending in .mp4 or .gif")]), &["model", "save_to"], false),
+        tool("open_model", "Opens a model, and says which views and lights it has, how big it is, where the sun would be good, and where on Earth it says it is (location), if it does.", model.clone(), &["model"], true),
+        tool("render_picture", "Draws a picture of a model and shows it. It's only kept if save_to says where.", join(&[&model, &camera, &light, &real, &out, &save("where to keep it, ending in .png or .jpg")]), &["model"], false),
+        tool("make_film", "Makes a film of a model: the camera moves, the sun goes round, lights change. It works on after it answers.", join(&[&model, &camera, &light, &real, &out, &film, &save("where to put it, ending in .mp4 or .gif")]), &["model", "save_to"], false),
         tool("film_status", "How far the film is.", json!({}), &[], true),
         tool("stop_film", "Stops the film that's being made. Nothing of it is kept.", json!({}), &[], false),
     ])
@@ -717,6 +741,35 @@ mod tests {
         assert!(!Path::new(&at("c.mp4")).exists() && std::fs::read_dir(&dir).unwrap().count() == 2);
         assert!(call(&s, "make_film", with(json!({ "save_to": at("d.mp4"), "move": "fly" }))).1[0]["text"].as_str().unwrap().contains("go-round"));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_real_sun_needs_a_place_to_be_at() {
+        if Card::open().is_err() {
+            return println!("no graphics card here: not tested");
+        }
+        let dir = std::env::temp_dir().join(format!("rendercraft-mcp-sun-{}", safe::fresh()));
+        let located = place::tests::located_room(&dir, 15.0);
+        let s = Server::new();
+        let model = located.to_string_lossy().into_owned();
+        let about: Value = serde_json::from_str(call(&s, "open_model", json!({ "model": model })).1[0]["text"].as_str().unwrap()).unwrap();
+        assert!((about["location"]["lat"].as_f64().unwrap() + 23.5614).abs() < 1e-9 && about["location"]["north"] == 15.0, "{about}");
+        let room: Value = serde_json::from_str(call(&s, "open_model", json!({ "model": "scene/room.sketchcraft" })).1[0]["text"].as_str().unwrap()).unwrap();
+        assert!(room["location"].is_null());
+        let draw = |model: &str, more: Value| call(&s, "render_picture", Value::Object(json!({ "model": model, "size": [64, 36], "samples": 1 }).as_object().unwrap().clone().into_iter().chain(more.as_object().unwrap().clone()).collect()));
+        // a model with a place has a real sun; "sun" said outright still wins
+        let (bad, said) = draw(&model, json!({ "date": "2026-06-21", "clock": "13:00" }));
+        let expected = place::sun_at(&place::Spot { lat: -23.5614, lon: -46.6559, north: 15.0 }, place::Date::parse("2026-06-21").unwrap(), 13.0, place::zone(-46.6559, place::local_offset()));
+        assert!(!bad && said[0]["text"].as_str().unwrap().starts_with(&format!("The sun is at {:.0}, {:.0}", expected[0], expected[1])), "{said:?}");
+        let (bad, said) = draw(&model, json!({ "date": "2026-06-21", "sun": [100, 20] }));
+        assert!(!bad && said[0]["text"].as_str().unwrap().starts_with("The sun is at 100, 20"), "{said:?}");
+        // one without a place is told so, and a day that isn't one is too
+        let (bad, said) = draw("scene/room.sketchcraft", json!({ "clock": "15:30" }));
+        assert!(bad && said[0]["text"].as_str().unwrap().contains("doesn't say where it is"), "{said:?}");
+        let (bad, said) = draw(&model, json!({ "date": "2026-02-31" }));
+        assert!(bad && said[0]["text"].as_str().unwrap().contains("year-month-day"), "{said:?}");
+        assert!(!draw("scene/room.sketchcraft", json!({})).0);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
