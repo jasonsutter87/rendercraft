@@ -135,7 +135,7 @@ impl App {
                 1 => "Save 1 picture…".to_string(),
                 n => format!("Save {n} pictures…"),
             };
-            let r = ui.add_enabled_ui(n > 0 && !self.waiting, |ui| style::says(button(ui, Some(&self.art.save), &said, false, Some(WIDE)), "One picture of each, in a folder you choose, named after the view. It is lit as it is now, so set the time of day first."));
+            let r = ui.add_enabled_ui(n > 0 && !self.waiting, |ui| style::says(button(ui, Some(&self.art.save), &said, false, Some(ui.available_width())), "One picture of each, in a folder you choose, named after the view. It is lit as it is now, so set the time of day first."));
             if r.inner.clicked() {
                 self.save_views();
             }
