@@ -38,7 +38,7 @@ pub struct Stage {
 
 impl From<CameraSpec> for Camera {
     fn from(c: CameraSpec) -> Camera {
-        Camera { eye: DVec3::from(c.eye).as_vec3(), target: DVec3::from(c.target).as_vec3(), fov: c.fov as f32, lens: 0.0, focus: None, shape: Default::default() }
+        Camera { eye: DVec3::from(c.eye).as_vec3(), target: DVec3::from(c.target).as_vec3(), fov: c.fov as f32, lens: 0.0, focus: None, shape: Default::default(), cut: None }
     }
 }
 
@@ -155,7 +155,13 @@ pub fn cut_out(sums: &Sums, gain: f32, dark: f32, by: Option<Metered>, post: &lo
 
 /// Saves a picture; one with nothing behind it keeps its see-through parts, so has to be a .png.
 #[allow(clippy::too_many_arguments)]
-pub fn keep(sums: &Sums, gain: f32, dark: f32, by: Option<Metered>, post: &look::Post, picture: &RgbImage, to: &Path, replace: bool) -> Result<()> {
+/// And its passes beside it, if they're asked for (`post.passes`): `seen` is what it's of, and from where.
+pub fn keep(sums: &Sums, gain: f32, dark: f32, by: Option<Metered>, post: &look::Post, picture: &RgbImage, to: &Path, replace: bool, seen: (&Scene, &Camera)) -> Result<()> {
+    if post.passes {
+        let clean = sums.clean();
+        let by = by.unwrap_or_else(|| look_at(&clean, sums, dark));
+        crate::passes::save(sums, seen.0, seen.1, by.white * by.exposure * gain * post.tint(), !post.backdrop.is_sky(), to, replace)?;
+    }
     if post.backdrop == look::Backdrop::Clear {
         ensure!(is_kind(to, &["png"]), "a picture with nothing behind it has to be a .png, to keep what's see-through");
         return crate::safe::see_through(&cut_out(sums, gain, dark, by, post), to, replace);
@@ -224,7 +230,7 @@ pub fn still_kept(card: &Card, stage: &Stage, camera: &Camera, setup: &Setup, ce
     let sums = job.sums()?;
     let picture = develop(&sums, setup.brighter.exp2(), light.dark, Some(by), &setup.post);
     if let Some((to, replace)) = to {
-        keep(&sums, setup.brighter.exp2(), light.dark, Some(by), &setup.post, &picture, to, replace)?;
+        keep(&sums, setup.brighter.exp2(), light.dark, Some(by), &setup.post, &picture, to, replace, (scene, camera))?;
     }
     Ok(picture)
 }
@@ -726,7 +732,7 @@ fn draw(card: &Card, stage: &Stage, w: &Wish, seen: &mut usize, asks: &Receiver<
         let picture = develop(&sums, w.gain, w.light.dark, metered, &w.post);
         if let (true, Some(to)) = (last, &w.save) {
             // (the window has asked, if there was one)
-            keep(&sums, w.gain, w.light.dark, metered, &w.post, &picture, to, true)?;
+            keep(&sums, w.gain, w.light.dark, metered, &w.post, &picture, to, true, (scene, &w.camera))?;
         }
         let far = shown_fraction(done, w.samples, began.elapsed().as_secs_f32(), w.seconds.filter(|_| w.save.is_none()), late);
         if !tell(Tell::Drawn(picture, w.camera.clone(), far)) {
@@ -1059,7 +1065,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let stage = Stage::open(&card, Path::new("scene/room.sketchcraft"), None).unwrap();
         let eye = glam::vec3(26.0, -26.0, 10.0);
-        let camera = Camera { eye, target: eye + glam::vec3(-0.5, 0.5, 0.25), fov: 60.0, lens: 0.0, focus: None, shape: Default::default() };
+        let camera = Camera { eye, target: eye + glam::vec3(-0.5, 0.5, 0.25), fov: 60.0, lens: 0.0, focus: None, shape: Default::default(), cut: None };
         for (name, w) in crate::weather::SKIES {
             let setup = Setup { sun: [250.0, 30.0], weather: w, ..Default::default() };
             let img = still(&card, &stage, &camera, &setup, true, [960, 540], 64).unwrap();

@@ -13,6 +13,7 @@ struct Params {
   lens: vec4f,     // radius, distance in focus, how overcast (0..1), triangles (bits)
   lamps: vec4u,    // how many, and where in `mats`; _; how many of them, the first, are seen themselves
   env: vec4f,      // width (0 for procedural sky), height, rotation in radians; w: 1 if open sky seen straight on is left black
+  cut: vec4f,      // a section: what's past dot(xyz, p) > w is cut away (xyz 0 and w 1: nothing is)
 }
 
 @group(0) @binding(0) var<uniform> P: Params;
@@ -93,7 +94,7 @@ fn closest(o: vec3f, d: vec3f, far: f32, shadow: bool) -> Hit {
         let v = dot(d, q) * k;
         if (v < 0.0 || u + v > 1.0) { continue; }
         let t = dot(e2, q) * k;
-        if (t > 1e-4 && t < tmax) {
+        if (t > 1e-4 && t < tmax && dot(P.cut.xyz, o + d * t) <= P.cut.w) {
           best = Hit(t, i, u, v);
           if (!shadow) { tmax = t; } else if (kind_of(i) != GLASS) { return Hit(-1.0, i, u, v); }
         }
@@ -503,7 +504,7 @@ fn trace(o0: vec3f, d0: vec3f) -> Path {
     let hit = closest(o, d, FAR, false);
     var s: Surf;
     let own = bare(o, d, hit.t);
-    let t = own.t;
+    var t = own.t;
     if (first && P.air.y > 0.0) {
       let far = min(t, SMOKE);
       out.light += capped(beta * smoke(o, d, far));
@@ -516,6 +517,22 @@ fn trace(o0: vec3f, d0: vec3f) -> Path {
     }
     if (hit.tri != NONE) {
       s = surface(hit, d);
+      // a section through something solid: the ray crossed the cut and then met the inside of a face, so it is in the
+      // thing; what it sees is the cut face, filled in, where it crossed
+      let cross_at = (P.cut.w - dot(P.cut.xyz, o)) / dot(P.cut.xyz, d);
+      if (dot(P.cut.xyz, P.cut.xyz) > 0.5 && cross_at > 0.0 && cross_at < t && dot(normalize(cross(tris[3u * hit.tri + 1u].xyz, tris[3u * hit.tri + 2u].xyz)), d) > 0.0) {
+        s.n = select(P.cut.xyz, -P.cut.xyz, dot(P.cut.xyz, d) > 0.0);
+        s.ns = s.n;
+        s.kind = 0u;
+        s.albedo = vec3f(0.22);
+        s.rough = 0.9;
+        s.metal = 0.0;
+        s.glow = 0.0;
+        s.through = 0.0;
+        s.sheen = 0.0;
+        s.ripple = 0.0;
+        t = cross_at;
+      }
       if (P.air.x > 0.0 && t > 30.0) {
         // the air between
         let haze = 1.0 - exp(-(t - 30.0) / P.air.x);

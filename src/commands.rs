@@ -26,6 +26,8 @@ struct CameraArgs {
     target: Option<[f32; 3]>,
     fov: Option<f32>,
     shape: Option<crate::trace::Shape>,
+    /// a plan: everything above this height (metres) is cut away
+    cut_above: Option<f32>,
     /// how blurred what's out of focus is, 0 to 100 (a view saved with a blur keeps it if this isn't said)
     blur: Option<f32>,
     /// how far from the camera is sharp, in metres (what it looks at, if not said)
@@ -90,6 +92,8 @@ struct LightArgs {
     add_lights: Vec<AddArg>,
     /// what's behind the model where the sky would be: "sky", "clear", "#rrggbb" or a picture's file
     backdrop: Option<String>,
+    /// a saved picture has its passes saved beside it
+    passes: bool,
 }
 
 #[derive(Deserialize)]
@@ -164,6 +168,10 @@ fn camera(stage: &Stage, mine: &[(String, Camera)], a: &CameraArgs) -> Result<Ca
     c.target = a.target.map_or(c.target, Vec3::from);
     c.fov = a.fov.unwrap_or(c.fov).clamp(5.0, 120.0);
     c.shape = a.shape.unwrap_or(c.shape);
+    if let Some(h) = a.cut_above {
+        ensure!(h.is_finite(), "cut_above is a height in metres");
+        c.cut = Some(crate::trace::Cut { toward: Vec3::Z, at: h });
+    }
     ensure!(c.eye.distance(c.target) > 1e-3, "the camera is where it's looking: eye and target have to differ");
     ensure!(a.focus.is_none_or(|f| f.is_finite() && f > 0.0), "focus is how far from the camera is sharp, in metres, more than 0");
     ensure!(a.blur.is_none_or(f32::is_finite), "blur is a number from 0 to 100");
@@ -255,7 +263,7 @@ fn setup(stage: &Stage, camera: &Camera, ceiling: bool, a: &LightArgs, real: Opt
         dials.own.push(own);
     }
     let backdrop = a.backdrop.as_deref().map(crate::look::Backdrop::parse).transpose().map_err(anyhow::Error::msg)?.unwrap_or_default();
-    let post = crate::look::Post { backdrop, ..Default::default() };
+    let post = crate::look::Post { backdrop, passes: a.passes, ..Default::default() };
     Ok(Setup { sun: [at[0].rem_euclid(360.0), at[1].clamp(sun::NIGHT, 90.0)], brighter: a.brighter.clamp(-8.0, 8.0), haze: a.haze.clamp(0.0, 100.0), lamps: a.lamps.unwrap_or(true), dials, post, ..Default::default() })
 }
 
@@ -669,6 +677,7 @@ pub fn catalog() -> Value {
         "eye": place("where the camera is, in place of a view's"),
         "target": place("what it looks at"),
         "fov": number("how much it sees from top to bottom, in degrees"),
+        "cut_above": number("a section: everything above this height (metres) is cut away, to see in from above like a plan; cut walls are filled in"),
         "shape": { "type": "string", "enum": ["usual", "upright", "flat"], "description": "usual: as the eye sees; upright: walls stay upright however the camera tips (two-point perspective); flat: no perspective (orthographic), as big far off as near" },
         "blur": number("0 to 100: how blurred what's out of focus is (a view saved with a blur keeps it)"),
         "focus": number("how far from the camera is sharp, in metres (what it looks at, if not said). The picture is sharp there and soft in front and behind, if there's any blur"),
@@ -677,6 +686,7 @@ pub fn catalog() -> Value {
         "time": { "type": "string", "enum": ["day", "dusk", "night"] },
         "sun": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2, "description": "degrees clockwise from north, and above the horizon (-4 is dusk, -14 night); if not said, where it looks good" },
         "brighter": number("the whole picture, in stops"),
+        "passes": { "type": "boolean", "description": "with save_to: also save the picture's passes beside it, named after it: \"<name> passes.exr\" (the light before the film curve, high range, with A, Z depth, N.X/N.Y/N.Z normals, albedo and material and object ids) and \"<name> depth.png\", \"normal.png\", \"material id.png\", \"object id.png\"" },
         "backdrop": { "type": "string", "description": "what's behind the model where the sky would be (pictures only): \"sky\" (as usual), \"clear\" (see-through; save as .png), a colour \"#rrggbb\", or a picture's file" },
         "haze": number("0 to 100: smoke in the air, which shows beams"),
         "lamps": { "type": "boolean", "description": "false puts out every lamp" },

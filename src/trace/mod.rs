@@ -125,6 +125,18 @@ pub struct Scene {
 }
 
 impl Scene {
+    /// The first triangle a ray meets that a section hasn't cut away, and how far along it.
+    pub fn hit_kept(&self, o: Vec3, d: Vec3, cut: Option<Cut>) -> Option<(f32, usize)> {
+        let mut from = 0.0;
+        loop {
+            let (t, i) = self.bvh.hit(o + d * from, d)?;
+            if !cut.is_some_and(|c| c.removes(o + d * (from + t))) {
+                return Some((from + t, i));
+            }
+            from += t + 1e-4;
+        }
+    }
+
     /// The corners of the box round the model, leaving out the ground. (Infinite and empty if there is nothing else.)
     pub fn extent(&self) -> (Vec3, Vec3) {
         let of = self.bvh.tris.iter().filter(|t| self.things[t.id as usize] != GROUND).flat_map(|t| [t.a, t.a + t.e1, t.a + t.e2]);
@@ -157,6 +169,26 @@ pub struct Camera {
     /// how the picture is drawn: as an eye sees, with walls kept upright, or flat (orthographic)
     #[serde(default)]
     pub shape: Shape,
+    /// a section: everything on the far side of a plane is cut away, to see inside (the model itself is untouched)
+    #[serde(default)]
+    pub cut: Option<Cut>,
+}
+
+/// A plane that cuts the model: what's on the side `toward` points to is taken away, and the cut faces of solid things are
+/// filled in, so a wall reads as a wall and not a hollow.
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
+pub struct Cut {
+    /// of length 1
+    pub toward: Vec3,
+    /// how far along `toward` the plane is from the origin
+    pub at: f32,
+}
+
+impl Cut {
+    /// Is a point taken away?
+    pub fn removes(&self, p: Vec3) -> bool {
+        self.toward.dot(p) > self.at
+    }
 }
 
 /// How a camera draws what's in front of it.
@@ -356,7 +388,7 @@ mod lens_tests {
 
     fn tipped(shape: Shape) -> Camera {
         // looking up at a tower from the street
-        Camera { eye: Vec3::new(0.0, -20.0, 1.6), target: Vec3::new(3.0, 0.0, 12.0), fov: 50.0, lens: 0.0, focus: None, shape }
+        Camera { eye: Vec3::new(0.0, -20.0, 1.6), target: Vec3::new(3.0, 0.0, 12.0), fov: 50.0, lens: 0.0, focus: None, shape, cut: None }
     }
 
     #[test]

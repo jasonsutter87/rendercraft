@@ -126,7 +126,7 @@ mod tests {
     use super::*;
 
     fn camera(away: f32) -> Camera {
-        Camera { eye: Vec3::new(0.0, -away, 1.5), target: Vec3::new(0.0, 0.0, 1.5), fov: 45.0, lens: 0.0, focus: None, shape: Default::default() }
+        Camera { eye: Vec3::new(0.0, -away, 1.5), target: Vec3::new(0.0, 0.0, 1.5), fov: 45.0, lens: 0.0, focus: None, shape: Default::default(), cut: None }
     }
 
     #[test]

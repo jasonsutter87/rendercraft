@@ -198,7 +198,7 @@ mod tests {
     fn wall(step: usize, moving: bool) -> (Sums, Camera) {
         let (w, h) = (64usize, 36usize);
         let x = if moving { step as f32 * 0.02 } else { 0.0 };
-        let camera = Camera { eye: Vec3::new(x, -2.0, 0.0), target: Vec3::new(x, 0.0, 0.0), fov: 50.0, lens: 0.0, focus: None, shape: Default::default() };
+        let camera = Camera { eye: Vec3::new(x, -2.0, 0.0), target: Vec3::new(x, 0.0, 0.0), fov: 50.0, lens: 0.0, focus: None, shape: Default::default(), cut: None };
         let mut s = Sums { width: w as u32, height: h as u32, samples: 1, light: vec![], albedo: vec![Vec3::ONE; w * h], normal: vec![-Vec3::Y; w * h], sky: vec![0.0; w * h], far: vec![1.0; w * h], sunlit: vec![0.0; w * h] };
         s.light = vec![Vec3::ZERO; w * h];
         let rays = Seen::of(&s, &camera, &Setup::default());

@@ -99,7 +99,7 @@ impl Room {
             }
             for turn in 0..24 {
                 let fwd = sun::toward(turn as f32 * 15.0, -6.0);
-                let c = Camera { eye, target: eye + fwd * 3.0, fov, lens: 0.0, focus: None, shape: Default::default() };
+                let c = Camera { eye, target: eye + fwd * 3.0, fov, lens: 0.0, focus: None, shape: Default::default(), cut: None };
                 let score = worth(s, &c);
                 if best.as_ref().is_none_or(|b| score > b.0) {
                     best = Some((score, c));

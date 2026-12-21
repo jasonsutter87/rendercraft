@@ -120,6 +120,8 @@ pub struct Look {
     pub up: Vec3,
     /// no perspective: rays go along `fwd` from all over the picture
     pub flat: bool,
+    /// a section: what's past dot(xyz, p) > w is cut away
+    pub cut: [f32; 4],
     /// the light of the sky: white by day, blue and little at night
     pub day: Vec3,
     /// where each light is, what it gives, which way it shines and how widely (a cosine; -1 is all round)
@@ -151,11 +153,13 @@ void main() { v_at = at; v_n = n.xyz; v_colour = colour; v_part = int(part.x + 0
 const PAINT: &str = "
 in vec3 v_at; in vec3 v_n; in vec4 v_colour; flat in int v_part;
 out vec4 ink;
+uniform vec4 cut;
 uniform vec3 eye, fwd, day;
 uniform float ortho;
 uniform vec4 lamp_at[16], lamp_gives[16], lamp_way[16], lit[64];
 uniform int lamps;
 void main() {
+    if (dot(cut.xyz, v_at) > cut.w) { discard; }
     vec3 d = ortho > 0.5 ? -normalize(fwd) : normalize(eye - v_at);
     vec3 n = normalize(v_n);
     if (dot(n, d) < 0.0) { n = -n; }
@@ -180,6 +184,7 @@ void main() {
 const LINES: &str = "
 in vec3 a; in vec3 b; in vec4 n1; in vec4 n2;
 uniform float thick;
+out vec3 v_line;
 void main() {
     vec3 to = ortho > 0.5 ? -fwd : eye - a;
     float s1 = dot(n1.xyz, to), s2 = dot(n2.xyz, to);
@@ -200,6 +205,7 @@ void main() {
     way = length(way) > 1e-4 ? normalize(way) : vec2(1.0, 0.0);
     float wide = thick * (outline ? 1.0 : 0.5);
     vec4 c = corner < 2 ? ca : cb;
+    v_line = corner < 2 ? a : b;
     float side = corner == 0 || corner == 3 ? -1.0 : 1.0;
     vec2 off = vec2(-way.y, way.x) * side + way * (corner < 2 ? -0.5 : 0.5);
     c.xy += off * wide / half_px * c.w;
@@ -208,9 +214,11 @@ void main() {
 ";
 
 const INK: &str = "
+in vec3 v_line;
 out vec4 ink;
 uniform vec3 day;
-void main() { ink = vec4(vec3(0.07, 0.08, 0.1) * (0.5 + 0.5 * day), 1.0); }
+uniform vec4 cut;
+void main() { if (dot(cut.xyz, v_line) > cut.w) { discard; } ink = vec4(vec3(0.07, 0.08, 0.1) * (0.5 + 0.5 * day), 1.0); }
 ";
 
 /// One triangle over everything: the sky and the ground, or what was drawn.
@@ -427,6 +435,7 @@ unsafe fn draw(gl: &glow::Context, into: Option<glow::Framebuffer>, kept: &mut O
         let view = glam::Mat3::from_cols(look.right, look.up, fwd).inverse();
         gl.uniform_matrix_3_f32_slice(gl.get_uniform_location(p, "view").as_ref(), false, &view.to_cols_array());
         gl.uniform_1_f32(gl.get_uniform_location(p, "ortho").as_ref(), if look.flat { 1.0 } else { 0.0 });
+        gl.uniform_4_f32_slice(gl.get_uniform_location(p, "cut").as_ref(), &look.cut);
     };
     gl.bind_framebuffer(glow::FRAMEBUFFER, Some(k.frames[0]));
     gl.viewport(0, 0, w, h);

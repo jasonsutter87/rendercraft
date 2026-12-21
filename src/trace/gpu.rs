@@ -312,7 +312,7 @@ impl Card {
         let make = |usage| self.device.create_buffer(&wgpu::BufferDescriptor { label: None, size, usage, mapped_at_creation: false });
         let sums = make(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
         let back = make(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
-        let params = self.buffer(&[0; 192], wgpu::BufferUsages::UNIFORM)?;
+        let params = self.buffer(&[0; 208], wgpu::BufferUsages::UNIFORM)?;
         let parts: Vec<&wgpu::Buffer> = std::iter::once(&params).chain(&up.tables).chain([&sums, &up.environment.pixels]).collect();
         let entries: Vec<_> = parts.iter().enumerate().map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32, resource: b.as_entire_binding() }).collect();
         let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &self.pipeline.get_bind_group_layout(0), entries: &entries });
@@ -333,7 +333,9 @@ impl Card {
             [light.air, light.haze, shot.time, light.clouds],
         ];
         let lens = [camera.lens, camera.focus.unwrap_or(camera.eye.distance(camera.target)).max(0.01), light.grey, bits(up.triangles)];
-        let fixed = [fixed, vec![lens, [bits(if light.lamps { up.lamps[0].get() } else { 0 }), bits(up.lamps[1].get()), light.dark, bits(if light.lamps { up.bare.get() } else { 0 })], sky]].concat();
+        // (a plane no point is past, when there's no cut)
+        let cut = camera.cut.map_or([0.0, 0.0, 0.0, 1.0], |c| v4(c.toward, c.at));
+        let fixed = [fixed, vec![lens, [bits(if light.lamps { up.lamps[0].get() } else { 0 }), bits(up.lamps[1].get()), light.dark, bits(if light.lamps { up.bare.get() } else { 0 })], sky, cut]].concat();
         self.fine()?;
         Ok(Job { card: self, group, params, sums, back, fixed, shot: shot.clone(), samples: 0, pace: 20_000.0 })
     }
@@ -459,7 +461,7 @@ mod tests {
         let wall = [([0.0, -5.0, -5.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0], 0)];
         let measure = |rotation, strength| {
             let sky = sketchcraft::model::Hdri { data: data.into(), rotation, strength };
-            let camera = Camera { eye: Vec3::X, target: Vec3::ZERO, fov: 20.0, lens: 0.0, focus: None, shape: Default::default() };
+            let camera = Camera { eye: Vec3::X, target: Vec3::ZERO, fov: 20.0, lens: 0.0, focus: None, shape: Default::default(), cut: None };
             let wall_mat = Mat { color: Vec3::splat(0.5), rough: 1.0, ..Default::default() };
             let sun = Light { sun: Vec3::X, sun_strength: Vec3::splat(10.0), ..Default::default() };
             seen_with_sky(&card, vec![wall_mat], &wall, vec![], camera, sun, Some(&sky))
@@ -479,7 +481,7 @@ mod tests {
         let sky = sketchcraft::model::Hdri { data: data.into(), rotation: 0.0, strength: 1.0 };
         let wall = [([0.0, -5.0, -5.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0], 0)];
         let measure = |map, with: Option<&sketchcraft::model::Hdri>| {
-            let camera = Camera { eye: Vec3::X, target: Vec3::ZERO, fov: 20.0, lens: 0.0, focus: None, shape: Default::default() };
+            let camera = Camera { eye: Vec3::X, target: Vec3::ZERO, fov: 20.0, lens: 0.0, focus: None, shape: Default::default(), cut: None };
             let wall_mat = Mat { color: Vec3::splat(0.5), rough: 1.0, ..Default::default() };
             let sun = Light { sun: Vec3::X, sun_strength: Vec3::splat(10.0), map, ..Default::default() };
             seen_with_sky(&card, vec![wall_mat], &wall, vec![], camera, sun, with)
@@ -496,7 +498,7 @@ mod tests {
         let Ok(card) = Card::open() else { return println!("no graphics card here: not tested") };
         let sheet = |through| vec![Mat { color: Vec3::splat(0.5), rough: 1.0, through, ..Default::default() }];
         let quad = [([-50.0, -50.0, 0.0], [100.0, 0.0, 0.0], [0.0, 100.0, 0.0], 0)];
-        let from = |z: f32, through| seen(&card, sheet(through), &quad, vec![], Camera { eye: Vec3::new(0.0, 0.1, z), target: Vec3::ZERO, fov: 20.0, lens: 0.0, focus: None, shape: Default::default() }, even_sky(std::f32::consts::PI)).x;
+        let from = |z: f32, through| seen(&card, sheet(through), &quad, vec![], Camera { eye: Vec3::new(0.0, 0.1, z), target: Vec3::ZERO, fov: 20.0, lens: 0.0, focus: None, shape: Default::default(), cut: None }, even_sky(std::f32::consts::PI)).x;
         let (above, below) = (from(1.0, 0.0), from(-1.0, 0.0));
         assert!((0.47..0.56).contains(&above) && below == 0.0, "solid: {above} above, {below} below");
         let (above, below) = (from(1.0, 0.4), from(-1.0, 0.4));
@@ -511,7 +513,7 @@ mod tests {
         let floor: Quad = ([-50.0, -50.0, 0.0], [100.0, 0.0, 0.0], [0.0, 100.0, 0.0], 0);
         let panel: Quad = ([-1.0, -1.0, 2.0], [2.0, 0.0, 0.0], [0.0, 2.0, 0.0], 1);
         let mats = vec![Mat { color: Vec3::splat(0.5), rough: 1.0, ..Default::default() }, Mat { kind: Kind::Light, color: Vec3::ONE, glow: 3.0, ..Default::default() }];
-        let cam = || Camera { eye: Vec3::new(0.0, 0.3, 1.0), target: Vec3::ZERO, fov: 10.0, lens: 0.0, focus: None, shape: Default::default() };
+        let cam = || Camera { eye: Vec3::new(0.0, 0.3, 1.0), target: Vec3::ZERO, fov: 10.0, lens: 0.0, focus: None, shape: Default::default(), cut: None };
         let (a, e1, e2) = (Vec3::new(-1.0, -1.0, 2.0), Vec3::X * 2.0, Vec3::Y * 2.0);
         let faces = [(e1, e1 + e2), (e1 + e2, e2)].map(|(e1, e2)| Lamp::Face { a, e1, e2, light: Vec3::splat(3.0) });
         let (asked, found) = (seen(&card, mats.clone(), &[floor, panel], faces.to_vec(), cam(), even_sky(0.0)).x, seen(&card, mats.clone(), &[floor, panel], vec![], cam(), even_sky(0.0)).x);
@@ -537,7 +539,7 @@ mod tests {
             corners, mats: vec![Mat { color: Vec3::splat(0.5), rough: 1.0, ..Default::default() }], paint: vec![Some("floor".into())], pictures: vec![],
         };
         let up = card.upload(&scene, &card.environment(None).unwrap()).unwrap();
-        let cam = Camera { eye: Vec3::new(0.0, 0.0, 2.0), target: Vec3::ZERO, fov: 40.0, lens: 0.0, focus: None, shape: Default::default() };
+        let cam = Camera { eye: Vec3::new(0.0, 0.0, 2.0), target: Vec3::ZERO, fov: 40.0, lens: 0.0, focus: None, shape: Default::default(), cut: None };
         let light = even_sky(std::f32::consts::PI);
         let mean = |up: &Uploaded| {
             let mut job = card.start(up, &cam, &light, &Shot { width: 16, height: 16, bounces: 3, cap: f32::MAX, seed: 1, time: 0.0, pano: false }).unwrap();

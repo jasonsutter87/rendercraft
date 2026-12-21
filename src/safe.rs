@@ -72,6 +72,17 @@ pub fn see_through(p: &image::RgbaImage, to: &Path, replace: bool) -> Result<()>
     make(to, replace, |f| Ok(p.write_to(f, image::ImageFormat::Png)?))
 }
 
+/// Any picture (16-bit grey, say), of the kind its name ends in.
+pub fn any_picture(p: &image::DynamicImage, to: &Path, replace: bool) -> Result<()> {
+    let kind = image::ImageFormat::from_path(to).with_context(|| format!("{} isn't the name of a picture", to.display()))?;
+    make(to, replace, |f| Ok(p.write_to(f, kind)?))
+}
+
+/// Some bytes, written whole or not at all; over what's there only if `replace`.
+pub fn bytes(to: &Path, bytes: &[u8], replace: bool) -> Result<()> {
+    make(to, replace, |f| Ok(f.write_all(bytes)?))
+}
+
 fn make(to: &Path, replace: bool, fill: impl FnOnce(&mut BufWriter<File>) -> Result<()>) -> Result<()> {
     let (file, at) = scratch(to)?;
     let mut file = BufWriter::new(file);

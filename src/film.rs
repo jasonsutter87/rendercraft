@@ -125,7 +125,7 @@ fn camera(keys: &[(f32, Camera)], t: f32, ease: f32) -> Option<Camera> {
     };
     // (what's sharp moves like the distance does: by the same part each time; and one that never was set follows the target)
     let focus = keys.iter().any(|k| k.1.focus.is_some()).then(|| curve(&part(&|c| c.sharp_at().ln()), t, ease).exp());
-    Some(Camera { eye, target, fov: curve(&part(&|c| c.fov), t, ease), lens: curve(&part(&|c| c.lens), t, ease), focus, shape: keys[0].1.shape })
+    Some(Camera { eye, target, fov: curve(&part(&|c| c.fov), t, ease), lens: curve(&part(&|c| c.lens), t, ease), focus, shape: keys[0].1.shape, cut: keys[0].1.cut })
 }
 
 /// Between two ways a light is set. Off is as dark as can be, so that lights fade.
@@ -417,7 +417,7 @@ mod tests {
     use super::*;
 
     fn cam(eye: [f32; 3], target: [f32; 3]) -> Camera {
-        Camera { eye: eye.into(), target: target.into(), fov: 40.0, lens: 0.0, focus: None, shape: Default::default() }
+        Camera { eye: eye.into(), target: target.into(), fov: 40.0, lens: 0.0, focus: None, shape: Default::default(), cut: None }
     }
 
     #[test]

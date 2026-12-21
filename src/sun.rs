@@ -134,7 +134,7 @@ mod tests {
         let m = crate::model::open(std::path::Path::new("scene/room.sketchcraft")).unwrap();
         let v = &m.views[0];
         let s = crate::build::scene(&crate::model::read(&m, DVec3::from(v.eye)));
-        let mut c = Camera { eye: DVec3::from(v.eye).as_vec3(), target: DVec3::from(v.target).as_vec3(), fov: v.fov as f32, lens: 0.0, focus: None, shape: Default::default() };
+        let mut c = Camera { eye: DVec3::from(v.eye).as_vec3(), target: DVec3::from(v.target).as_vec3(), fov: v.fov as f32, lens: 0.0, focus: None, shape: Default::default(), cut: None };
         let p = place(&s, &c, 1.78);
         // both windows are in the wall that faces west
         assert!(p.indoors && p.sun.x < -0.4, "{}", p.sun);

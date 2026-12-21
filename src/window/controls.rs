@@ -2,7 +2,8 @@
 
 use crate::{codec, film, look, place, sun};
 use crate::look::{Backdrop, Post};
-use crate::trace::Shape;
+use crate::trace::{self, Cut, Shape};
+use glam::Vec3;
 use crate::studio::Ask;
 use crate::style::{self, button, colours, heading, hint, strong, WIDE};
 use eframe::egui::{self, Align, Layout, RichText};
@@ -76,12 +77,69 @@ impl App {
     fn controls(&mut self, ui: &mut egui::Ui) {
         ui.set_width(WIDE);
         self.views_and_lens(ui);
+        self.section_controls(ui);
         self.time_of_day(ui);
         self.weather_controls(ui);
         self.look_controls(ui);
         self.backdrop_controls(ui);
         self.live_controls(ui);
         self.output(ui);
+        self.passes_switch(ui);
+    }
+
+    /// A cut through the model, to see inside: from above (a plan) or from the front (what's between the camera and the plane
+    /// goes), and how far in.
+    fn section_controls(&mut self, ui: &mut egui::Ui) {
+        let Some((lo, hi)) = self.seen().map(|s| s.extent()).filter(|(lo, hi)| lo.x <= hi.x) else { return };
+        let mut on = self.camera.cut.is_some();
+        plain_row(ui, "Cut through the model", |ui| {
+            style::says(style::switch(ui, &mut on, "Cut through the model"), "A section: part of the model is cut away so you can see inside. Walls and floors that are cut are filled in. The model itself isn't changed.");
+        });
+        let level = |c: &trace::Camera| (c.eye - c.target).with_z(0.0).try_normalize().unwrap_or(Vec3::NEG_Y);
+        // how far along `toward` the model reaches, either way
+        let span = |toward: Vec3| (0..8).map(|i| toward.dot(Vec3::new(if i & 1 == 0 { lo.x } else { hi.x }, if i & 2 == 0 { lo.y } else { hi.y }, if i & 4 == 0 { lo.z } else { hi.z }))).fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(v), b.max(v)));
+        let mut cut = match (on, self.camera.cut) {
+            (false, _) => None,
+            (true, Some(c)) => Some(c),
+            // (to begin with, from above at a person's height, or the middle of a low model)
+            (true, None) => Some(Cut { toward: Vec3::Z, at: (lo.z + 1.5).min((lo.z + hi.z) * 0.5) }),
+        };
+        if let Some(c) = &mut cut {
+            let mut above = c.toward == Vec3::Z;
+            plain_row(ui, "Cut", |ui| {
+                ui.selectable_value(&mut above, true, "From above");
+                ui.selectable_value(&mut above, false, "From the front");
+            });
+            let toward = if above { Vec3::Z } else { level(&self.camera) };
+            if toward != c.toward {
+                let (a, b) = span(toward);
+                *c = Cut { toward, at: (a + b) * 0.5 };
+            }
+            let (a, b) = span(toward);
+            let mut part = ((c.at - a) / (b - a).max(1e-3)).clamp(0.0, 1.0);
+            if slider(ui, if above { "Height" } else { "How far in" }, &mut part, 0.0..=1.0, 0.005, |v| format!("{:.0}%", v * 100.0)) {
+                c.at = a + part * (b - a);
+            }
+        }
+        if cut != self.camera.cut {
+            self.camera.cut = cut;
+            self.touch(false);
+        }
+    }
+
+    /// Whether a saved picture has its passes beside it, for finishing in another program.
+    fn passes_switch(&mut self, ui: &mut egui::Ui) {
+        if self.reel.on {
+            return;
+        }
+        let mut on = self.post.passes;
+        plain_row(ui, "Save the passes too", |ui| {
+            style::says(style::switch(ui, &mut on, "Save the passes too"), "Beside the picture: an OpenEXR of its light (high range, before the film look) with depth, normals, colour and material and object ids; and pictures of the depth, the normals and the ids. For finishing in another program.");
+        });
+        if on != self.post.passes {
+            self.post.passes = on;
+        }
+        ui.add_space(8.0);
     }
 
     /// The sky to pick: clear, a few clouds, cloudy or overcast. Both the sky and the light change to match. A model that
@@ -125,7 +183,7 @@ impl App {
         }
         if !self.post.neutral() && style::says(button(ui, None, "Reset the look", false, Some(WIDE)), "Warmth, contrast and bloom back to the middle").clicked() {
             // (what's behind the model isn't part of the look)
-            self.post = Post { backdrop: self.post.backdrop.clone(), ..Default::default() };
+            self.post = Post { backdrop: self.post.backdrop.clone(), passes: self.post.passes, ..Default::default() };
             self.touch(false);
         }
     }
