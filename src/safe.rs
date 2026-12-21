@@ -41,7 +41,13 @@ pub const MOST_PICTURE: u64 = 64 << 20;
 /// and Windows' own spellings of such a place: \\server, \\?\UNC, \\.\, \??\.)
 pub fn here(at: &Path) -> Result<()> {
     let said = at.to_string_lossy().replace('/', "\\");
-    ensure!(!said.starts_with(r"\\") && !said.starts_with(r"\??\"), "{} is on another computer; copy it here first", at.display());
+    // (\\?\D:\… and \??\D:\… are Windows' long way of writing a place on this one's own drive D, as it gives them back)
+    let local = |rest: &str| rest.as_bytes().get(..3).is_some_and(|d| d[0].is_ascii_alphabetic() && d[1] == b':' && d[2] == b'\\');
+    let far = match said.get(..4) {
+        Some(r"\\?\" | r"\??\") => !local(&said[4..]),
+        _ => said.starts_with(r"\\"),
+    };
+    ensure!(!far, "{} is on another computer; copy it here first", at.display());
     Ok(())
 }
 
@@ -201,7 +207,7 @@ mod tests {
         for far in [r"\\server\share\a.png", r"\\?\UNC\server\a.png", r"\\.\pipe\x", r"\??\UNC\s\a", "//server/a.png", r"/\server\a", r"\/server\a"] {
             assert!(here(Path::new(far)).is_err(), "{far}");
         }
-        for near in ["/home/a/b.png", r"C:\Users\a\b.png", "b.png", r"\Users\a.png"] {
+        for near in ["/home/a/b.png", r"C:\Users\a\b.png", "b.png", r"\Users\a.png", r"\\?\D:\a\room.sketchcraft", r"\??\C:\x"] {
             assert!(here(Path::new(near)).is_ok(), "{near}");
         }
     }
