@@ -62,6 +62,8 @@ const FILM_QUALITIES: [(&str, u32, &str); 3] = [("Draft", 8, "To see how it move
 
 enum Note {
     Saved(PathBuf),
+    /// the pictures of a batch
+    SavedMany(Vec<PathBuf>),
     Trouble(String),
 }
 
@@ -78,6 +80,8 @@ struct App {
     small: Vec<Option<TextureHandle>>,
     /// the one we're at; none after looking round
     view: Option<usize>,
+    /// which of the views are ticked to be saved together
+    ticked: Vec<bool>,
     camera: Camera,
     /// degrees from north, and above the horizon
     sun: [f32; 2],
@@ -87,6 +91,9 @@ struct App {
     post: crate::look::Post,
     /// the sky's mood: clouds and overcast
     weather: crate::weather::Weather,
+    /// the model brought its own picture of the sky (an HDRI), and whether it's set aside for the one drawn here
+    has_sky: bool,
+    drawn_sky: bool,
     lamps: bool,
     /// how each is set, the one being changed, and what a click does
     dials: Dials,
@@ -195,9 +202,9 @@ impl App {
     fn new(ctx: &egui::Context, ask: Sender<Ask>, told: Receiver<Tell>) -> App {
         let (tell_news, news) = std::sync::mpsc::channel();
         App {
-            art: Art::load(ctx), ask, told, name: None, opening: false, waiting: false, views: vec![], small: vec![], view: None,
+            art: Art::load(ctx), ask, told, name: None, opening: false, waiting: false, views: vec![], small: vec![], view: None, ticked: vec![],
             camera: Camera { eye: Vec3::ZERO, target: Vec3::Y, fov: 45.0, lens: 0.0, focus: None },
-            sun: [135.0, 35.0], brighter: 0.0, post: Default::default(), weather: Default::default(), lamps: true, dials: Dials::default(), pick: None, under: None, pointed: None, names: HashMap::new(), naming: None, coats: Coats::default(), paint: None, mat_naming: None, mat_find: String::new(), mat_reveal: false, keep: None, kept: Setup::default(), came: Setup::default(), find: String::new(), click: Click::Look, reveal: false, grab: None, update: Update::None, news, tell_news, tab: 0, haze: 0.0, model: None, roofless: false, ceiling: true, size: 1, quality: 1,
+            sun: [135.0, 35.0], brighter: 0.0, post: Default::default(), weather: Default::default(), has_sky: false, drawn_sky: false, lamps: true, dials: Dials::default(), pick: None, under: None, pointed: None, names: HashMap::new(), naming: None, coats: Coats::default(), paint: None, mat_naming: None, mat_find: String::new(), mat_reveal: false, keep: None, kept: Setup::default(), came: Setup::default(), find: String::new(), click: Click::Look, reveal: false, grab: None, update: Update::None, news, tell_news, tab: 0, haze: 0.0, model: None, roofless: false, ceiling: true, size: 1, quality: 1,
             picture: None, progress: None, stopping: false, note: None, knows: false, changed: None, moving: false, asked_for: [0, 0], reel: Filming { quality: 1, ..Default::default() }, followed: None, changed_there: false, again: None, pen: Arc::default(), sketch: false, shown: None, asked: None, refining: None, desk: Desk::default(), desk_kept: Desk::default(), opened: [None; 2], menu: menu::Bar::default(), about_open: false,
         }
     }

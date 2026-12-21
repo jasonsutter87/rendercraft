@@ -43,6 +43,8 @@ rendercraft <model> [options]       draws a picture without one (.sketchcraft, .
   -o picture.png        where to put it (beside the model if you don't say)
   --replace             write over a file that's there
   --view NAME           a view saved in the model (the first one if you don't say)
+  --view all            a picture of every view, into the folder -o names (a folder beside the model if
+                        you don't say), each called after its view
   --eye X,Y,Z --target X,Y,Z --fov DEGREES    or your own (metres)
   --size 1280x720
   --samples 32          more is slower and has less grain
@@ -143,14 +145,64 @@ fn may_write(to: &Path, kinds: &[&str], replace: bool) -> Result<()> {
     Ok(())
 }
 
+/// Where the sun goes: as said, or somewhere good for this view.
+fn sun_for(a: &Args, scene: &trace::Scene, camera: &trace::Camera) -> [f32; 2] {
+    a.sun.unwrap_or_else(|| {
+        let p = sun::place(scene, camera, a.size[0] as f32 / a.size[1] as f32);
+        let at = sun::where_is(p.sun);
+        println!("{}: --sun {:.0},{:.0}", if p.indoors { "indoors, with the sun coming in" } else { "outdoors" }, at[0], at[1]);
+        at
+    })
+}
+
+/// One picture, from `camera`, to `out`, with the sun where it's put.
+fn still(card: &Card, stage: &Stage, a: &Args, camera: &trace::Camera, [direction, height]: [f32; 2], out: &Path) -> Result<()> {
+    let up = stage.seen(camera, !a.bare).1;
+    let light = Light { lamps: !a.dark, ..sun::light(direction, height) };
+    let t = Instant::now();
+    let by = studio::meter(card, up, camera, &light, a.size)?;
+    let mut job = card.start(up, camera, &light, &studio::shot(a.size, by.exposure))?;
+    job.add(a.samples.max(1))?;
+    safe::picture(&studio::develop(&job.sums()?, a.exposure, light.dark, None, &Default::default()), out, a.replace)?;
+    println!("{} in {:.0} s", out.display(), t.elapsed().as_secs_f32());
+    Ok(())
+}
+
+/// A picture of each view the model has, in a folder, named after the view.
+fn every_view(card: &Card, stage: &Stage, a: &Args) -> Result<()> {
+    let folder = a.out.clone().unwrap_or_else(|| a.model.with_file_name(format!("{} views", a.model.file_stem().unwrap_or_default().to_string_lossy())));
+    let files = safe::view_files(&stage.views.iter().map(|v| v.0.as_str()).collect::<Vec<_>>(), "png");
+    // (said before the work, which can take a while)
+    for f in &files {
+        may_write(&folder.join(f), &["png"], a.replace)?;
+    }
+    std::fs::create_dir_all(&folder).with_context(|| format!("couldn't make {}", folder.display()))?;
+    for ((_, camera), f) in stage.views.iter().zip(&files) {
+        let mut camera = camera.clone();
+        camera.fov = a.fov.unwrap_or(camera.fov);
+        let sun = sun_for(a, stage.seen(&camera, !a.bare).0, &camera);
+        still(card, stage, a, &camera, sun, &folder.join(f))?;
+    }
+    println!("{} pictures in {}", files.len(), folder.display());
+    Ok(())
+}
+
 fn draw(a: Args) -> Result<()> {
     let filmed = a.how.is_some() || a.day;
+    let every = a.view.as_deref() == Some("all");
+    ensure!(!(every && filmed), "--view all makes pictures; for a film, name a view");
+    ensure!(!(every && (a.eye.is_some() || a.target.is_some())), "--view all takes each view as it is saved; --eye and --target are for one");
     let out = a.out.clone().unwrap_or_else(|| a.model.with_extension(if filmed { "mp4" } else { "png" }));
-    may_write(&out, if filmed { &["mp4", "gif"] } else { &["png", "jpg", "jpeg"] }, a.replace)?;
+    if !every {
+        may_write(&out, if filmed { &["mp4", "gif"] } else { &["png", "jpg", "jpeg"] }, a.replace)?;
+    }
     let t = Instant::now();
     let card = Card::open()?;
     let stage = Stage::open(&card, &a.model, a.eye)?;
     println!("{} triangles on {}, ready in {:.1} s", stage.scene.bvh.tris.len(), card.name, t.elapsed().as_secs_f32());
+    if every {
+        return every_view(&card, &stage, &a);
+    }
     let mut camera = match &a.view {
         Some(v) => match stage.views.iter().find(|x| x.0 == *v) {
             Some(x) => x.1.clone(),
@@ -162,13 +214,8 @@ fn draw(a: Args) -> Result<()> {
     camera.target = a.target.map_or(camera.target, |p| DVec3::from(p).as_vec3());
     camera.fov = a.fov.unwrap_or(camera.fov);
 
-    let (scene, up) = stage.seen(&camera, !a.bare);
-    let [direction, height] = a.sun.unwrap_or_else(|| {
-        let p = sun::place(scene, &camera, a.size[0] as f32 / a.size[1] as f32);
-        let at = sun::where_is(p.sun);
-        println!("{}: --sun {:.0},{:.0}", if p.indoors { "indoors, with the sun coming in" } else { "outdoors" }, at[0], at[1]);
-        at
-    });
+    let scene = stage.seen(&camera, !a.bare).0;
+    let [direction, height] = sun_for(&a, scene, &camera);
     if filmed {
         let setup = setup::Setup { sun: [direction, height], brighter: a.exposure.log2(), lamps: !a.dark, ..Default::default() };
         let mut film = film::Film { length: a.seconds.clamp(film::SHORTEST, film::LONGEST), ease: a.ease, fps: a.fps, ..Default::default() };
@@ -184,14 +231,7 @@ fn draw(a: Args) -> Result<()> {
         println!("{}: {} pictures in {:.0} s", take.to.display(), take.frames(), t.elapsed().as_secs_f32());
         return Ok(());
     }
-    let light = Light { lamps: !a.dark, ..sun::light(direction, height) };
-    let t = Instant::now();
-    let by = studio::meter(&card, up, &camera, &light, a.size)?;
-    let mut job = card.start(up, &camera, &light, &studio::shot(a.size, by.exposure))?;
-    job.add(a.samples.max(1))?;
-    safe::picture(&studio::develop(&job.sums()?, a.exposure, light.dark, None, &Default::default()), &out, a.replace)?;
-    println!("{} in {:.0} s", out.display(), t.elapsed().as_secs_f32());
-    Ok(())
+    still(&card, &stage, &a, &camera, [direction, height], &out)
 }
 
 fn run() -> Result<()> {

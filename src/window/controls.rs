@@ -57,19 +57,32 @@ impl App {
         self.output(ui);
     }
 
-    /// The sky to pick: clear, a few clouds, cloudy or overcast. Both the sky and the light change to match.
+    /// The sky to pick: clear, a few clouds, cloudy or overcast. Both the sky and the light change to match. A model that
+    /// came with its own picture of the sky is lit by that instead, unless it's set aside here (#50).
     fn weather_controls(&mut self, ui: &mut egui::Ui) {
         heading(ui, "Weather");
         ui.add_space(2.0);
+        if self.has_sky {
+            let mut own = !self.drawn_sky;
+            const SAYS: &str = "The model came with a picture of the sky (an HDRI). It lights the scene: the sky, the sun and the reflections. Turn it off to set the weather here instead.";
+            if style::row(ui, &self.art.sun, "The model's own sky", |ui| style::says(style::switch(ui, &mut own, "The model's own sky"), SAYS)).changed() {
+                self.drawn_sky = !own;
+                self.touch(true);
+            }
+            if own {
+                style::hint(ui, "The weather here is set aside while it lights the scene.");
+                ui.add_space(4.0);
+            }
+        }
         let now = self.weather.nearest();
-        ui.horizontal_wrapped(|ui| {
+        ui.add_enabled_ui(!self.has_sky || self.drawn_sky, |ui| ui.horizontal_wrapped(|ui| {
             for (i, (name, w)) in crate::weather::SKIES.iter().enumerate() {
                 if style::says(button(ui, None, name, i == now, None), "The sky and the light in the scene change to match.").clicked() {
                     self.weather = *w;
                     self.touch(true);
                 }
             }
-        });
+        }));
     }
 
     /// Finishing touches over the picture, changing nothing in the scene: warmth, contrast, a gentle bloom.
@@ -104,6 +117,7 @@ impl App {
                 }
             }
         });
+        self.save_several(ui);
         if let Some(i) = to {
             (self.camera, self.view) = (self.views[i].1.clone(), Some(i));
             // (it stays the time of day it is)
@@ -116,6 +130,29 @@ impl App {
         if slider(ui, "Width", &mut self.camera.fov, 15.0..=90.0, 1.0, |v| format!("{v:.0}°")) {
             self.touch(true);
         }
+    }
+
+    /// Tick some of the views and save them all at once, in whatever light it is now.
+    fn save_several(&mut self, ui: &mut egui::Ui) {
+        if self.views.len() < 2 || self.reel.on {
+            return;
+        }
+        self.ticked.resize(self.views.len(), true);
+        egui::CollapsingHeader::new("Save several views").show(ui, |ui| {
+            for (i, (name, _)) in self.views.iter().enumerate() {
+                ui.checkbox(&mut self.ticked[i], name.as_str());
+            }
+            let n = self.ticked.iter().filter(|t| **t).count();
+            let said = match n {
+                0 => "Tick the views to save".to_string(),
+                1 => "Save 1 picture…".to_string(),
+                n => format!("Save {n} pictures…"),
+            };
+            let r = ui.add_enabled_ui(n > 0 && !self.waiting, |ui| style::says(button(ui, Some(&self.art.save), &said, false, Some(ui.available_width())), "One picture of each, in a folder you choose, named after the view. It is lit as it is now, so set the time of day first."));
+            if r.inner.clicked() {
+                self.save_views();
+            }
+        });
     }
 
     /// Day, dusk or night, where the sun is, and how bright and hazy.

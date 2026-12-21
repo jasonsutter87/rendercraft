@@ -32,11 +32,11 @@ impl App {
     }
 
     pub(super) fn setup(&self) -> Setup {
-        Setup { sun: self.sun, brighter: self.brighter, haze: self.haze, lamps: self.lamps, dials: self.dials.clone(), names: self.names.clone(), coats: self.coats.clone(), post: self.post, weather: self.weather }
+        Setup { sun: self.sun, brighter: self.brighter, haze: self.haze, lamps: self.lamps, dials: self.dials.clone(), names: self.names.clone(), coats: self.coats.clone(), post: self.post, weather: self.weather, drawn_sky: self.drawn_sky }
     }
 
     pub(super) fn put(&mut self, s: Setup) {
-        (self.sun, self.brighter, self.haze, self.lamps, self.dials, self.names, self.coats, self.post, self.weather) = (s.sun, s.brighter, s.haze, s.lamps, s.dials, s.names, s.coats, s.post, s.weather);
+        (self.sun, self.brighter, self.haze, self.lamps, self.dials, self.names, self.coats, self.post, self.weather, self.drawn_sky) = (s.sun, s.brighter, s.haze, s.lamps, s.dials, s.names, s.coats, s.post, s.weather, s.drawn_sky);
         (self.pick, self.naming, self.click, self.paint, self.mat_naming) = (None, None, Click::Look, None, None);
     }
 
@@ -88,7 +88,7 @@ impl App {
         }
         while let Ok(t) = self.told.try_recv() {
             match t {
-                Tell::Opened { name, views, roofless, plain } => self.opened(ctx, name, views, roofless, plain),
+                Tell::Opened { name, views, roofless, plain, sky } => self.opened(ctx, name, views, roofless, plain, sky),
                 Tell::Sun(to) => self.sun_found(ctx, to),
                 Tell::Small(i, p) => {
                     if let Some(s) = self.small.get_mut(i) {
@@ -117,6 +117,7 @@ impl App {
                         self.touch(false);
                     }
                 }
+                Tell::SavedMany(all) => (self.note, self.progress, self.stopping) = (Some(Note::SavedMany(all)), None, false),
                 Tell::Stopped => {
                     (self.progress, self.stopping) = (None, false);
                     self.touch(false);
@@ -127,14 +128,15 @@ impl App {
     }
 
     /// The model is in: its first view is looked at, until the sun has been placed for it.
-    fn opened(&mut self, ctx: &egui::Context, name: String, views: Vec<(String, Camera)>, roofless: bool, plain: Plain) {
+    fn opened(&mut self, ctx: &egui::Context, name: String, views: Vec<(String, Camera)>, roofless: bool, plain: Plain, sky: bool) {
         style::can_write(ctx, &name);
         views.iter().for_each(|v| style::can_write(ctx, &v.0));
         plain.seen(&views[0].1, true).fixtures.iter().for_each(|f| style::can_write(ctx, &f.name));
         self.model = Some(plain);
-        self.roofless = roofless;
+        (self.roofless, self.has_sky) = (roofless, sky);
         self.camera = views[0].1.clone();
         self.small = vec![None; views.len()];
+        self.ticked = vec![true; views.len()];
         (self.name, self.views, self.view, self.opening) = (Some(name), views, Some(0), false);
         if let Some(a) = &self.again {
             // (another program writes the same place down a little differently)
