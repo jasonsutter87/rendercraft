@@ -221,6 +221,12 @@ impl Frame {
         if self.flat { (self.eye + across, self.fwd.normalize()) } else { (self.eye, (self.fwd + across).normalize()) }
     }
 
+    /// How far in front a point is, as the lens is focused: by `fwd`'s steps (along where the camera looks, for most).
+    pub fn depth(&self, p: Vec3) -> f32 {
+        let fwd = if self.flat { self.fwd.normalize() } else { self.fwd };
+        (glam::Mat3::from_cols(self.right, self.up, fwd).inverse() * (p - self.eye)).z
+    }
+
     /// Where a point is in the picture (x, y, -1..1 at the edges) and how far in front it is; None behind.
     pub fn place(&self, p: Vec3) -> Option<(f32, f32, f32)> {
         let flat_fwd = if self.flat { self.fwd.normalize() } else { self.fwd };
@@ -229,6 +235,34 @@ impl Frame {
             return (v.z > 0.0).then_some((v.x, v.y, v.z));
         }
         (v.z > 1e-4).then(|| (v.x / v.z, v.y / v.z, v.z * self.fwd.length()))
+    }
+}
+
+/// How big the lens is at the most blur there is, as a part of how far away what's sharp is. (So the same blur looks the same
+/// in a doll's house and in a street.)
+const MOST_BLUR: f32 = 0.04;
+
+impl Camera {
+    /// How far away is sharp: what was clicked, or else what it looks at.
+    pub fn sharp_at(&self) -> f32 {
+        self.focus.unwrap_or_else(|| self.eye.distance(self.target)).max(0.01)
+    }
+
+    /// How blurred what's out of focus is, 0 (nothing) to 1 (the most). It grows gently at first, so a little is easy to set.
+    pub fn blur(&self) -> f32 {
+        (self.lens / (MOST_BLUR * self.sharp_at())).max(0.0).sqrt().min(1.0)
+    }
+
+    pub fn set_blur(&mut self, blur: f32) {
+        let blur = blur.clamp(0.0, 1.0);
+        self.lens = blur * blur * MOST_BLUR * self.sharp_at();
+    }
+
+    /// Sharp at this distance from now on, with the same blur as before.
+    pub fn focus_on(&mut self, distance: f32) {
+        let blur = self.blur();
+        self.focus = Some(distance.max(0.01));
+        self.set_blur(blur);
     }
 }
 

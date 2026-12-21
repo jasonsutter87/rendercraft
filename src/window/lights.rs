@@ -40,6 +40,8 @@ pub(super) enum Click {
     Bulb,
     /// a panel is dragged out
     Panel,
+    /// what's to be sharp in the picture
+    Focus,
 }
 
 /// The kinds of light to add, and what the next click is for then.

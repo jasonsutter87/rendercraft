@@ -32,6 +32,11 @@ impl Lens {
         self.frame().ray(d.x, -d.y)
     }
 
+    /// How far in front a point is, as the lens is focused.
+    pub(super) fn depth(&self, p: Vec3) -> f32 {
+        self.frame().depth(p)
+    }
+
     pub(super) fn ray(&self, p: egui::Pos2) -> Vec3 {
         self.ray_from(p).1
     }

@@ -203,6 +203,8 @@ impl App {
             self.touch(true);
         }
         self.lens_shape(ui);
+        self.focus_controls(ui);
+        self.my_views(ui);
     }
 
     /// As the eye sees, with walls kept upright, or flat for plans and elevations.
@@ -224,12 +226,14 @@ impl App {
 
     /// Tick some of the views and save them all at once, in whatever light it is now.
     fn save_several(&mut self, ui: &mut egui::Ui) {
-        if self.views.len() < 2 || self.reel.on {
+        let all = self.views.len() + self.mine.len();
+        if all < 2 || self.reel.on {
             return;
         }
-        self.ticked.resize(self.views.len(), true);
+        self.ticked.resize(all, true);
         egui::CollapsingHeader::new("Save several views").show(ui, |ui| {
-            for (i, (name, _)) in self.views.iter().enumerate() {
+            // (the model's, then the ones saved here)
+            for (i, (name, _)) in self.views.iter().chain(&self.mine).enumerate() {
                 ui.checkbox(&mut self.ticked[i], name.as_str());
             }
             let n = self.ticked.iter().filter(|t| **t).count();

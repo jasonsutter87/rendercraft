@@ -16,12 +16,20 @@ rendercraft commands
 
 prints each command with its arguments, what they are for and which are needed. From a script or a plugin, `{"cmd": "commands"}` gives the same as JSON. The commands today:
 
-- `open_model`: opens a model and says its views, lights, size, a good sun and where it says it is.
+- `open_model`: opens a model and says its views (the model's, and the ones saved in the window: `"saved": true`), lights, size, a good sun and where it says it is.
 - `render_picture`: draws a picture, of the model said in `"model"` or else the one opened last. It is kept if `save_to` says where (.png or .jpg); add `"image": true` to have a small copy sent back in the answer.
 - `make_film`: starts a film (.mp4 or .gif) and answers at once while it works on.
 - `film_status`, `stop_film`: how far the film is, or give it up (nothing is kept).
 - `wait_film`: for scripts: waits until the film is done.
 - `commands`: the list.
+
+## Views and focus
+
+`view` takes the name of one of the model's views, or one saved in the window (**My views**), whichever there is, capitals don't matter. A view saved with a blur and a sharp place keeps them. `blur` (0 to 100) and `focus` (metres from the camera) set depth of field: the picture is sharp at `focus` (where the camera looks, if not said) and soft in front and behind, as much as `blur` says. They are in `camera_points` too, and a film moves smoothly from one to the other.
+
+```
+{"cmd": "render_picture", "view": "By the sofa", "blur": 40, "focus": 2.5, "save_to": "sofa-soft.png"}
+```
 
 ## Answers and trouble
 
