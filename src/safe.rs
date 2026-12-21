@@ -16,12 +16,10 @@ const ENDS: &str = ".part";
 /// Nothing is still being written after this long: it was broken off, and left behind.
 const STALE: Duration = Duration::from_secs(24 * 3600);
 
-/// A word that wasn't used before, and is hard to guess.
 /// A file someone else named, to read: only an ordinary file here, no bigger than `most` bytes. Not a pipe or a device,
 /// which could be read for ever, and not a place on another computer (on Windows, opening one sends who you are).
 pub fn readable(at: &Path, most: u64) -> Result<()> {
-    let said = at.to_string_lossy();
-    ensure!(!said.starts_with("\\\\") && !said.starts_with("//"), "{} is on another computer; copy it here first", at.display());
+    here(at)?;
     let m = std::fs::metadata(at).with_context(|| format!("there is no file {}", at.display()))?;
     ensure!(m.is_file(), "{} isn't a file", at.display());
     ensure!(m.len() <= most, "{} is too big ({} MB; {} MB at most)", at.display(), m.len() >> 20, most >> 20);
@@ -39,6 +37,15 @@ pub fn read_text(at: &Path, most: u64) -> Result<String> {
 /// The most a picture that's read (a decal, a backdrop) may be, as a file.
 pub const MOST_PICTURE: u64 = 64 << 20;
 
+/// Refuses a place on another computer: on Windows, merely opening one sends who you are to it. (Slashes either way,
+/// and Windows' own spellings of such a place: \\server, \\?\UNC, \\.\, \??\.)
+pub fn here(at: &Path) -> Result<()> {
+    let said = at.to_string_lossy().replace('/', "\\");
+    ensure!(!said.starts_with(r"\\") && !said.starts_with(r"\??\"), "{} is on another computer; copy it here first", at.display());
+    Ok(())
+}
+
+/// A word that wasn't used before, and is hard to guess.
 pub fn fresh() -> String {
     static COUNT: AtomicU64 = AtomicU64::new(0);
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
@@ -188,6 +195,16 @@ pub fn sweep(near: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_place_on_another_computer_is_refused() {
+        for far in [r"\\server\share\a.png", r"\\?\UNC\server\a.png", r"\\.\pipe\x", r"\??\UNC\s\a", "//server/a.png", r"/\server\a", r"\/server\a"] {
+            assert!(here(Path::new(far)).is_err(), "{far}");
+        }
+        for near in ["/home/a/b.png", r"C:\Users\a\b.png", "b.png", r"\Users\a.png"] {
+            assert!(here(Path::new(near)).is_ok(), "{near}");
+        }
+    }
 
     #[test]
     fn only_an_ordinary_file_of_a_sensible_size_is_read() {

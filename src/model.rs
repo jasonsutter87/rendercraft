@@ -64,6 +64,7 @@ const UNPAINTED: [f32; 3] = [0.95, 0.94, 0.91];
 /// A .sketchcraft file, or one of SketchUp's (.skp), an .fbx or an .obj.
 pub fn open(path: &Path) -> Result<Model> {
     let name = path.to_str().ok_or_else(|| anyhow!("the file's name isn't text"))?;
+    crate::safe::here(path)?;
     let meta = path.metadata().with_context(|| format!("couldn't read {name}"))?;
     ensure!(meta.is_file(), "{name} isn't a file");
     ensure!(meta.len() <= MAX_FILE, "{name} is too big: RenderCraft opens models up to {} MB", MAX_FILE >> 20);

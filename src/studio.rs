@@ -156,14 +156,23 @@ pub fn cut_out(sums: &Sums, gain: f32, dark: f32, by: Option<Metered>, post: &lo
 /// Saves a picture; one with nothing behind it keeps its see-through parts, so has to be a .png.
 #[allow(clippy::too_many_arguments)]
 /// And its passes beside it, if they're asked for (`post.passes`): `seen` is what it's of, and from where.
-pub fn keep(sums: &Sums, gain: f32, dark: f32, by: Option<Metered>, post: &look::Post, picture: &RgbImage, to: &Path, replace: bool, seen: (&Scene, &Camera), dpi: Option<u32>) -> Result<()> {
+/// `replace`: the picture may be written over; `passes_over`: so may the passes beside it. (A person who chose a picture's
+/// name in a window was asked only about the picture: theirs may not, and one already there stops the save.)
+pub fn keep(sums: &Sums, gain: f32, dark: f32, by: Option<Metered>, post: &look::Post, picture: &RgbImage, to: &Path, (replace, passes_over): (bool, bool), seen: (&Scene, &Camera), dpi: Option<u32>) -> Result<()> {
+    // (all that could stop it, before anything is written)
+    let clear = post.backdrop == look::Backdrop::Clear;
+    ensure!(!clear || is_kind(to, &["png"]), "a picture with nothing behind it has to be a .png, to keep what's see-through");
+    if post.passes && !passes_over {
+        if let Some(there) = crate::passes::names(to).into_iter().find(|p| p.symlink_metadata().is_ok()) {
+            bail!("{} is there already: save the picture under another name, so its passes don't write over it", there.display());
+        }
+    }
     if post.passes {
         let clean = sums.clean();
         let by = by.unwrap_or_else(|| look_at(&clean, sums, dark));
-        crate::passes::save(sums, seen.0, seen.1, by.white * by.exposure * gain * post.tint(), !post.backdrop.is_sky(), to, replace)?;
+        crate::passes::save(sums, seen.0, seen.1, by.white * by.exposure * gain * post.tint(), !post.backdrop.is_sky(), to, passes_over)?;
     }
-    if post.backdrop == look::Backdrop::Clear {
-        ensure!(is_kind(to, &["png"]), "a picture with nothing behind it has to be a .png, to keep what's see-through");
+    if clear {
         return crate::safe::see_through(&cut_out(sums, gain, dark, by, post), to, replace);
     }
     crate::safe::picture_at(picture, to, replace, dpi)
@@ -232,7 +241,7 @@ pub fn still_kept(card: &Card, stage: &Stage, camera: &Camera, setup: &Setup, ce
     let sums = job.sums()?;
     let picture = develop(&sums, setup.brighter.exp2(), light.dark, Some(by), &setup.post);
     if let Some((to, replace, dpi)) = to {
-        keep(&sums, setup.brighter.exp2(), light.dark, Some(by), &setup.post, &picture, to, replace, (scene, camera), dpi)?;
+        keep(&sums, setup.brighter.exp2(), light.dark, Some(by), &setup.post, &picture, to, (replace, replace), (scene, camera), dpi)?;
     }
     Ok(picture)
 }
@@ -734,7 +743,7 @@ fn draw(card: &Card, stage: &Stage, w: &Wish, seen: &mut usize, asks: &Receiver<
         let picture = develop(&sums, w.gain, w.light.dark, metered, &w.post);
         if let (true, Some(to)) = (last, &w.save) {
             // (the window has asked, if there was one)
-            keep(&sums, w.gain, w.light.dark, metered, &w.post, &picture, to, true, (scene, &w.camera), w.dpi)?;
+            keep(&sums, w.gain, w.light.dark, metered, &w.post, &picture, to, (true, false), (scene, &w.camera), w.dpi)?;
         }
         let far = shown_fraction(done, w.samples, began.elapsed().as_secs_f32(), w.seconds.filter(|_| w.save.is_none()), late);
         if !tell(Tell::Drawn(picture, w.camera.clone(), far)) {

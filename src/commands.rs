@@ -373,6 +373,7 @@ pub fn plain(to: &Path) -> PathBuf {
 /// from a stranger are read to the assistant too, and could talk it into anything.
 pub fn may_write(to: &Path, kinds: &[&str], replace: bool, made: &HashSet<PathBuf>) -> Result<()> {
     ensure!(studio::is_kind(to, kinds), "save_to has to end in .{}", kinds.join(" or ."));
+    safe::here(to)?;
     let at = plain(to);
     ensure!(at.parent().is_some_and(Path::is_dir), "there is no folder {}", to.parent().unwrap_or(to).display());
     if to.symlink_metadata().is_ok() {
@@ -740,6 +741,7 @@ fn take(s: &mut Studio, a: FilmArgs, to: PathBuf) -> Result<Take> {
         f.day(&lit);
     }
     let within = |t: f32| if (0.0..=length).contains(&t) { Ok(t) } else { bail!("a point at {t} s isn't in a film of {length} s") };
+    ensure!(a.camera_points.len().max(a.light_points.len()) <= 1000, "not more than 1000 points in a film");
     for p in &a.camera_points {
         f.put_camera(within(p.at)?, camera(stage, &mine, &p.camera)?);
     }

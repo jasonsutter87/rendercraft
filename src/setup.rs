@@ -105,7 +105,7 @@ pub fn usual(x: f32) -> bool {
 
 impl Sane for Setup {
     fn sane(&self) -> bool {
-        let dial = |d: &Dial| usual(d.kelvin) && usual(d.stops) && d.beam.is_none_or(usual) && [d.colour, d.aim].into_iter().flatten().all(|v| v.to_array().into_iter().all(usual)) && d.profile.as_ref().is_none_or(crate::trace::profile_sane);
+        let dial = |d: &Dial| usual(d.kelvin) && d.stops.abs() <= 16.0 && d.beam.is_none_or(usual) && [d.colour, d.aim].into_iter().flatten().all(|v| v.to_array().into_iter().all(usual)) && d.profile.as_ref().is_none_or(crate::trace::profile_sane);
         let group = |g: &crate::trace::LightGroup| g.name.chars().count() <= 200 && usual(g.kelvin) && g.stops.abs() <= 16.0 && g.colour.is_none_or(|c| c.to_array().into_iter().all(|v| usual(v) && v >= 0.0));
         let decal = |d: &crate::trace::Decal| [d.at, d.facing].iter().all(|v| v.to_array().into_iter().all(usual)) && d.width > 0.0 && usual(d.width) && usual(d.turn);
         let own = |o: &Own| dial(&o.dial) && usual(o.radius) && std::iter::once(o.at).chain(o.panel.into_iter().flatten()).all(|v| v.to_array().into_iter().all(usual));
