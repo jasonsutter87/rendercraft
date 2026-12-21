@@ -843,7 +843,7 @@ mod tests {
         assert!(Path::new(&at("a.png")).exists() && Path::new(&at("b.gif")).exists());
         // a script does it too, and says the line of what went wrong
         let mut out = Vec::new();
-        let text = format!("// two pictures\n{{\"cmd\": \"open_model\", \"model\": \"{room}\"}}\n{{\"cmd\": \"render_picture\", \"model\": \"{room}\", \"size\": [64, 36], \"samples\": 1, \"save_to\": \"{}\"}}\n{{\"cmd\": \"render_picture\", \"model\": \"{room}\", \"save_to\": \"{}\"}}\n", at("c.png"), at("c.png"));
+        let text = format!("// two pictures\n{{\"cmd\": \"open_model\", \"model\": \"{room}\"}}\n{{\"cmd\": \"render_picture\", \"model\": \"{room}\", \"size\": [64, 36], \"samples\": 1, \"save_to\": {}}}\n{{\"cmd\": \"render_picture\", \"model\": \"{room}\", \"save_to\": {}}}\n", json!(at("c.png")), json!(at("c.png")));
         let e = script(text.as_bytes(), &s, &mut out).unwrap_err().to_string();
         assert!(e.starts_with("line 4:") && e.contains("replace: true"), "{e}");
         assert_eq!(out.iter().filter(|b| **b == b'\n').count(), 2);
