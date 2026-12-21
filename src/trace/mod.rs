@@ -154,6 +154,116 @@ pub struct Camera {
     pub lens: f32,
     /// how far away is sharp (None: the target)
     pub focus: Option<f32>,
+    /// how the picture is drawn: as an eye sees, with walls kept upright, or flat (orthographic)
+    #[serde(default)]
+    pub shape: Shape,
+}
+
+/// How a camera draws what's in front of it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Shape {
+    /// as an eye or a photo sees it
+    #[default]
+    Usual,
+    /// upright lines stay upright however the camera tips (two-point perspective, a shifted lens)
+    Upright,
+    /// no perspective: things are as big far off as near (orthographic), for plans and elevations
+    Flat,
+}
+
+/// Where a camera's rays go: for a point (x, y) of the picture, each -1..1 with y up, a ray starts at
+/// `eye` (+ `right`·x + `up`·y when it's flat) and goes along `fwd` (+ `right`·x + `up`·y when it isn't).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Frame {
+    pub eye: Vec3,
+    /// toward the middle of the picture; not always of length 1 (an upright camera's tips up or down)
+    pub fwd: Vec3,
+    /// as far as the picture's right edge, and its top
+    pub right: Vec3,
+    pub up: Vec3,
+    pub flat: bool,
+}
+
+impl Camera {
+    /// `aspect`: width over height.
+    pub fn frame(&self, aspect: f32) -> Frame {
+        let look = self.target - self.eye;
+        let fwd = look.try_normalize().unwrap_or(Vec3::Y);
+        let side = |f: Vec3| f.cross(if f.cross(Vec3::Z).length() < 1e-3 { Vec3::Y } else { Vec3::Z }).normalize();
+        let tan = (self.fov.to_radians() * 0.5).tan();
+        let level = Vec3::new(fwd.x, fwd.y, 0.0);
+        match self.shape {
+            // (looking straight up or down there's no upright to keep)
+            Shape::Upright if level.length() > 0.05 => {
+                let level = level.normalize();
+                let right = side(level);
+                Frame { eye: self.eye, fwd: level + Vec3::Z * (fwd.z / fwd.truncate().length()), right: right * tan * aspect, up: Vec3::Z * tan, flat: false }
+            }
+            Shape::Flat => {
+                // as much in the picture at what it looks at as the usual camera has there
+                let half = tan * look.length().max(0.01);
+                let right = side(fwd);
+                Frame { eye: self.eye, fwd, right: right * half * aspect, up: right.cross(fwd) * half, flat: true }
+            }
+            _ => {
+                let right = side(fwd);
+                Frame { eye: self.eye, fwd, right: right * tan * aspect, up: right.cross(fwd) * tan, flat: false }
+            }
+        }
+    }
+}
+
+impl Frame {
+    /// Where the ray through (x, y) starts, and which way it goes (of length 1).
+    pub fn ray(&self, x: f32, y: f32) -> (Vec3, Vec3) {
+        let across = self.right * x + self.up * y;
+        if self.flat { (self.eye + across, self.fwd.normalize()) } else { (self.eye, (self.fwd + across).normalize()) }
+    }
+
+    /// How far in front a point is, as the lens is focused: by `fwd`'s steps (along where the camera looks, for most).
+    pub fn depth(&self, p: Vec3) -> f32 {
+        let fwd = if self.flat { self.fwd.normalize() } else { self.fwd };
+        (glam::Mat3::from_cols(self.right, self.up, fwd).inverse() * (p - self.eye)).z
+    }
+
+    /// Where a point is in the picture (x, y, -1..1 at the edges) and how far in front it is; None behind.
+    pub fn place(&self, p: Vec3) -> Option<(f32, f32, f32)> {
+        let flat_fwd = if self.flat { self.fwd.normalize() } else { self.fwd };
+        let v = glam::Mat3::from_cols(self.right, self.up, flat_fwd).inverse() * (p - self.eye);
+        if self.flat {
+            return (v.z > 0.0).then_some((v.x, v.y, v.z));
+        }
+        (v.z > 1e-4).then(|| (v.x / v.z, v.y / v.z, v.z * self.fwd.length()))
+    }
+}
+
+/// How big the lens is at the most blur there is, as a part of how far away what's sharp is. (So the same blur looks the same
+/// in a doll's house and in a street.)
+const MOST_BLUR: f32 = 0.04;
+
+impl Camera {
+    /// How far away is sharp: what was clicked, or else what it looks at.
+    pub fn sharp_at(&self) -> f32 {
+        self.focus.unwrap_or_else(|| self.eye.distance(self.target)).max(0.01)
+    }
+
+    /// How blurred what's out of focus is, 0 (nothing) to 1 (the most). It grows gently at first, so a little is easy to set.
+    pub fn blur(&self) -> f32 {
+        (self.lens / (MOST_BLUR * self.sharp_at())).max(0.0).sqrt().min(1.0)
+    }
+
+    pub fn set_blur(&mut self, blur: f32) {
+        let blur = blur.clamp(0.0, 1.0);
+        self.lens = blur * blur * MOST_BLUR * self.sharp_at();
+    }
+
+    /// Sharp at this distance from now on, with the same blur as before.
+    pub fn focus_on(&mut self, distance: f32) {
+        let blur = self.blur();
+        self.focus = Some(distance.max(0.01));
+        self.set_blur(blur);
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -237,5 +347,55 @@ impl Sums {
         let mean = |v: &[Vec3]| -> Vec<Vec3> { v.iter().map(|c| *c * k).collect() };
         let normal: Vec<Vec3> = self.normal.iter().map(|n| n.normalize_or_zero()).collect();
         crate::denoise::clean(&mean(&self.light), &mean(&self.albedo), &normal, self.width as usize, self.height as usize)
+    }
+}
+
+#[cfg(test)]
+mod lens_tests {
+    use super::*;
+
+    fn tipped(shape: Shape) -> Camera {
+        // looking up at a tower from the street
+        Camera { eye: Vec3::new(0.0, -20.0, 1.6), target: Vec3::new(3.0, 0.0, 12.0), fov: 50.0, lens: 0.0, focus: None, shape }
+    }
+
+    #[test]
+    fn a_ray_lands_where_the_picture_says() {
+        for shape in [Shape::Usual, Shape::Upright, Shape::Flat] {
+            let f = tipped(shape).frame(1.5);
+            for (x, y) in [(0.0, 0.0), (0.7, -0.4), (-0.9, 0.95)] {
+                let (from, way) = f.ray(x, y);
+                let (px, py, _) = f.place(from + way * 17.0).unwrap();
+                assert!((px - x).abs() < 1e-4 && (py - y).abs() < 1e-4, "{shape:?}: {x},{y} came back {px},{py}");
+            }
+            assert!(f.place(f.eye - f.fwd * 3.0).is_none(), "{shape:?}: behind is not seen");
+        }
+    }
+
+    #[test]
+    fn upright_keeps_upright_lines_upright() {
+        let across = |shape| {
+            let f = tipped(shape).frame(1.5);
+            let (a, b) = (f.place(Vec3::new(8.0, 5.0, 0.0)).unwrap(), f.place(Vec3::new(8.0, 5.0, 30.0)).unwrap());
+            (a.0 - b.0).abs()
+        };
+        assert!(across(Shape::Usual) > 0.05, "a tipped camera leans a tower");
+        assert!(across(Shape::Upright) < 1e-4);
+        // and what it looks at is still in the middle
+        let (x, y, _) = tipped(Shape::Upright).frame(1.5).place(Vec3::new(3.0, 0.0, 12.0)).unwrap();
+        assert!(x.abs() < 1e-4 && y.abs() < 1e-4);
+    }
+
+    #[test]
+    fn flat_has_no_perspective() {
+        let f = tipped(Shape::Flat).frame(1.0);
+        let size = |far: f32| {
+            let at = f.eye + f.fwd * far;
+            f.place(at + f.right.normalize()).unwrap().0 - f.place(at).unwrap().0
+        };
+        assert!((size(5.0) - size(500.0)).abs() < 1e-4);
+        let (_, way_a) = f.ray(-1.0, -1.0);
+        let (_, way_b) = f.ray(1.0, 1.0);
+        assert!(way_a.distance(way_b) < 1e-6);
     }
 }

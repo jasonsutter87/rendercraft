@@ -36,6 +36,7 @@ mod lights;
 mod lights_panel;
 mod materials;
 mod menu;
+mod mine;
 mod placing;
 mod reel;
 mod save;
@@ -80,8 +81,14 @@ struct App {
     small: Vec<Option<TextureHandle>>,
     /// the one we're at; none after looking round
     view: Option<usize>,
-    /// which of the views are ticked to be saved together
+    /// which of the views (the model's, then the saved ones) are ticked to be saved together
     ticked: Vec<bool>,
+    /// the views a person saved, as they were last kept, the name being typed for a new one, the one being renamed, and what's wrong
+    mine: Vec<(String, Camera)>,
+    mine_kept: Vec<(String, Camera)>,
+    mine_name: String,
+    mine_renaming: Option<(usize, String)>,
+    mine_trouble: Option<String>,
     camera: Camera,
     /// degrees from north, and above the horizon
     sun: [f32; 2],
@@ -213,8 +220,8 @@ impl App {
     fn new(ctx: &egui::Context, ask: Sender<Ask>, told: Receiver<Tell>) -> App {
         let (tell_news, news) = std::sync::mpsc::channel();
         App {
-            art: Art::load(ctx), ask, told, name: None, opening: false, waiting: false, views: vec![], small: vec![], view: None, ticked: vec![],
-            camera: Camera { eye: Vec3::ZERO, target: Vec3::Y, fov: 45.0, lens: 0.0, focus: None },
+            art: Art::load(ctx), ask, told, name: None, opening: false, waiting: false, views: vec![], small: vec![], view: None, ticked: vec![], mine: vec![], mine_kept: vec![], mine_name: String::new(), mine_renaming: None, mine_trouble: None,
+            camera: Camera { eye: Vec3::ZERO, target: Vec3::Y, fov: 45.0, lens: 0.0, focus: None, shape: Default::default() },
             sun: [135.0, 35.0], located: None, place: Default::default(), loc: Default::default(), loc_error: None, loc_open: None, brighter: 0.0, post: Default::default(), weather: Default::default(), has_sky: false, drawn_sky: false, lamps: true, dials: Dials::default(), pick: None, under: None, pointed: None, names: HashMap::new(), naming: None, coats: Coats::default(), paint: None, mat_naming: None, mat_find: String::new(), mat_reveal: false, keep: None, kept: Setup::default(), came: Setup::default(), find: String::new(), click: Click::Look, reveal: false, grab: None, update: Update::None, news, tell_news, tab: 0, haze: 0.0, model: None, roofless: false, ceiling: true, size: 1, quality: 1,
             picture: None, progress: None, stopping: false, note: None, knows: false, changed: None, moving: false, asked_for: [0, 0], reel: Filming { quality: 1, ..Default::default() }, followed: None, from: None, ctx: ctx.clone(), changed_there: false, again: None, pen: Arc::default(), sketch: false, shown: None, asked: None, refining: None, rendering_at: None, desk: Desk::default(), desk_kept: Desk::default(), opened: [None; 2], menu: menu::Bar::default(), about_open: false,
         }

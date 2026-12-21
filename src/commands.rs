@@ -6,7 +6,7 @@ use crate::film::{self, Film, MOVES};
 use crate::setup::Setup;
 use crate::studio::{self, Stage, Take};
 use crate::trace::{Camera, Card, Dial, Dials, Own, Scene, MOST_OWN};
-use crate::{place, safe, sun, window};
+use crate::{place, safe, sun, views, window};
 use anyhow::{bail, ensure, Context, Result};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
@@ -25,6 +25,11 @@ struct CameraArgs {
     eye: Option<[f32; 3]>,
     target: Option<[f32; 3]>,
     fov: Option<f32>,
+    shape: Option<crate::trace::Shape>,
+    /// how blurred what's out of focus is, 0 to 100 (a view saved with a blur keeps it if this isn't said)
+    blur: Option<f32>,
+    /// how far from the camera is sharp, in metres (what it looks at, if not said)
+    focus: Option<f32>,
 }
 
 #[derive(Deserialize, Clone, Default)]
@@ -149,16 +154,25 @@ fn seen<'a>(stage: &'a Stage, c: &Camera, ceiling: bool) -> &'a Scene {
     stage.seen(c, ceiling).0
 }
 
-fn camera(stage: &Stage, a: &CameraArgs) -> Result<Camera> {
+fn camera(stage: &Stage, mine: &[(String, Camera)], a: &CameraArgs) -> Result<Camera> {
     let mut c = match &a.view {
-        Some(v) => stage.views.iter().find(|x| x.0.eq_ignore_ascii_case(v)).with_context(|| format!("there is no view called \"{v}\"; there is: {}", names(stage.views.iter().map(|v| v.0.as_str()))))?.1.clone(),
+        Some(v) => views::find(&stage.views, mine, v).with_context(|| format!("there is no view called \"{v}\"; there is: {}", names(stage.views.iter().chain(mine).map(|v| v.0.as_str()))))?.clone(),
         None => stage.views[0].1.clone(),
     };
     ensure!(a.eye.iter().chain(&a.target).flatten().all(|v| v.is_finite()), "a place has to be three numbers");
     c.eye = a.eye.map_or(c.eye, Vec3::from);
     c.target = a.target.map_or(c.target, Vec3::from);
     c.fov = a.fov.unwrap_or(c.fov).clamp(5.0, 120.0);
+    c.shape = a.shape.unwrap_or(c.shape);
     ensure!(c.eye.distance(c.target) > 1e-3, "the camera is where it's looking: eye and target have to differ");
+    ensure!(a.focus.is_none_or(|f| f.is_finite() && f > 0.0), "focus is how far from the camera is sharp, in metres, more than 0");
+    ensure!(a.blur.is_none_or(f32::is_finite), "blur is a number from 0 to 100");
+    // (the blur a view was saved with is kept, as how much of it there is, wherever what's sharp is moved to)
+    let blur = a.blur.map_or_else(|| c.blur(), |b| b.clamp(0.0, 100.0) / 100.0);
+    if let Some(f) = a.focus {
+        c.focus = Some(f);
+    }
+    c.set_blur(blur);
     Ok(c)
 }
 
@@ -359,6 +373,11 @@ impl Studio {
         }
     }
 
+    /// The views that were saved in the window for the model that's open.
+    fn mine(&self) -> Vec<(String, Camera)> {
+        self.open.as_ref().map(|o| views::load(&o.0)).unwrap_or_default()
+    }
+
     fn now(&self) -> Result<&Stage> {
         Ok(&self.open.as_ref().context("no model is open")?.2)
     }
@@ -457,11 +476,13 @@ impl Session {
             s.stage(&a.model)?;
             let stage = s.now()?;
             let c = &stage.views[0].1;
+            let mine = s.mine();
             let scene = seen(stage, c, true);
             let (lo, hi) = scene.extent();
             let place = sun::place(scene, c, studio::ASPECT);
             Ok(json!({
-                "views": stage.views.iter().map(|(n, c)| json!({ "name": n, "eye": c.eye, "target": c.target, "fov": c.fov })).collect::<Vec<_>>(),
+                // (the ones saved in the window too, which can be used by name all the same)
+                "views": stage.views.iter().map(|v| (v, false)).chain(mine.iter().map(|v| (v, true))).map(|((n, c), saved)| json!({ "name": n, "eye": c.eye, "target": c.target, "fov": c.fov, "saved": saved, "blur": (c.blur() * 100.0).round(), "focus": c.focus })).collect::<Vec<_>>(),
                 "lights": scene.fixtures.iter().map(|f| json!({ "name": f.name, "middle": (f.lo + f.hi) * 0.5 })).collect::<Vec<_>>(),
                 "from": lo, "to": hi,
                 "indoors": place.indoors,
@@ -480,8 +501,8 @@ impl Session {
         let want = a.image;
         let (p, sun, saved) = self.with(move |s| {
             s.stage_or_open(a.model.as_deref())?;
-            let (stage, ceiling) = (s.now()?, a.ceiling.unwrap_or(true));
-            let camera = camera(stage, &a.camera)?;
+            let (stage, ceiling, mine) = (s.now()?, a.ceiling.unwrap_or(true), s.mine());
+            let camera = camera(stage, &mine, &a.camera)?;
             let real = real_sun(stage, &a.date, &a.clock)?;
             let setup = setup(stage, &camera, ceiling, &a.light, real)?;
             let p = studio::still_kept(&s.card, stage, &camera, &setup, ceiling, size(a.size, studio::DEFAULT_SIZE), a.samples.unwrap_or(16).clamp(1, 1024), a.save_to.as_deref().map(|to| (to, a.replace)))?;
@@ -573,8 +594,8 @@ const MOST_WORK: u64 = 1_000_000_000_000;
 /// A film from what was asked for.
 fn take(s: &mut Studio, a: FilmArgs, to: PathBuf) -> Result<Take> {
     s.stage_or_open(a.shot.model.as_deref())?;
-    let (stage, ceiling) = (s.now()?, a.shot.ceiling.unwrap_or(true));
-    let from = camera(stage, &a.shot.camera)?;
+    let (stage, ceiling, mine) = (s.now()?, a.shot.ceiling.unwrap_or(true), s.mine());
+    let from = camera(stage, &mine, &a.shot.camera)?;
     let lit = setup(stage, &from, ceiling, &a.shot.light, real_sun(stage, &a.shot.date, &a.shot.clock)?)?;
     let length = a.seconds.unwrap_or(5.0);
     ensure!((film::SHORTEST..=film::LONGEST).contains(&length), "a film is {} to {} seconds", film::SHORTEST, film::LONGEST);
@@ -597,7 +618,7 @@ fn take(s: &mut Studio, a: FilmArgs, to: PathBuf) -> Result<Take> {
     }
     let within = |t: f32| if (0.0..=length).contains(&t) { Ok(t) } else { bail!("a point at {t} s isn't in a film of {length} s") };
     for p in &a.camera_points {
-        f.put_camera(within(p.at)?, camera(stage, &p.camera)?);
+        f.put_camera(within(p.at)?, camera(stage, &mine, &p.camera)?);
     }
     for p in &a.light_points {
         f.put_light(within(p.at)?, setup(stage, &from, ceiling, &p.light, None)?);
@@ -644,10 +665,13 @@ pub fn catalog() -> Value {
     });
     let join = |parts: &[&Value]| Value::Object(parts.iter().filter_map(|p| p.as_object()).flatten().map(|(k, v)| (k.clone(), v.clone())).collect());
     let camera = json!({
-        "view": { "type": "string", "description": "a view of the model, by its name (the first if not said)" },
+        "view": { "type": "string", "description": "a view of the model, or one saved in the window, by its name (the first if not said)" },
         "eye": place("where the camera is, in place of a view's"),
         "target": place("what it looks at"),
         "fov": number("how much it sees from top to bottom, in degrees"),
+        "shape": { "type": "string", "enum": ["usual", "upright", "flat"], "description": "usual: as the eye sees; upright: walls stay upright however the camera tips (two-point perspective); flat: no perspective (orthographic), as big far off as near" },
+        "blur": number("0 to 100: how blurred what's out of focus is (a view saved with a blur keeps it)"),
+        "focus": number("how far from the camera is sharp, in metres (what it looks at, if not said). The picture is sharp there and soft in front and behind, if there's any blur"),
     });
     let light = json!({
         "time": { "type": "string", "enum": ["day", "dusk", "night"] },
@@ -744,7 +768,7 @@ mod tests {
     fn examples() -> Vec<Value> {
         vec![
             json!({ "cmd": "open_model", "model": "scene/room.sketchcraft" }),
-            json!({ "cmd": "render_picture", "model": "m.sketchcraft", "view": "Sofa", "eye": [1, 2, 3], "size": [64, 36], "samples": 1, "time": "dusk", "lights": [{ "name": "Lamp", "on": false }], "date": "2026-06-21", "clock": "15:30", "image": true }),
+            json!({ "cmd": "render_picture", "model": "m.sketchcraft", "view": "Sofa", "eye": [1, 2, 3], "blur": 40, "focus": 2.5, "size": [64, 36], "samples": 1, "time": "dusk", "lights": [{ "name": "Lamp", "on": false }], "date": "2026-06-21", "clock": "15:30", "image": true }),
             json!({ "cmd": "make_film", "model": "m.sketchcraft", "save_to": "f.mp4", "seconds": 2, "move": "push-in", "ease": "soft", "fps": 30, "camera_points": [{ "at": 0 }] }),
             json!({ "cmd": "film_status" }),
             json!({ "cmd": "stop_film" }),

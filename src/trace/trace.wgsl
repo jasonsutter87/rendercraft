@@ -1,10 +1,10 @@
 // The path tracer. It follows light backwards from the camera, as SketchCraft's does (pt/gpu.wgsl), which this grew from.
 
 struct Params {
-  eye: vec4f,      // w: tan of half the view angle, up and down (negative: a 360 panorama)
-  fwd: vec4f,      // w: width / height
-  right: vec4f,
-  up: vec4f,       // w: the sky's strength
+  eye: vec4f,      // w: negative for a 360 panorama
+  fwd: vec4f,      // to the middle of the picture (not always of length 1)
+  right: vec4f,    // as far as the right edge; w: 1 if the picture is flat (orthographic)
+  up: vec4f,       // as far as the top; w: the sky's strength
   sun: vec4f,      // w: cosine of half the angle it covers
   sun_e: vec4f,    // w: the most light one path may bring (keeps bright specks out)
   air: vec4f,      // x: how far one sees through the haze (metres); y: light a metre of smoke catches; z: the time (s); w: cloud in the sky
@@ -686,12 +686,19 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     } else {
       let px = (f32(x) + rnd()) / f32(P.size.x) * 2.0 - 1.0;
       let py = 1.0 - (f32(y) + rnd()) / f32(P.size.y) * 2.0;
-      let ray = P.fwd.xyz + P.right.xyz * (px * P.eye.w * P.fwd.w) + P.up.xyz * (py * P.eye.w);
-      let r = P.lens.x * sqrt(rnd());
-      let turn = TAU * rnd();
-      let at = P.right.xyz * (r * cos(turn)) + P.up.xyz * (r * sin(turn));
-      rayOrigin = P.eye.xyz + at;
-      dir = normalize(ray * P.lens.y - at);
+      let across = P.right.xyz * px + P.up.xyz * py;
+      if (P.right.w > 0.5) {
+        // flat: every ray goes the same way, from its own place on the picture
+        rayOrigin = P.eye.xyz + across;
+        dir = normalize(P.fwd.xyz);
+      } else {
+        let ray = P.fwd.xyz + across;
+        let r = P.lens.x * sqrt(rnd());
+        let turn = TAU * rnd();
+        let at = normalize(P.right.xyz) * (r * cos(turn)) + normalize(P.up.xyz) * (r * sin(turn));
+        rayOrigin = P.eye.xyz + at;
+        dir = normalize(ray * P.lens.y - at);
+      }
     }
     let path = trace(rayOrigin, dir);
     // a number that is none would spread over the picture

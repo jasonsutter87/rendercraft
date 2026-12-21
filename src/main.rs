@@ -26,6 +26,7 @@ mod sun;
 mod surfaces;
 mod trace;
 mod update;
+mod views;
 mod video;
 mod weather;
 mod window;
@@ -50,6 +51,8 @@ rendercraft <model> [options]       draws a picture without one (.sketchcraft, .
   --view all            a picture of every view, into the folder -o names (a folder beside the model if
                         you don't say), each called after its view
   --eye X,Y,Z --target X,Y,Z --fov DEGREES    or your own (metres)
+  --shape upright       walls stay upright however the camera tips; flat: no perspective (plans,
+                        elevations); usual is as the eye sees
   --size 1280x720
   --samples 32          more is slower and has less grain
   --sun DIRECTION,HEIGHT    degrees from north, and above the horizon (if you don't say, it finds a good
@@ -78,6 +81,7 @@ struct Args {
     target: Option<[f64; 3]>,
     fov: Option<f32>,
     backdrop: look::Backdrop,
+    shape: Option<trace::Shape>,
     size: [u32; 2],
     samples: u32,
     sun: Option<[f32; 2]>,
@@ -107,7 +111,7 @@ fn numbers<T: std::str::FromStr + Copy + Default, const N: usize>(flag: &str, te
 }
 
 fn args() -> Result<Args> {
-    let mut a = Args { model: PathBuf::new(), out: None, view: None, eye: None, target: None, fov: None, backdrop: Default::default(), size: studio::DEFAULT_SIZE, samples: 32, sun: None, date: None, time: None, exposure: 1.0, how: None, day: false, seconds: 5.0, ease: 1.0, fps: film::FRAME_RATES[0], dark: false, bare: false, window: false, follow: false, replace: false, codec: codec::Codec::H264 };
+    let mut a = Args { model: PathBuf::new(), out: None, view: None, eye: None, target: None, fov: None, backdrop: Default::default(), shape: None, size: studio::DEFAULT_SIZE, samples: 32, sun: None, date: None, time: None, exposure: 1.0, how: None, day: false, seconds: 5.0, ease: 1.0, fps: film::FRAME_RATES[0], dark: false, bare: false, window: false, follow: false, replace: false, codec: codec::Codec::H264 };
     let mut given = std::env::args().skip(1);
     while let Some(arg) = given.next() {
         let mut value = || given.next().with_context(|| format!("{arg} needs a value"));
@@ -118,6 +122,7 @@ fn args() -> Result<Args> {
             "--target" => a.target = Some(numbers(&arg, &value()?)?),
             "--fov" => a.fov = Some(numbers::<_, 1>(&arg, &value()?)?[0]),
             "--backdrop" => a.backdrop = look::Backdrop::parse(&value()?).map_err(anyhow::Error::msg)?,
+            "--shape" => a.shape = Some(serde_json::from_value(serde_json::Value::String(value()?)).map_err(|_| anyhow::anyhow!("--shape is usual, upright or flat"))?),
             "--size" => a.size = numbers(&arg, &value()?)?,
             "--samples" => a.samples = numbers::<_, 1>(&arg, &value()?)?[0],
             "--sun" => a.sun = Some(numbers(&arg, &value()?)?),
@@ -212,6 +217,7 @@ fn every_view(card: &Card, stage: &Stage, a: &Args) -> Result<()> {
     for ((_, camera), f) in stage.views.iter().zip(&files) {
         let mut camera = camera.clone();
         camera.fov = a.fov.unwrap_or(camera.fov);
+        camera.shape = a.shape.unwrap_or(camera.shape);
         let sun = sun_for(a, stage.seen(&camera, !a.bare).0, &camera);
         still(card, stage, a, &camera, sun, &folder.join(f))?;
     }
@@ -246,6 +252,7 @@ fn draw(mut a: Args) -> Result<()> {
     camera.eye = a.eye.map_or(camera.eye, |p| DVec3::from(p).as_vec3());
     camera.target = a.target.map_or(camera.target, |p| DVec3::from(p).as_vec3());
     camera.fov = a.fov.unwrap_or(camera.fov);
+    camera.shape = a.shape.unwrap_or(camera.shape);
 
     let scene = stage.seen(&camera, !a.bare).0;
     let [direction, height] = sun_for(&a, scene, &camera);

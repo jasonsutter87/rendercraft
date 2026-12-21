@@ -105,7 +105,7 @@ fn camera(keys: &[(f32, Camera)], t: f32, ease: f32) -> Option<Camera> {
     if let Some(k) = keys.iter().find(|k| k.0 == t) {
         return Some(k.1.clone());
     }
-    let first = &keys.first()?.1;
+    keys.first()?;
     let part = |f: &dyn Fn(&Camera) -> f32| keys.iter().map(|(t, c)| (*t, f(c))).collect::<Vec<_>>();
     let way = |c: &Camera| (c.target - c.eye).normalize_or(Vec3::Y);
     let turns = unwound(keys.iter().map(|(t, c)| (*t, way(c).x.atan2(way(c).y).to_degrees())));
@@ -123,7 +123,9 @@ fn camera(keys: &[(f32, Camera)], t: f32, ease: f32) -> Option<Camera> {
         let eye = curve3(&keys.iter().map(|(t, c)| (*t, c.eye)).collect::<Vec<_>>(), t, ease);
         (eye, eye + way * far)
     };
-    Some(Camera { eye, target, fov: curve(&part(&|c| c.fov), t, ease), lens: first.lens, focus: first.focus })
+    // (what's sharp moves like the distance does: by the same part each time; and one that never was set follows the target)
+    let focus = keys.iter().any(|k| k.1.focus.is_some()).then(|| curve(&part(&|c| c.sharp_at().ln()), t, ease).exp());
+    Some(Camera { eye, target, fov: curve(&part(&|c| c.fov), t, ease), lens: curve(&part(&|c| c.lens), t, ease), focus, shape: keys[0].1.shape })
 }
 
 /// Between two ways a light is set. Off is as dark as can be, so that lights fade.
@@ -415,7 +417,7 @@ mod tests {
     use super::*;
 
     fn cam(eye: [f32; 3], target: [f32; 3]) -> Camera {
-        Camera { eye: eye.into(), target: target.into(), fov: 40.0, lens: 0.0, focus: None }
+        Camera { eye: eye.into(), target: target.into(), fov: 40.0, lens: 0.0, focus: None, shape: Default::default() }
     }
 
     #[test]
@@ -429,6 +431,34 @@ mod tests {
         // from a standstill, to a standstill
         assert!(curve(&[(0.0, 0.0), (1.0, 1.0)], 0.02, 1.0) < 0.002 && curve(&[(0.0, 0.0), (1.0, 1.0)], 0.98, 1.0) > 0.998);
         assert!((curve(&unwound([(0.0, 350.0), (1.0, 10.0)].into_iter()), 0.5, 1.0) - 360.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn what_is_sharp_and_how_blurred_goes_through_a_film() {
+        let mut a = cam([0.0, -4.0, 1.5], [0.0, 0.0, 1.5]);
+        let mut b = cam([0.0, -4.0, 1.5], [0.0, 0.0, 1.5]);
+        // (not set anywhere: sharp where it looks, as before)
+        let mut f = Film::default();
+        f.put_camera(0.0, a.clone());
+        f.put_camera(4.0, b.clone());
+        assert!(f.camera_at(2.0).unwrap().focus.is_none() && f.camera_at(2.0).unwrap().lens == 0.0);
+        // sharp up close, then far away, and blurrier by then
+        a.focus_on(2.0);
+        b.focus_on(8.0);
+        b.set_blur(1.0);
+        let mut f = Film::default();
+        f.put_camera(0.0, a.clone());
+        f.put_camera(4.0, b.clone());
+        let (start, middle, end) = (f.camera_at(0.0).unwrap(), f.camera_at(2.0).unwrap(), f.camera_at(4.0).unwrap());
+        assert!(start == a && end == b);
+        assert!((middle.focus.unwrap() - 4.0).abs() < 0.01 && middle.lens > 0.0 && middle.lens < end.lens, "{middle:?}");
+        // (a camera that's never been given one is sharp at its target, and follows it)
+        let mut c = cam([0.0, -4.0, 1.5], [0.0, 0.0, 1.5]);
+        c.focus_on(8.0);
+        let mut f = Film::default();
+        f.put_camera(0.0, cam([0.0, -4.0, 1.5], [0.0, 0.0, 1.5]));
+        f.put_camera(4.0, c);
+        assert!((f.camera_at(2.0).unwrap().focus.unwrap() - 5.66).abs() < 0.05);
     }
 
     #[test]

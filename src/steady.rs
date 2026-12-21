@@ -2,7 +2,7 @@
 //! it shimmers. So each borrows the light of the pictures around it, from where the same spot was seen in them.
 
 use crate::setup::Setup;
-use crate::trace::{Camera, Sums};
+use crate::trace::{Camera, Frame, Sums};
 use glam::{Vec2, Vec3};
 use std::collections::VecDeque;
 
@@ -18,9 +18,7 @@ pub struct Seen {
     camera: Camera,
     /// how it's lit
     lit: Setup,
-    right: Vec3,
-    up: Vec3,
-    fwd: Vec3,
+    frame: Frame,
     w: usize,
     h: usize,
     light: Vec<Vec3>,
@@ -34,15 +32,10 @@ pub struct Seen {
 impl Seen {
     pub fn of(sums: &Sums, camera: &Camera, lit: &Setup) -> Seen {
         let k = 1.0 / sums.samples.max(1) as f32;
-        let fwd = (camera.target - camera.eye).normalize_or(Vec3::Y);
-        let side = fwd.cross(if fwd.cross(Vec3::Z).length() < 1e-3 { Vec3::Y } else { Vec3::Z }).normalize();
-        let tall = (camera.fov.to_radians() * 0.5).tan();
         Seen {
             camera: camera.clone(),
             lit: lit.clone(),
-            right: side * tall * sums.width as f32 / sums.height as f32,
-            up: side.cross(fwd) * tall,
-            fwd,
+            frame: camera.frame(sums.width as f32 / sums.height as f32),
             w: sums.width as usize,
             h: sums.height as usize,
             light: sums.light.iter().map(|l| *l * k).collect(),
@@ -56,18 +49,14 @@ impl Seen {
     /// Where in the world a pixel's middle is.
     fn spot(&self, x: usize, y: usize) -> Vec3 {
         let p = Vec2::new((x as f32 + 0.5) / self.w as f32 * 2.0 - 1.0, 1.0 - (y as f32 + 0.5) / self.h as f32 * 2.0);
-        self.camera.eye + (self.fwd + self.right * p.x + self.up * p.y).normalize() * self.far[y * self.w + x]
+        let (from, way) = self.frame.ray(p.x, p.y);
+        from + way * self.far[y * self.w + x]
     }
 
     /// What it has at a spot that faces `n`, if it saw that: `far` is how far off it was seen from elsewhere.
     fn at(&self, p: Vec3, n: Vec3, far: f32) -> Option<(Vec3, f32)> {
-        let v = p - self.camera.eye;
-        let z = v.dot(self.fwd);
-        if z <= 1e-3 {
-            return None;
-        }
-        let x = (v.dot(self.right) / self.right.length_squared() / z * 0.5 + 0.5) * self.w as f32 - 0.5;
-        let y = (0.5 - v.dot(self.up) / self.up.length_squared() / z * 0.5) * self.h as f32 - 0.5;
+        let (x, y, _) = self.frame.place(p).filter(|(_, _, z)| *z > 1e-3)?;
+        let (x, y) = ((x * 0.5 + 0.5) * self.w as f32 - 0.5, (0.5 - y * 0.5) * self.h as f32 - 0.5);
         if !(x > -0.5 && y > -0.5 && x < self.w as f32 - 0.5 && y < self.h as f32 - 0.5) {
             return None;
         }
@@ -209,7 +198,7 @@ mod tests {
     fn wall(step: usize, moving: bool) -> (Sums, Camera) {
         let (w, h) = (64usize, 36usize);
         let x = if moving { step as f32 * 0.02 } else { 0.0 };
-        let camera = Camera { eye: Vec3::new(x, -2.0, 0.0), target: Vec3::new(x, 0.0, 0.0), fov: 50.0, lens: 0.0, focus: None };
+        let camera = Camera { eye: Vec3::new(x, -2.0, 0.0), target: Vec3::new(x, 0.0, 0.0), fov: 50.0, lens: 0.0, focus: None, shape: Default::default() };
         let mut s = Sums { width: w as u32, height: h as u32, samples: 1, light: vec![], albedo: vec![Vec3::ONE; w * h], normal: vec![-Vec3::Y; w * h], sky: vec![0.0; w * h], far: vec![1.0; w * h], sunlit: vec![0.0; w * h] };
         s.light = vec![Vec3::ZERO; w * h];
         let rays = Seen::of(&s, &camera, &Setup::default());
