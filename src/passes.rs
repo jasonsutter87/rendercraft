@@ -190,10 +190,11 @@ mod tests {
 
     #[test]
     fn depth_is_light_near_and_dark_far() {
-        let far = [1.0, 2.0, 3.0, f32::INFINITY];
-        let p = depth_picture(&far, 4, 1);
-        let v: Vec<u16> = (0..4).map(|x| p.get_pixel(x, 0).0[0]).collect();
-        assert!(v[0] > v[1] && v[1] > v[2] && v[3] == 0, "{v:?}");
+        let mut far: Vec<f32> = (1..=60).map(|i| i as f32 * 0.1).collect();
+        far.push(f32::INFINITY);
+        let p = depth_picture(&far, far.len(), 1);
+        let v: Vec<u16> = (0..far.len() as u32).map(|x| p.get_pixel(x, 0).0[0]).collect();
+        assert!(v[0] > v[10] && v[10] > v[30] && v[30] > v[50] && v[60] == 0, "{v:?}");
     }
 
     #[test]
