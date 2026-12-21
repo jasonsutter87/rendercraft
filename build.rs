@@ -6,6 +6,7 @@ use std::process::Command;
 fn main() {
     println!("cargo:rerun-if-changed=packaging/icon.ico");
     thanks();
+    which_build();
     #[cfg(windows)]
     winresource::WindowsResource::new().set_icon("packaging/icon.ico").set("ProductName", "RenderCraft").set("FileDescription", "RenderCraft").compile().expect("the icon");
 }
@@ -30,4 +31,18 @@ fn thanks() {
     };
     let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR")).join("contributors.rs");
     std::fs::write(out, format!("pub const CONTRIBUTORS: &[&str] = &{names:?};\n")).expect("the thank-you list");
+}
+
+/// What About says after the version: nothing for a release (built from its `v` tag) or code without its history, and
+/// "development" with the commit for anything else, so a test build isn't taken for the release it says it is.
+fn which_build() {
+    let git = |args: &[&str]| Command::new("git").args(args).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+    let here = std::env::var_os("CARGO_MANIFEST_DIR").and_then(|d| std::fs::canonicalize(d).ok());
+    let ours = git(&["rev-parse", "--show-toplevel"]).and_then(|t| std::fs::canonicalize(t).ok()).is_some_and(|t| Some(t) == here);
+    let tag = format!("v{}", std::env::var("CARGO_PKG_VERSION").unwrap_or_default());
+    let said = match (ours, git(&["rev-parse", "--short", "HEAD"])) {
+        (true, Some(commit)) if !git(&["tag", "--points-at", "HEAD"]).is_some_and(|t| t.lines().any(|l| l == tag)) => format!("development ({commit})"),
+        _ => String::new(),
+    };
+    println!("cargo:rustc-env=RENDERCRAFT_BUILD={said}");
 }

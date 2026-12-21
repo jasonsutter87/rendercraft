@@ -14,6 +14,7 @@
 - **Redraw when the model is saved**: a model you open in RenderCraft is now watched, so saving in SketchUp draws the picture again with your lights, materials and view kept. It's on by default and can be turned off in the same section. (`--follow` still works from the command line.)
 
 ### Changed
+- **Help › About** on a build that isn't a release says so after the version, with its commit (*Version 0.3.0 + development (abc1234)*), so a test build isn't taken for the release.
 - The controls are no longer locked while a picture, video or panorama is being saved: change the lights, materials, weather or the film timeline as you like. The save keeps the settings it started with; what you change shows in the sketch view meanwhile, and in the realistic one when the save is done. Opening another model and starting another save still wait.
 
 ### Fixed
