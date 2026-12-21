@@ -58,6 +58,8 @@ rendercraft <model> [options]       draws a picture without one (.sketchcraft, .
   --time 15:30          give a time); the time is 13:00 if you only give a date. A model without a place has
                         no real sun: it says so. --sun, if given, is used instead
   --exposure 1          2 is twice as bright as it would be, 0.5 half
+  --backdrop clear      what's behind the model where the sky would be: clear (see-through, a .png),
+                        a colour like '#ffffff', or a picture's file (the sky still lights it)
   --move NAME           makes a film instead (-o film.mp4 or .gif): pan-left, pan-right, tilt-up, tilt-down,
                         track-left, track-right, push-in, pull-back or go-round
   --day                 a film of a day going by, which may have a move in it too
@@ -75,6 +77,7 @@ struct Args {
     eye: Option<[f64; 3]>,
     target: Option<[f64; 3]>,
     fov: Option<f32>,
+    backdrop: look::Backdrop,
     size: [u32; 2],
     samples: u32,
     sun: Option<[f32; 2]>,
@@ -104,7 +107,7 @@ fn numbers<T: std::str::FromStr + Copy + Default, const N: usize>(flag: &str, te
 }
 
 fn args() -> Result<Args> {
-    let mut a = Args { model: PathBuf::new(), out: None, view: None, eye: None, target: None, fov: None, size: studio::DEFAULT_SIZE, samples: 32, sun: None, date: None, time: None, exposure: 1.0, how: None, day: false, seconds: 5.0, ease: 1.0, fps: film::FRAME_RATES[0], dark: false, bare: false, window: false, follow: false, replace: false, codec: codec::Codec::H264 };
+    let mut a = Args { model: PathBuf::new(), out: None, view: None, eye: None, target: None, fov: None, backdrop: Default::default(), size: studio::DEFAULT_SIZE, samples: 32, sun: None, date: None, time: None, exposure: 1.0, how: None, day: false, seconds: 5.0, ease: 1.0, fps: film::FRAME_RATES[0], dark: false, bare: false, window: false, follow: false, replace: false, codec: codec::Codec::H264 };
     let mut given = std::env::args().skip(1);
     while let Some(arg) = given.next() {
         let mut value = || given.next().with_context(|| format!("{arg} needs a value"));
@@ -114,6 +117,7 @@ fn args() -> Result<Args> {
             "--eye" => a.eye = Some(numbers(&arg, &value()?)?),
             "--target" => a.target = Some(numbers(&arg, &value()?)?),
             "--fov" => a.fov = Some(numbers::<_, 1>(&arg, &value()?)?[0]),
+            "--backdrop" => a.backdrop = look::Backdrop::parse(&value()?).map_err(anyhow::Error::msg)?,
             "--size" => a.size = numbers(&arg, &value()?)?,
             "--samples" => a.samples = numbers::<_, 1>(&arg, &value()?)?[0],
             "--sun" => a.sun = Some(numbers(&arg, &value()?)?),
@@ -185,12 +189,13 @@ fn sun_for(a: &Args, scene: &trace::Scene, camera: &trace::Camera) -> [f32; 2] {
 /// One picture, from `camera`, to `out`, with the sun where it's put.
 fn still(card: &Card, stage: &Stage, a: &Args, camera: &trace::Camera, [direction, height]: [f32; 2], out: &Path) -> Result<()> {
     let up = stage.seen(camera, !a.bare).1;
-    let light = Light { lamps: !a.dark, ..sun::light(direction, height) };
+    let light = Light { lamps: !a.dark, behind: !a.backdrop.is_sky(), ..sun::light(direction, height) };
     let t = Instant::now();
     let by = studio::meter(card, up, camera, &light, a.size)?;
     let mut job = card.start(up, camera, &light, &studio::shot(a.size, by.exposure))?;
     job.add(a.samples.max(1))?;
-    safe::picture(&studio::develop(&job.sums()?, a.exposure, light.dark, None, &Default::default()), out, a.replace)?;
+    let (sums, post) = (job.sums()?, look::Post { backdrop: a.backdrop.clone(), ..Default::default() });
+    studio::keep(&sums, a.exposure, light.dark, None, &post, &studio::develop(&sums, a.exposure, light.dark, None, &post), out, a.replace)?;
     println!("{} in {:.0} s", out.display(), t.elapsed().as_secs_f32());
     Ok(())
 }

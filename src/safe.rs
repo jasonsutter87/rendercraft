@@ -67,6 +67,11 @@ pub fn picture(p: &image::RgbImage, to: &Path, replace: bool) -> Result<()> {
     make(to, replace, |f| Ok(p.write_to(f, kind)?))
 }
 
+/// A picture with see-through parts, as a .png.
+pub fn see_through(p: &image::RgbaImage, to: &Path, replace: bool) -> Result<()> {
+    make(to, replace, |f| Ok(p.write_to(f, image::ImageFormat::Png)?))
+}
+
 fn make(to: &Path, replace: bool, fill: impl FnOnce(&mut BufWriter<File>) -> Result<()>) -> Result<()> {
     let (file, at) = scratch(to)?;
     let mut file = BufWriter::new(file);

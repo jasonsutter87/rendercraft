@@ -1,8 +1,10 @@
 //! From light to a picture: how bright, and what a film makes of it.
 
 use glam::{Mat3, Vec3};
-use image::{Rgb, RgbImage};
+use image::{Rgb, RgbImage, Rgba, RgbaImage};
 use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 pub fn luminance(c: Vec3) -> f32 {
     c.dot(Vec3::new(0.2126, 0.7152, 0.0722))
@@ -10,7 +12,7 @@ pub fn luminance(c: Vec3) -> f32 {
 
 /// A few touches that finish a picture without re-lighting it: warm or cool it, give it more or less contrast, and let a
 /// gentle bloom off its bright spots. Nothing here is baked in — set any of it back to the middle and the picture is as it was.
-#[derive(Clone, Copy, PartialEq, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Post {
     /// cool (−1) to warm (+1)
@@ -19,12 +21,63 @@ pub struct Post {
     pub contrast: f32,
     /// how much the bright spots bloom, 0 to 1
     pub bloom: f32,
+    /// what's behind the model where the camera sees open sky
+    pub backdrop: Backdrop,
+}
+
+/// What shows where the camera sees open sky. Anything but the sky only changes that: the sky still lights the scene, and is
+/// still seen in reflections and through windows.
+#[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Backdrop {
+    #[default]
+    Sky,
+    /// nothing: a picture saved as a .png can be laid over anything
+    Clear,
+    Colour([u8; 3]),
+    /// a picture behind, filling the frame (its middle, if it's another shape)
+    Photo(PathBuf),
+}
+
+impl Backdrop {
+    pub fn is_sky(&self) -> bool {
+        *self == Backdrop::Sky
+    }
+
+    /// `#rrggbb`, `clear`, `sky`, or a picture's file.
+    pub fn parse(s: &str) -> Result<Backdrop, String> {
+        let hex = s.strip_prefix('#').filter(|h| h.len() == 6 && h.chars().all(|c| c.is_ascii_hexdigit()));
+        Ok(match s.to_ascii_lowercase().as_str() {
+            "sky" => Backdrop::Sky,
+            "clear" | "none" | "transparent" => Backdrop::Clear,
+            _ if hex.is_some() => {
+                let h = hex.unwrap_or_default();
+                Backdrop::Colour([0, 2, 4].map(|i| u8::from_str_radix(&h[i..i + 2], 16).unwrap_or(0)))
+            }
+            _ => {
+                photo(Path::new(s))?;
+                Backdrop::Photo(s.into())
+            }
+        })
+    }
+}
+
+/// A picture to put behind, read once and kept while it's the one in use.
+pub fn photo(path: &Path) -> Result<Arc<RgbImage>, String> {
+    static KEPT: Mutex<Option<(PathBuf, Arc<RgbImage>)>> = Mutex::new(None);
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, img)) = kept.as_ref().filter(|(p, _)| p == path) {
+        return Ok(img.clone());
+    }
+    let img = Arc::new(image::open(path).map_err(|e| format!("{} couldn't be read as a picture: {e}", path.display()))?.to_rgb8());
+    *kept = Some((path.to_path_buf(), img.clone()));
+    Ok(img)
 }
 
 impl Post {
-    /// Does it change nothing? Then there's no work to do.
+    /// Does it change nothing over the picture itself (what's behind it aside)? Then there's no work to do.
     pub fn neutral(&self) -> bool {
-        *self == Post::default()
+        Post { backdrop: Backdrop::Sky, ..self.clone() } == Post::default()
     }
 
     /// Could a person have meant it? A kept file can be damaged or changed by hand.
@@ -166,6 +219,54 @@ fn film(light: Vec3) -> Vec3 {
     (OUT * (grey + (x - grey) * 1.02)).clamp(Vec3::ZERO, Vec3::ONE)
 }
 
+/// The model alone, with how much of each pixel it covers: `light` was made with the open sky left black (`Light::behind`),
+/// so a pixel the sky half covers has half the model's light, which is made whole again before the film curve bends it.
+pub fn cut_out(light: &[Vec3], sky: &[f32], width: u32, height: u32, exposure: Vec3, post: &Post) -> RgbaImage {
+    let (w, h) = (width as usize, height as usize);
+    let mut hdr: Vec<Vec3> = light.iter().map(|l| *l * exposure).collect();
+    if post.bloom > 0.0 {
+        bloom(&mut hdr, w, h, post.bloom);
+    }
+    let con = post.contrast;
+    let px = hdr.iter().zip(sky).flat_map(|(l, s)| {
+        let covered = (1.0 - s).clamp(0.0, 1.0);
+        let c = if covered > 0.004 { *l / covered } else { Vec3::ZERO };
+        let c = if con != 0.0 { contrasted(film(c), con) } else { film(c) };
+        [c.x, c.y, c.z, covered].map(|v| (v * 255.0 + 0.5) as u8)
+    });
+    RgbaImage::from_raw(width, height, px.collect()).unwrap_or_else(|| RgbaImage::new(width, height))
+}
+
+/// A cut-out laid over what's behind it. See-through shows as a grey check, as picture programs do.
+pub fn behind(cut: &RgbaImage, back: &Backdrop) -> RgbImage {
+    let (w, h) = cut.dimensions();
+    let photo = match back {
+        Backdrop::Photo(p) => photo(p).ok().map(|p| cover(&p, w, h)),
+        _ => None,
+    };
+    RgbImage::from_fn(w, h, |x, y| {
+        let under = match (back, &photo) {
+            (_, Some(p)) => p.get_pixel(x, y).0,
+            (Backdrop::Colour(c), _) => *c,
+            // (a photo that can't be read is a plain grey, as a colour would be)
+            (Backdrop::Photo(_), None) => [128; 3],
+            _ => if (x / 8 + y / 8) % 2 == 0 { [204; 3] } else { [255; 3] },
+        };
+        let Rgba([r, g, b, a]) = *cut.get_pixel(x, y);
+        let mix = |top: u8, bottom: u8| ((top as u32 * a as u32 + bottom as u32 * (255 - a as u32) + 127) / 255) as u8;
+        Rgb([mix(r, under[0]), mix(g, under[1]), mix(b, under[2])])
+    })
+}
+
+/// `p` made `w` by `h`, filling it: what's over on the longer side is cut off evenly.
+fn cover(p: &RgbImage, w: u32, h: u32) -> RgbImage {
+    let (pw, ph) = (p.width().max(1) as f32, p.height().max(1) as f32);
+    let k = (w as f32 / pw).max(h as f32 / ph);
+    let (cw, ch) = (((w as f32 / k).round() as u32).clamp(1, p.width().max(1)), ((h as f32 / k).round() as u32).clamp(1, p.height().max(1)));
+    let part = image::imageops::crop_imm(p, (p.width() - cw) / 2, (p.height() - ch) / 2, cw, ch).to_image();
+    image::imageops::resize(&part, w, h, image::imageops::FilterType::Triangle)
+}
+
 pub fn picture(light: &[Vec3], width: u32, height: u32, exposure: Vec3, post: &Post) -> RgbImage {
     let (w, h) = (width as usize, height as usize);
     let mut hdr: Vec<Vec3> = light.iter().map(|l| *l * exposure).collect();
@@ -224,6 +325,39 @@ mod tests {
         let mut flat = vec![Vec3::splat(0.2); w * h];
         bloom(&mut flat, w, h, 1.0);
         assert!(flat.iter().all(|c| (c.x - 0.2).abs() < 1e-4));
+    }
+
+    #[test]
+    fn what_is_behind_shows_only_where_the_sky_was() {
+        // a model pixel, a sky one, and an edge the sky half covers (its light is half the model's: the sky was left black)
+        let (light, sky) = (vec![Vec3::splat(0.3), Vec3::ZERO, Vec3::splat(0.15)], vec![0.0, 1.0, 0.5]);
+        let cut = cut_out(&light, &sky, 3, 1, Vec3::ONE, &Post::default());
+        assert_eq!([cut.get_pixel(0, 0)[3], cut.get_pixel(1, 0)[3], cut.get_pixel(2, 0)[3]], [255, 0, 128]);
+        // the edge is the model's own colour, made whole, not darkened by the black
+        assert_eq!(cut.get_pixel(2, 0).0[..3], cut.get_pixel(0, 0).0[..3]);
+        let red = behind(&cut, &Backdrop::Colour([255, 0, 0]));
+        assert_eq!(red.get_pixel(1, 0).0, [255, 0, 0]);
+        assert_eq!(red.get_pixel(0, 0).0, cut.get_pixel(0, 0).0[..3]);
+        let edge = red.get_pixel(2, 0).0;
+        assert!(edge[0] > cut.get_pixel(0, 0)[0] && edge[1] < cut.get_pixel(0, 0)[1]);
+    }
+
+    #[test]
+    fn a_backdrop_is_read_from_words() {
+        assert_eq!(Backdrop::parse("clear"), Ok(Backdrop::Clear));
+        assert_eq!(Backdrop::parse("Sky"), Ok(Backdrop::Sky));
+        assert_eq!(Backdrop::parse("#ff8000"), Ok(Backdrop::Colour([255, 128, 0])));
+        assert!(Backdrop::parse("/no/such/picture.jpg").unwrap_err().contains("couldn't be read"));
+        // what's behind isn't part of the look: it doesn't stop the look being neutral
+        assert!(Post { backdrop: Backdrop::Clear, ..Default::default() }.neutral());
+    }
+
+    #[test]
+    fn a_photo_fills_the_frame_from_its_middle() {
+        let wide = RgbImage::from_fn(40, 10, |x, _| if (15..25).contains(&x) { Rgb([0, 0, 255]) } else { Rgb([255, 255, 255]) });
+        let square = cover(&wide, 10, 10);
+        assert_eq!(square.dimensions(), (10, 10));
+        assert!(square.pixels().all(|p| p.0[2] > 200 && p.0[0] < 60), "only the blue middle is left");
     }
 
     #[test]

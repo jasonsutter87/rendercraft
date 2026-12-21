@@ -1,6 +1,7 @@
 //! The page of controls: view, time of day, size and quality.
 
-use crate::{codec, film, place, sun};
+use crate::{codec, film, look, place, sun};
+use crate::look::{Backdrop, Post};
 use crate::studio::Ask;
 use crate::style::{self, button, colours, heading, hint, strong, WIDE};
 use eframe::egui::{self, Align, Layout, RichText};
@@ -69,6 +70,7 @@ impl App {
         self.time_of_day(ui);
         self.weather_controls(ui);
         self.look_controls(ui);
+        self.backdrop_controls(ui);
         self.live_controls(ui);
         self.output(ui);
     }
@@ -113,7 +115,58 @@ impl App {
             self.touch(true);
         }
         if !self.post.neutral() && style::says(button(ui, None, "Reset the look", false, Some(WIDE)), "Warmth, contrast and bloom back to the middle").clicked() {
-            self.post = Default::default();
+            // (what's behind the model isn't part of the look)
+            self.post = Post { backdrop: self.post.backdrop.clone(), ..Default::default() };
+            self.touch(false);
+        }
+    }
+
+    /// What's behind the model where the camera sees open sky: the sky, nothing (for a see-through .png), a colour, or a photo.
+    fn backdrop_controls(&mut self, ui: &mut egui::Ui) {
+        heading(ui, "Behind the model");
+        ui.add_space(2.0);
+        let was = self.post.backdrop.clone();
+        let mut back = was.clone();
+        let kind = |b: &Backdrop| match b {
+            Backdrop::Sky => "The sky",
+            Backdrop::Clear => "Nothing (see-through)",
+            Backdrop::Colour(_) => "A colour",
+            Backdrop::Photo(_) => "A picture",
+        };
+        plain_row(ui, "Behind", |ui| {
+            let r = egui::ComboBox::from_id_salt("backdrop").width(170.0).selected_text(kind(&back)).show_ui(ui, |ui| {
+                for b in [Backdrop::Sky, Backdrop::Clear, Backdrop::Colour([255; 3])] {
+                    let on = std::mem::discriminant(&b) == std::mem::discriminant(&back);
+                    if ui.selectable_label(on, kind(&b)).clicked() && !on {
+                        back = b;
+                    }
+                }
+                if ui.selectable_label(matches!(back, Backdrop::Photo(_)), "A picture…").clicked() {
+                    if let Some(p) = rfd::FileDialog::new().add_filter("Pictures", &["png", "jpg", "jpeg"]).pick_file() {
+                        match look::photo(&p) {
+                            Ok(_) => back = Backdrop::Photo(p),
+                            Err(e) => self.note = Some(super::Note::Trouble(e)),
+                        }
+                    }
+                }
+            });
+            style::says(r.response, "What shows where the sky would be. The sky still lights the scene, and is still seen in reflections and through windows.");
+        });
+        match &mut back {
+            Backdrop::Colour(c) => {
+                plain_row(ui, "Colour", |ui| {
+                    ui.color_edit_button_srgb(c);
+                });
+            }
+            Backdrop::Photo(p) => hint(ui, &format!("{} fills the picture.", p.file_name().unwrap_or_default().to_string_lossy())),
+            Backdrop::Clear => hint(ui, "Save the picture as a .png to keep it see-through."),
+            Backdrop::Sky => {}
+        }
+        if !back.is_sky() {
+            hint(ui, "Films and 360° panoramas keep the sky.");
+        }
+        if back != was {
+            self.post.backdrop = back;
             self.touch(false);
         }
     }

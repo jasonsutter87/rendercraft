@@ -178,11 +178,14 @@ pub struct Light {
     /// lit by the model's own picture of the sky, if it brought one (an HDRI): it then stands in for the sky, the sun
     /// and the weather here. Off, the sky is drawn here as if there were none.
     pub map: bool,
+    /// open sky the camera looks straight at comes out black, and is said to be sky (`Sums::open_sky`), for something
+    /// else to go behind the model; it still lights the scene and shows in reflections and through windows
+    pub behind: bool,
 }
 
 impl Default for Light {
     fn default() -> Self {
-        Light { sun: Vec3::new(0.4, -0.6, 0.7).normalize(), sun_strength: Vec3::new(1.0, 0.92, 0.82) * 6.0, sun_size: 1.0, sky: 1.0, air: 600.0, lamps: true, haze: 0.0, dark: 0.0, clouds: 0.0, grey: 0.0, map: true }
+        Light { sun: Vec3::new(0.4, -0.6, 0.7).normalize(), sun_strength: Vec3::new(1.0, 0.92, 0.82) * 6.0, sun_size: 1.0, sky: 1.0, air: 600.0, lamps: true, haze: 0.0, dark: 0.0, clouds: 0.0, grey: 0.0, map: true, behind: false }
     }
 }
 

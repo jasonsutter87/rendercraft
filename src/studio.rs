@@ -5,9 +5,9 @@ use crate::film::Film;
 use crate::setup::Setup;
 use crate::steady::{Seen, Steady};
 use crate::{build, look, model, rooms, sun, surfaces, video};
-use anyhow::{bail, Result};
+use anyhow::{bail, ensure, Result};
 use glam::{DVec3, Vec3};
-use image::RgbImage;
+use image::{RgbImage, RgbaImage};
 use sketchcraft::render::{camera_for, CameraSpec, RenderOpts};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
@@ -138,9 +138,29 @@ pub struct Metered {
 
 /// The picture so far. `gain`: 2 is twice as bright as it would be. `post`: the finishing touches.
 pub fn develop(sums: &Sums, gain: f32, dark: f32, by: Option<Metered>, post: &look::Post) -> RgbImage {
+    if !post.backdrop.is_sky() {
+        return look::behind(&cut_out(sums, gain, dark, by, post), &post.backdrop);
+    }
     let clean = sums.clean();
     let by = by.unwrap_or_else(|| look_at(&clean, sums, dark));
     look::picture(&clean, sums.width, sums.height, by.white * by.exposure * gain * post.tint(), post)
+}
+
+/// The model alone, see-through where the sky was (drawn with `Light::behind`).
+pub fn cut_out(sums: &Sums, gain: f32, dark: f32, by: Option<Metered>, post: &look::Post) -> RgbaImage {
+    let clean = sums.clean();
+    let by = by.unwrap_or_else(|| look_at(&clean, sums, dark));
+    look::cut_out(&clean, &sums.open_sky(), sums.width, sums.height, by.white * by.exposure * gain * post.tint(), post)
+}
+
+/// Saves a picture; one with nothing behind it keeps its see-through parts, so has to be a .png.
+#[allow(clippy::too_many_arguments)]
+pub fn keep(sums: &Sums, gain: f32, dark: f32, by: Option<Metered>, post: &look::Post, picture: &RgbImage, to: &Path, replace: bool) -> Result<()> {
+    if post.backdrop == look::Backdrop::Clear {
+        ensure!(is_kind(to, &["png"]), "a picture with nothing behind it has to be a .png, to keep what's see-through");
+        return crate::safe::see_through(&cut_out(sums, gain, dark, by, post), to, replace);
+    }
+    crate::safe::picture(picture, to, replace)
 }
 
 fn look_at(clean: &[Vec3], sums: &Sums, dark: f32) -> Metered {
@@ -187,6 +207,12 @@ pub struct Wish {
 
 /// One picture, all at once.
 pub fn still(card: &Card, stage: &Stage, camera: &Camera, setup: &Setup, ceiling: bool, size: [u32; 2], samples: u32) -> Result<RgbImage> {
+    still_kept(card, stage, camera, setup, ceiling, size, samples, None)
+}
+
+/// One picture, all at once, saved to `to` (writing over what's there if it may) if it's said.
+#[allow(clippy::too_many_arguments)]
+pub fn still_kept(card: &Card, stage: &Stage, camera: &Camera, setup: &Setup, ceiling: bool, size: [u32; 2], samples: u32, to: Option<(&Path, bool)>) -> Result<RgbImage> {
     let (scene, up) = stage.seen(camera, ceiling);
     let light = setup.light();
     card.recoat(up, scene, &setup.coats)?;
@@ -195,14 +221,20 @@ pub fn still(card: &Card, stage: &Stage, camera: &Camera, setup: &Setup, ceiling
     card.relight(up, scene, &setup.dials)?;
     let mut job = card.start(up, camera, &light, &shot(size, by.exposure / setup.dials.loudest()))?;
     job.add(samples)?;
-    Ok(develop(&job.sums()?, setup.brighter.exp2(), light.dark, Some(by), &setup.post))
+    let sums = job.sums()?;
+    let picture = develop(&sums, setup.brighter.exp2(), light.dark, Some(by), &setup.post);
+    if let Some((to, replace)) = to {
+        keep(&sums, setup.brighter.exp2(), light.dark, Some(by), &setup.post, &picture, to, replace)?;
+    }
+    Ok(picture)
 }
 
 /// A 360 panorama from where the camera stands: a 2:1 equirectangular picture of all around, so many pixels tall.
 pub fn panorama(card: &Card, stage: &Stage, camera: &Camera, setup: &Setup, height: u32, samples: u32) -> Result<RgbImage> {
     let size = [height * 2, height];
     let (scene, up) = stage.seen(camera, true);
-    let light = setup.light();
+    // (a panorama is all around: it keeps its sky)
+    let light = Light { behind: false, ..setup.light() };
     card.recoat(up, scene, &setup.coats)?;
     card.relight(up, scene, &Dials::default())?;
     // meter across the whole sphere, not just the forward view
@@ -214,13 +246,13 @@ pub fn panorama(card: &Card, stage: &Stage, camera: &Camera, setup: &Setup, heig
     card.relight(up, scene, &setup.dials)?;
     let mut job = card.start(up, camera, &light, &pano(size[0], size[1], 12.0 / (by.exposure / setup.dials.loudest())))?;
     job.add(samples)?;
-    Ok(develop(&job.sums()?, setup.brighter.exp2(), light.dark, Some(by), &setup.post))
+    Ok(develop(&job.sums()?, setup.brighter.exp2(), light.dark, Some(by), &look::Post { backdrop: look::Backdrop::Sky, ..setup.post.clone() }))
 }
 
 /// Renders a panorama a few samples at a time, saying how far it's come, and writes the web page. `on(done)` returns false to stop.
 fn save_pano(card: &Card, stage: &Stage, pan: &Pan, mut on: impl FnMut(u32) -> bool) -> Result<bool> {
     let (scene, up) = stage.seen(&pan.camera, pan.ceiling);
-    let light = pan.setup.light();
+    let light = Light { behind: false, ..pan.setup.light() };
     card.recoat(up, scene, &pan.setup.coats)?;
     card.relight(up, scene, &Dials::default())?;
     let pano = |w: u32, h: u32, cap: f32| Shot { width: w, height: h, bounces: BOUNCES, cap, seed: 1, time: 0.0, pano: true };
@@ -239,7 +271,7 @@ fn save_pano(card: &Card, stage: &Stage, pan: &Pan, mut on: impl FnMut(u32) -> b
             return Ok(false);
         }
     }
-    let img = develop(&job.sums()?, pan.setup.brighter.exp2(), light.dark, Some(by), &pan.setup.post);
+    let img = develop(&job.sums()?, pan.setup.brighter.exp2(), light.dark, Some(by), &look::Post { backdrop: look::Backdrop::Sky, ..pan.setup.post.clone() });
     crate::pano::save(&img, &pan.to)?;
     Ok(true)
 }
@@ -357,7 +389,8 @@ pub fn shoot(card: &Card, stage: &Stage, take: &Take, mut say: impl FnMut(u32, u
             let (scene, up) = stage.seen(&f.camera, take.ceiling);
             card.recoat(up, scene, &f.setup.coats)?;
             card.relight(up, scene, &f.setup.dials)?;
-            let (by, light) = (exposed_at(&seen, t), f.setup.light());
+            // (films keep the sky: what's behind a still picture isn't made for each frame of one)
+            let (by, light) = (exposed_at(&seen, t), Light { behind: false, ..f.setup.light() });
             let mut job = card.start(up, &f.camera, &light, &Shot { seed: i + 1, time: t, ..shot(take.size, by.exposure / f.setup.dials.loudest()) })?;
             for s in 0..take.samples {
                 job.add(1)?;
@@ -688,10 +721,12 @@ fn draw(card: &Card, stage: &Stage, w: &Wish, seen: &mut usize, asks: &Receiver<
         }
         // (the picture on the screen can be given a time to stop at, though it hasn't got all its samples)
         let late = w.save.is_none() && !last && w.seconds.is_some_and(|s| began.elapsed().as_secs_f32() >= s);
-        let picture = develop(&job.sums()?, w.gain, w.light.dark, (!last || changed).then_some(by), &w.post);
+        let sums = job.sums()?;
+        let metered = (!last || changed).then_some(by);
+        let picture = develop(&sums, w.gain, w.light.dark, metered, &w.post);
         if let (true, Some(to)) = (last, &w.save) {
             // (the window has asked, if there was one)
-            crate::safe::picture(&picture, to, true)?;
+            keep(&sums, w.gain, w.light.dark, metered, &w.post, &picture, to, true)?;
         }
         let far = shown_fraction(done, w.samples, began.elapsed().as_secs_f32(), w.seconds.filter(|_| w.save.is_none()), late);
         if !tell(Tell::Drawn(picture, w.camera.clone(), far)) {
@@ -973,7 +1008,7 @@ mod tests {
         let stage = Stage::open(&card, Path::new("scene/room.sketchcraft"), None).unwrap();
         let camera = stage.views[0].1.clone();
         let base = Setup { sun: [250.0, 30.0], lamps: true, ..Default::default() };
-        let warm = Setup { post: look::Post { warmth: 0.6, contrast: 0.35, bloom: 0.6 }, ..base.clone() };
+        let warm = Setup { post: look::Post { warmth: 0.6, contrast: 0.35, bloom: 0.6, ..Default::default() }, ..base.clone() };
         for (name, setup) in [("look-before", &base), ("look-after", &warm)] {
             let img = still(&card, &stage, &camera, setup, true, [960, 540], 96).unwrap();
             img.save(dir.join(format!("{name}.png"))).unwrap();

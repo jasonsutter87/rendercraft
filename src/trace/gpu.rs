@@ -321,7 +321,8 @@ impl Card {
         let right = fwd.cross(if fwd.cross(Vec3::Z).length() < 1e-3 { Vec3::Y } else { Vec3::Z }).normalize();
         let up_ = right.cross(fwd);
         // (a zero width is the sky drawn here)
-        let sky = if light.map { up.environment.params } else { [0.0; 4] };
+        let mut sky = if light.map { up.environment.params } else { [0.0; 4] };
+        sky[3] = if light.behind { 1.0 } else { 0.0 };
         let fixed = vec![
             v4(camera.eye, if shot.pano { -1.0 } else { (camera.fov.to_radians() * 0.5).tan() }),
             v4(fwd, w as f32 / h as f32),

@@ -12,7 +12,7 @@ struct Params {
   job: vec4u,      // first row, rows, first sample, samples
   lens: vec4f,     // radius, distance in focus, how overcast (0..1), triangles (bits)
   lamps: vec4u,    // how many, and where in `mats`; _; how many of them, the first, are seen themselves
-  env: vec4f,      // width (0 for procedural sky), height, rotation in radians, unused
+  env: vec4f,      // width (0 for procedural sky), height, rotation in radians; w: 1 if open sky seen straight on is left black
 }
 
 @group(0) @binding(0) var<uniform> P: Params;
@@ -523,7 +523,11 @@ fn trace(o0: vec3f, d0: vec3f) -> Path {
         beta *= 1.0 - haze;
       }
     } else {
-      if (step == 0u) { out.missed = 1.0; }
+      if (step == 0u) {
+        out.missed = 1.0;
+        // something else goes behind the model there, later
+        if (P.env.w > 0.5) { break; }
+      }
       var l = sky(d);
       if (first) { out.albedo = min(l, vec3f(1.0)); }
       if (P.env.x > 0.0 && bounce_pdf > 0.0) {

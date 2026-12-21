@@ -83,6 +83,8 @@ struct LightArgs {
     lamps: Option<bool>,
     lights: Vec<LightArg>,
     add_lights: Vec<AddArg>,
+    /// what's behind the model where the sky would be: "sky", "clear", "#rrggbb" or a picture's file
+    backdrop: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -238,7 +240,9 @@ fn setup(stage: &Stage, camera: &Camera, ceiling: bool, a: &LightArgs, real: Opt
         }
         dials.own.push(own);
     }
-    Ok(Setup { sun: [at[0].rem_euclid(360.0), at[1].clamp(sun::NIGHT, 90.0)], brighter: a.brighter.clamp(-8.0, 8.0), haze: a.haze.clamp(0.0, 100.0), lamps: a.lamps.unwrap_or(true), dials, ..Default::default() })
+    let backdrop = a.backdrop.as_deref().map(crate::look::Backdrop::parse).transpose().map_err(anyhow::Error::msg)?.unwrap_or_default();
+    let post = crate::look::Post { backdrop, ..Default::default() };
+    Ok(Setup { sun: [at[0].rem_euclid(360.0), at[1].clamp(sun::NIGHT, 90.0)], brighter: a.brighter.clamp(-8.0, 8.0), haze: a.haze.clamp(0.0, 100.0), lamps: a.lamps.unwrap_or(true), dials, post, ..Default::default() })
 }
 
 /// A path that's the same however it's written.
@@ -480,9 +484,8 @@ impl Session {
             let camera = camera(stage, &a.camera)?;
             let real = real_sun(stage, &a.date, &a.clock)?;
             let setup = setup(stage, &camera, ceiling, &a.light, real)?;
-            let p = studio::still(&s.card, stage, &camera, &setup, ceiling, size(a.size, studio::DEFAULT_SIZE), a.samples.unwrap_or(16).clamp(1, 1024))?;
+            let p = studio::still_kept(&s.card, stage, &camera, &setup, ceiling, size(a.size, studio::DEFAULT_SIZE), a.samples.unwrap_or(16).clamp(1, 1024), a.save_to.as_deref().map(|to| (to, a.replace)))?;
             if let Some(to) = &a.save_to {
-                safe::picture(&p, to, a.replace)?;
                 held(&made).insert(plain(to));
             }
             Ok((p, setup.sun, a.save_to))
@@ -650,6 +653,7 @@ pub fn catalog() -> Value {
         "time": { "type": "string", "enum": ["day", "dusk", "night"] },
         "sun": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2, "description": "degrees clockwise from north, and above the horizon (-4 is dusk, -14 night); if not said, where it looks good" },
         "brighter": number("the whole picture, in stops"),
+        "backdrop": { "type": "string", "description": "what's behind the model where the sky would be (pictures only): \"sky\" (as usual), \"clear\" (see-through; save as .png), a colour \"#rrggbb\", or a picture's file" },
         "haze": number("0 to 100: smoke in the air, which shows beams"),
         "lamps": { "type": "boolean", "description": "false puts out every lamp" },
         "lights": { "type": "array", "description": "changes to the model's own lights", "items": { "type": "object", "required": ["name"], "properties": join(&[&json!({ "name": { "type": "string", "description": "as open_model says" } }), &dial]) } },
