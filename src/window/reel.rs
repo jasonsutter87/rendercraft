@@ -155,7 +155,7 @@ impl App {
         let f = &self.reel.film;
         self.reel.playing.is_none() && self.on_point(track).is_none() && match track {
             Track::Camera => f.camera_at(self.reel.at).is_some_and(|c| c != self.camera),
-            Track::Light => f.light_at(self.reel.at, &self.fixtures()).is_some_and(|s| Setup { names: HashMap::new(), ..s } != Setup { names: HashMap::new(), ..self.setup() }),
+            Track::Light => f.light_at(self.reel.at, &self.fixtures()).is_some_and(|s| Setup { names: HashMap::new(), place: Default::default(), ..s } != Setup { names: HashMap::new(), place: Default::default(), ..self.setup() }),
         }
     }
 

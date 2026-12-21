@@ -1,13 +1,15 @@
 //! The page of controls: view, time of day, size and quality.
 
-use crate::{codec, film, sun};
+use crate::{codec, film, place, sun};
 use crate::studio::Ask;
 use crate::style::{self, button, colours, heading, hint, strong, WIDE};
 use eframe::egui::{self, Align, Layout, RichText};
 use super::{App, EDGE, FILM_QUALITIES, QUALITIES, SIZES};
 use super::desk::{CONTROLS, MOST_SECONDS};
 use super::stage::SAMPLES_AT_REST;
-use super::widgets::{pad, signed, slider};
+use super::widgets::{line_edit, pad, signed, slider, trouble};
+
+const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 /// What the live picture can be stopped at, to pick from.
 const LIVE_SAMPLES: [u32; 7] = [8, 15, 32, 64, 128, SAMPLES_AT_REST, 512];
@@ -179,7 +181,7 @@ impl App {
         if let Some(i) = to {
             (self.camera, self.view) = (self.views[i].1.clone(), Some(i));
             // (it stays the time of day it is)
-            if self.time() == 0 {
+            if self.time() == 0 && !self.place.real {
                 self.find_sun();
             } else {
                 self.touch(false);
@@ -213,15 +215,19 @@ impl App {
         });
     }
 
-    /// Day, dusk or night, where the sun is, and how bright and hazy.
+    /// Day, dusk or night, where the sun is, and how bright and hazy. For a model that's somewhere on Earth, the sun is the
+    /// real one there, at a date and a time of day (SketchCraft #841); Day, Dusk and Night are then times of that day.
     fn time_of_day(&mut self, ui: &mut egui::Ui) {
         ui.add_space(10.0);
+        let spot = self.place.spot();
+        let real = spot.is_some() && self.place.real;
         ui.horizontal(|ui| {
             // (as tall without the button, so nothing moves under the pointer)
             ui.set_min_height(34.0);
             ui.label(RichText::new("Time of day").font(strong(15.0)));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if self.time() == 0 && button(ui, Some(&self.art.sun), "Find a good spot", false, None).clicked() {
+                if (real || self.time() == 0) && style::says(button(ui, Some(&self.art.sun), "Find a good spot", false, None), if real { "Leaves the real sun: the sun goes where it looks good in this view. \"Use the real sun\" brings it back." } else { "Finds a place for the sun that looks good in this view." }).clicked() {
+                    self.place.real = false;
                     self.find_sun();
                 }
             });
@@ -229,14 +235,25 @@ impl App {
         let mut time = self.time();
         if style::choose(ui, &mut time, &TIMES.map(|t| t.0)) {
             self.brighter = 0.0;
-            if time == 0 {
+            if let Some(spot) = spot.filter(|_| real) {
+                let day = self.place.date();
+                self.place.hours = place::times(&spot, day, place::zone(spot.lon, place::local_offset()))[time];
+                self.follow_real();
+                if time > 0 {
+                    self.lamps = true;
+                }
+                self.touch(false);
+            } else if time == 0 {
                 self.find_sun();
             } else {
                 (self.sun[1], self.lamps) = (TIMES[time].1, true);
                 self.touch(false);
             }
         }
+        self.real_sun(ui, spot, real);
         if style::sky(ui, &mut self.sun) {
+            // (moving the sun by hand is leaving the real one)
+            self.place.real = false;
             self.touch(true);
         }
         if slider(ui, "Brightness", &mut self.brighter, -3.0..=3.0, 0.1, signed) {
@@ -247,6 +264,114 @@ impl App {
         }
         if self.roofless && style::row(ui, &self.art.ceiling, "Ceiling", |ui| style::says(style::switch(ui, &mut self.ceiling, "Ceiling"), "This room was drawn without one. From above, you always see in.")).changed() {
             self.touch(false);
+        }
+        self.location_controls(ui);
+    }
+
+    /// Where the sun comes from: the model's place and a date and time, or where it was put by hand.
+    fn real_sun(&mut self, ui: &mut egui::Ui, spot: Option<place::Spot>, real: bool) {
+        let Some(spot) = spot else {
+            ui.horizontal_wrapped(|ui| {
+                hint(ui, "No location set.");
+                if style::says(button(ui, None, "Set location…", false, None), "Say where the model is, and the sun is the real one there, at the time you choose.").clicked() {
+                    self.loc_open = Some(true);
+                }
+            });
+            return;
+        };
+        if !real {
+            ui.horizontal_wrapped(|ui| {
+                hint(ui, "The sun is where it was put.");
+                if style::says(button(ui, None, "Use the real sun", false, None), format!("The sun for {}, at the date and time below.", spot.said())).clicked() {
+                    self.place.real = true;
+                    self.follow_real();
+                    self.touch(false);
+                }
+            });
+            return;
+        }
+        let from = if self.place.own.is_some() { "set here" } else { "from the model" };
+        let r = ui.add(egui::Label::new(RichText::new(format!("Sun for {} ({from})", spot.said())).color(colours(ui).muted)).wrap());
+        style::aloud(ui, &r);
+        let (mut day, mut moved) = (self.place.date(), false);
+        ui.horizontal(|ui| {
+            ui.label("Date");
+            moved |= ui.add(egui::DragValue::new(&mut day.day).range(1..=place::days_in(day.year, day.month))).changed();
+            let mut month = day.month as usize - 1;
+            moved |= egui::ComboBox::from_id_salt("month").width(64.0).selected_text(MONTHS[month]).show_index(ui, &mut month, 12, |i| MONTHS[i]).changed();
+            day.month = month as u32 + 1;
+            moved |= ui.add(egui::DragValue::new(&mut day.year).range(1900..=2100)).changed();
+            if self.place.date.is_some() && style::says(button(ui, None, "Today", false, None), "Back to today's date.").clicked() {
+                (self.place.date, moved) = (None, true);
+                day = self.place.date();
+            }
+        });
+        if moved {
+            day.day = day.day.min(place::days_in(day.year, day.month));
+            self.place.date = Some(day);
+        }
+        moved |= slider(ui, "Time", &mut self.place.hours, 0.0..=23.99, 1.0 / 12.0, place::clock);
+        if moved {
+            self.follow_real();
+            self.touch(true);
+        }
+    }
+
+    /// Setting where the model is, here: the file it came from is never written to.
+    fn location_controls(&mut self, ui: &mut egui::Ui) {
+        let open = self.loc_open.take();
+        egui::CollapsingHeader::new("Location").id_salt("location").open(open).show(ui, |ui| {
+            let said = match (self.place.own, self.place.file) {
+                (Some(_), Some(_)) => "Set here, in place of the one the model has. The model's file isn't changed.",
+                (Some(_), None) => "Set here. The model's file isn't changed.",
+                (None, Some(_)) => "This is the model's own location. Set another here if you like.",
+                (None, None) => "The model doesn't say where it is. Say where, and the sun is the real one there.",
+            };
+            hint(ui, said);
+            ui.add_space(2.0);
+            let mut enter = false;
+            for (text, name, what) in [(&mut self.loc.0, "Latitude", "Latitude, like -23.5614 (or paste \"latitude, longitude\" here)"), (&mut self.loc.1, "Longitude", "Longitude, like -46.6559")] {
+                let r = ui.add(line_edit(text).hint_text(what));
+                ui.ctx().accesskit_node_builder(r.id, |n| n.set_label(name));
+                enter |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            }
+            let turned = slider(ui, "North", &mut self.loc.2, 0.0..=359.0, 1.0, |v| format!("{v:.0}°"));
+            hint(ui, "North: how far true north is turned clockwise from the model's Y (green) axis, seen from above. 0 means Y points north.");
+            ui.horizontal_wrapped(|ui| {
+                let set = style::says(button(ui, None, "Set location", false, None), "The sun is the real one for this place. Latitude and longitude are in degrees; west and south are minus.").clicked();
+                if set || enter || (turned && place::parse(&self.loc.0, &self.loc.1).is_ok()) {
+                    self.apply_location();
+                }
+                if self.place.own.is_some() {
+                    let (name, says) = if self.place.file.is_some() { ("Use the model's location", "Goes back to where the model says it is.") } else { ("Clear the location", "The model is then without a location, as it came.") };
+                    if style::says(button(ui, None, name, false, None), says).clicked() {
+                        self.place.clear();
+                        self.sync_place();
+                        self.touch(false);
+                    }
+                }
+            });
+            if let Some(e) = self.loc_error.clone() {
+                trouble(ui, &self.art, &e);
+            }
+            hint(ui, "There's no map here: type or paste the numbers. SketchCraft can show them for a place.");
+        });
+    }
+
+    /// The boxes say where the model is.
+    fn apply_location(&mut self) {
+        match place::parse(&self.loc.0, &self.loc.1) {
+            Err(e) => self.loc_error = Some(e),
+            Ok((lat, lon)) => {
+                let spot = place::Spot { lat, lon, north: sketchcraft::geo::norm_north(f64::from(self.loc.2)) };
+                if self.place.spot() == Some(spot) {
+                    self.place.real = true;
+                } else {
+                    self.place.set(spot);
+                }
+                self.sync_place();
+                self.touch(false);
+            }
         }
     }
 
@@ -314,5 +439,35 @@ mod tests {
         assert!(all.windows(2).all(|w| w[0] <= w[1]));
         // the moon is up
         assert!(night.sun.z > 0.5);
+    }
+
+    /// Setting a place by hand: the boxes are read, the sun goes to the real one, and what's wrong is said.
+    #[test]
+    fn a_place_set_by_hand_is_the_real_sun_and_a_mistake_is_said() {
+        if crate::trace::Card::open().is_err() {
+            return println!("no graphics card here: not tested");
+        }
+        let ctx = egui::Context::default();
+        let (tx, told) = std::sync::mpsc::channel();
+        let mut app = App::new(&ctx, crate::studio::start(move |t| tx.send(t).is_ok()), told);
+        let free = app.sun;
+        app.loc = ("91".into(), "0".into(), 0.0);
+        app.apply_location();
+        assert!(app.loc_error.as_deref().is_some_and(|e| e.contains("Latitude")) && app.place.spot().is_none() && app.sun == free);
+        // a pasted pair in either box, and north turned by 15
+        app.loc = ("-23.5614, -46.6559".into(), String::new(), 15.0);
+        app.place.date = Some(place::Date { year: 2026, month: 6, day: 21 });
+        app.apply_location();
+        assert!(app.loc_error.is_none() && app.place.real && app.loc.0 == "-23.5614" && app.loc.1 == "-46.6559");
+        let spot = place::Spot { lat: -23.5614, lon: -46.6559, north: 15.0 };
+        assert_eq!(app.place.own, Some(spot));
+        assert_eq!(app.sun, place::sun_at(&spot, app.place.date(), 13.0, place::zone(spot.lon, place::local_offset())));
+        // a later time of day moves it; clearing it goes back to a model that doesn't say
+        app.place.hours = 17.0;
+        app.follow_real();
+        assert_ne!(app.sun, place::sun_at(&spot, app.place.date(), 13.0, place::zone(spot.lon, place::local_offset())));
+        app.place.clear();
+        app.sync_place();
+        assert!(app.place.spot().is_none() && app.loc.0.is_empty());
     }
 }
