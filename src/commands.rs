@@ -1,0 +1,835 @@
+//! The commands: everything RenderCraft can be asked to do without a window, as JSON like `{"cmd": "open_model", "model": "room.sketchcraft"}`.
+//! One `Command`, one `Session::run`. The assistant's tools (`mcp`), `rendercraft run script.jsonl` and (later) plugins are all
+//! thin ways of reaching it, so what one can do, all can.
+
+use crate::film::{self, Film, MOVES};
+use crate::setup::Setup;
+use crate::studio::{self, Stage, Take};
+use crate::trace::{Camera, Card, Dial, Dials, Own, Scene, MOST_OWN};
+use crate::{place, safe, sun, window};
+use anyhow::{bail, ensure, Context, Result};
+use glam::Vec3;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+#[derive(Deserialize, Clone, Default)]
+#[serde(default)]
+struct CameraArgs {
+    view: Option<String>,
+    eye: Option<[f32; 3]>,
+    target: Option<[f32; 3]>,
+    fov: Option<f32>,
+}
+
+#[derive(Deserialize, Clone, Default)]
+#[serde(default, deny_unknown_fields)]
+struct LightArg {
+    name: String,
+    on: Option<bool>,
+    brightness: Option<f32>,
+    kelvin: Option<f32>,
+    colour: Option<String>,
+    beam: Option<f32>,
+    aim: Option<[f32; 3]>,
+}
+
+#[derive(Deserialize, Clone, Copy, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum Kind {
+    Bulb,
+    Spotlight,
+    Panel,
+}
+
+#[derive(Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+struct AddArg {
+    kind: Kind,
+    at: [f32; 3],
+    #[serde(default)]
+    name: String,
+    aim: Option<[f32; 3]>,
+    size: Option<f32>,
+    width: Option<f32>,
+    height: Option<f32>,
+    on: Option<bool>,
+    brightness: Option<f32>,
+    kelvin: Option<f32>,
+    colour: Option<String>,
+    beam: Option<f32>,
+}
+
+#[derive(Deserialize, Clone, Copy, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum Time {
+    Day,
+    Dusk,
+    Night,
+}
+
+#[derive(Deserialize, Clone, Default)]
+#[serde(default)]
+struct LightArgs {
+    time: Option<Time>,
+    sun: Option<[f32; 2]>,
+    brighter: f32,
+    haze: f32,
+    lamps: Option<bool>,
+    lights: Vec<LightArg>,
+    add_lights: Vec<AddArg>,
+}
+
+#[derive(Deserialize)]
+pub struct PictureArgs {
+    model: PathBuf,
+    #[serde(flatten)]
+    camera: CameraArgs,
+    #[serde(flatten)]
+    light: LightArgs,
+    ceiling: Option<bool>,
+    /// the real sun at the place the model says it is: the day ("2026-06-21", today if not said) and the time ("15:30", 13:00)
+    date: Option<String>,
+    clock: Option<String>,
+    size: Option<[u32; 2]>,
+    samples: Option<u32>,
+    save_to: Option<PathBuf>,
+    #[serde(default)]
+    replace: bool,
+    /// send the picture back in the answer too (small, as a jpeg)
+    #[serde(default)]
+    image: bool,
+}
+
+#[derive(Deserialize)]
+pub struct FilmArgs {
+    #[serde(flatten)]
+    shot: PictureArgs,
+    seconds: Option<f32>,
+    #[serde(rename = "move")]
+    how: Option<String>,
+    #[serde(default)]
+    day: bool,
+    /// how it starts and stops: smooth (if not said), soft or even
+    ease: Option<String>,
+    /// pictures a second in an .mp4: 24 (if not said), 30 or 60
+    fps: Option<f32>,
+    #[serde(default)]
+    camera_points: Vec<CameraPoint>,
+    #[serde(default)]
+    light_points: Vec<LightPoint>,
+    /// pack an .mp4 as AV1 instead of H.264
+    #[serde(default)]
+    av1: bool,
+}
+
+#[derive(Deserialize)]
+struct CameraPoint {
+    at: f32,
+    #[serde(flatten)]
+    camera: CameraArgs,
+}
+
+#[derive(Deserialize)]
+struct LightPoint {
+    at: f32,
+    #[serde(flatten)]
+    light: LightArgs,
+}
+
+fn seen<'a>(stage: &'a Stage, c: &Camera, ceiling: bool) -> &'a Scene {
+    stage.seen(c, ceiling).0
+}
+
+fn camera(stage: &Stage, a: &CameraArgs) -> Result<Camera> {
+    let mut c = match &a.view {
+        Some(v) => stage.views.iter().find(|x| x.0.eq_ignore_ascii_case(v)).with_context(|| format!("there is no view called \"{v}\"; there is: {}", names(stage.views.iter().map(|v| v.0.as_str()))))?.1.clone(),
+        None => stage.views[0].1.clone(),
+    };
+    ensure!(a.eye.iter().chain(&a.target).flatten().all(|v| v.is_finite()), "a place has to be three numbers");
+    c.eye = a.eye.map_or(c.eye, Vec3::from);
+    c.target = a.target.map_or(c.target, Vec3::from);
+    c.fov = a.fov.unwrap_or(c.fov).clamp(5.0, 120.0);
+    ensure!(c.eye.distance(c.target) > 1e-3, "the camera is where it's looking: eye and target have to differ");
+    Ok(c)
+}
+
+fn names<'a>(of: impl Iterator<Item = &'a str>) -> String {
+    let all: Vec<&str> = of.collect();
+    if all.is_empty() { "none".into() } else { all.join(", ") }
+}
+
+fn colour(text: &str) -> Result<Vec3> {
+    let hex = text.trim_start_matches('#');
+    let n = u32::from_str_radix(hex, 16).ok().filter(|_| hex.len() == 6).with_context(|| format!("a colour is like #ff8800, not \"{text}\""))?;
+    Ok(window::linear([(n >> 16) as u8, (n >> 8) as u8, n as u8]))
+}
+
+impl LightArg {
+    fn over(&self, d: Dial) -> Result<Dial> {
+        Ok(Dial {
+            on: self.on.unwrap_or(d.on),
+            stops: self.brightness.unwrap_or(d.stops).clamp(-8.0, 8.0),
+            kelvin: self.kelvin.unwrap_or(d.kelvin).clamp(1000.0, 12_000.0),
+            colour: match &self.colour {
+                Some(c) => Some(colour(c)?),
+                None if self.kelvin.is_some() => None,
+                None => d.colour,
+            },
+            beam: self.beam.map(|b| b.clamp(5.0, 170.0)).or(d.beam),
+            aim: self.aim.map(Vec3::from).or(d.aim),
+        })
+    }
+}
+
+/// The sun for a date and a time of day at the model's place; nothing if neither was asked for, and a plain refusal if there's
+/// no place to have a real sun at.
+fn real_sun(stage: &Stage, date: &Option<String>, clock: &Option<String>) -> Result<Option<[f32; 2]>> {
+    if date.is_none() && clock.is_none() {
+        return Ok(None);
+    }
+    let day = date.as_deref().map(place::Date::parse).transpose().map_err(anyhow::Error::msg)?;
+    let hours = clock.as_deref().map(place::parse_time).transpose().map_err(anyhow::Error::msg)?;
+    let Some(spot) = stage.location else {
+        bail!("this model doesn't say where it is, so there is no real sun for a date and clock time: give sun, or time (day, dusk or night), or set a location in SketchCraft and save it again")
+    };
+    Ok(place::Place { file: Some(spot), ..Default::default() }.sun_on(day, hours, place::local_offset()))
+}
+
+fn setup(stage: &Stage, camera: &Camera, ceiling: bool, a: &LightArgs, real: Option<[f32; 2]>) -> Result<Setup> {
+    let scene = seen(stage, camera, ceiling);
+    let mut at = sun::where_is(sun::place(scene, camera, studio::ASPECT).sun);
+    at[1] = match a.time {
+        Some(Time::Dusk) => sun::DUSK,
+        Some(Time::Night) => sun::NIGHT,
+        _ => at[1],
+    };
+    // (said outright, then the real sun, then the time of day)
+    let at = a.sun.or(real).unwrap_or(at);
+    ensure!(at.iter().all(|v| v.is_finite()), "the sun's direction and height are two numbers of degrees");
+    let mut dials = Dials::default();
+    for l in &a.lights {
+        let of: Vec<_> = scene.fixtures.iter().filter(|f| f.name.eq_ignore_ascii_case(&l.name)).collect();
+        ensure!(!of.is_empty(), "there is no light called \"{}\" in this model; there is: {}", l.name, names(scene.fixtures.iter().map(|f| f.name.as_str())));
+        for f in of {
+            dials.set.insert(f.key, l.over(Dial::default())?);
+        }
+    }
+    ensure!(a.add_lights.len() <= MOST_OWN, "not more than {MOST_OWN} lights can be added");
+    for (i, l) in a.add_lights.iter().enumerate() {
+        let of = LightArg { name: String::new(), on: l.on, brightness: l.brightness, kelvin: l.kelvin, colour: l.colour.clone(), beam: if l.kind == Kind::Spotlight { l.beam.or(Some(40.0)) } else { l.beam }, aim: l.aim };
+        let at = Vec3::from(l.at);
+        let toward = (l.aim.map_or(at - Vec3::Z, Vec3::from) - at).normalize_or(-Vec3::Z);
+        let mut own = Own { name: l.name.clone(), id: i as u64 + 1, ..Own::new(at, of.over(Dial { aim: Some(at - Vec3::Z), ..Dial::default() })?) };
+        if let Some(s) = l.size {
+            own.radius = (s * 0.5).clamp(0.005, 2.0);
+        }
+        if l.kind == Kind::Panel {
+            let [u, v] = window::along(toward);
+            let half = |s: Option<f32>| s.unwrap_or(0.6).clamp(0.02, 50.0) * 0.5;
+            own.panel = Some([u * half(l.width), v * half(l.height)]);
+            own.dial.beam = None;
+        }
+        dials.own.push(own);
+    }
+    Ok(Setup { sun: [at[0].rem_euclid(360.0), at[1].clamp(sun::NIGHT, 90.0)], brighter: a.brighter.clamp(-8.0, 8.0), haze: a.haze.clamp(0.0, 100.0), lamps: a.lamps.unwrap_or(true), dials, ..Default::default() })
+}
+
+/// A path that's the same however it's written.
+pub fn plain(to: &Path) -> PathBuf {
+    let folder = to.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    folder.canonicalize().unwrap_or_else(|_| folder.into()).join(to.file_name().unwrap_or_default())
+}
+
+/// Only what it makes, and over nothing but what was made here before (`made`): the names in a model
+/// from a stranger are read to the assistant too, and could talk it into anything.
+pub fn may_write(to: &Path, kinds: &[&str], replace: bool, made: &HashSet<PathBuf>) -> Result<()> {
+    ensure!(studio::is_kind(to, kinds), "save_to has to end in .{}", kinds.join(" or ."));
+    let at = plain(to);
+    ensure!(at.parent().is_some_and(Path::is_dir), "there is no folder {}", to.parent().unwrap_or(to).display());
+    if to.symlink_metadata().is_ok() {
+        ensure!(made.contains(&at), "{} is there already, and wasn't made here just now, so it can't be written over: give another name", to.display());
+        ensure!(replace, "{} is there already; say replace: true to write over it", to.display());
+    }
+    Ok(())
+}
+
+fn size(of: Option<[u32; 2]>, usual: [u32; 2]) -> [u32; 2] {
+    of.unwrap_or(usual).map(|s| s.clamp(64, 4096) & !1)
+}
+
+/// What's inside, even if a thread that had it came to grief.
+pub fn held<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// One thing to be done. In JSON it is an object with the name in `cmd` and the rest as arguments:
+/// `{"cmd": "render_picture", "model": "room.sketchcraft", "save_to": "a.png"}`. `commands` lists them all.
+#[derive(Deserialize)]
+#[serde(tag = "cmd", rename_all = "snake_case")]
+pub enum Command {
+    OpenModel(OpenArgs),
+    RenderPicture(PictureArgs),
+    MakeFilm(FilmArgs),
+    FilmStatus,
+    StopFilm,
+    WaitFilm,
+    Commands,
+}
+
+#[derive(Deserialize)]
+pub struct OpenArgs {
+    model: PathBuf,
+}
+
+impl Command {
+    /// A command from its JSON, with plain words for what is wrong with it.
+    pub fn parse(v: Value) -> Result<Command> {
+        let Some(name) = v.get("cmd").and_then(Value::as_str) else {
+            bail!("a command is an object with its name in \"cmd\", like {{\"cmd\": \"open_model\", \"model\": \"room.sketchcraft\"}}; {{\"cmd\": \"commands\"}} lists them")
+        };
+        let name = name.to_string();
+        serde_json::from_value(v).map_err(|e| anyhow::anyhow!("{e} (in the command \"{name}\")"))
+    }
+}
+
+/// A command given as arguments for the tool of the same name (what an MCP tool call is).
+pub fn named(name: &str, args: Value) -> Result<Command> {
+    let mut args = match args {
+        Value::Object(o) => o,
+        Value::Null => Default::default(),
+        _ => bail!("the arguments are an object"),
+    };
+    args.insert("cmd".into(), name.into());
+    Command::parse(Value::Object(args))
+}
+
+/// The film being made, or the last one.
+#[derive(Clone, Serialize)]
+struct Progress {
+    file: PathBuf,
+    state: &'static str,
+    percent: u32,
+    seconds_so_far: u32,
+    seconds_left: Option<u32>,
+    trouble: Option<String>,
+    #[serde(skip)]
+    since: Option<Instant>,
+}
+
+type Job = Box<dyn FnOnce(&mut Studio) + Send>;
+
+/// What's on the graphics card, on a thread of its own.
+struct Studio {
+    card: Card,
+    open: Option<(PathBuf, Option<std::time::SystemTime>, Stage)>,
+}
+
+impl Studio {
+    /// The model, opened again only if it has changed.
+    fn stage(&mut self, path: &Path) -> Result<()> {
+        let path = path.canonicalize().with_context(|| format!("there is no {}", path.display()))?;
+        let when = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        if self.open.as_ref().is_none_or(|o| o.0 != path || o.1 != when) {
+            self.open = None;
+            let stage = Stage::open(&self.card, &path, None)?;
+            self.open = Some((path, when, stage));
+        }
+        Ok(())
+    }
+
+    fn now(&self) -> Result<&Stage> {
+        Ok(&self.open.as_ref().context("no model is open")?.2)
+    }
+}
+
+/// Where commands are done: the graphics card, the open model, the film being made, and the files made so far.
+pub struct Session {
+    jobs: Sender<Job>,
+    film: Arc<Mutex<Option<Progress>>>,
+    stop: Arc<AtomicBool>,
+    /// the files made here: only those may be written over
+    made: Arc<Mutex<HashSet<PathBuf>>>,
+}
+
+impl Session {
+    pub fn new() -> Session {
+        let (jobs, todo) = std::sync::mpsc::channel::<Job>();
+        std::thread::spawn(move || {
+            let mut studio: Option<Studio> = None;
+            while let Ok(job) = todo.recv() {
+                if studio.is_none() {
+                    // (a job that's dropped unanswered says there's no graphics card)
+                    studio = Card::open().ok().map(|card| Studio { card, open: None });
+                }
+                if let Some(s) = &mut studio {
+                    job(s);
+                }
+            }
+        });
+        Session { jobs, film: Arc::default(), stop: Arc::default(), made: Arc::default() }
+    }
+
+    /// Does something with the model and waits for it.
+    fn with<T: Send + 'static>(&self, work: impl FnOnce(&mut Studio) -> Result<T> + Send + 'static) -> Result<T> {
+        ensure!(!self.busy(), "a film is being made: wait for it (film_status) or stop it (stop_film)");
+        let (tell, told) = std::sync::mpsc::channel();
+        self.jobs.send(Box::new(move |s| _ = tell.send(work(s)))).ok().context("the part that draws has stopped; start this again")?;
+        told.recv().ok().context("there's no graphics card here that RenderCraft can use, or it stopped")?
+    }
+
+    pub fn busy(&self) -> bool {
+        self.film.lock().is_ok_and(|f| f.as_ref().is_some_and(|f| f.state == "working"))
+    }
+
+    /// Does one command. What comes back is JSON; what goes wrong is said in plain words.
+    pub fn run(&self, command: Command) -> Result<Value> {
+        match command {
+            Command::OpenModel(a) => self.open_model(a),
+            Command::RenderPicture(a) => self.render_picture(a),
+            Command::MakeFilm(a) => self.make_film(a),
+            Command::FilmStatus => self.film_status(false),
+            Command::StopFilm => self.film_status(true),
+            Command::WaitFilm => {
+                while self.busy() {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                self.film_status(false)
+            }
+            Command::Commands => Ok(json!({ "commands": catalog() })),
+        }
+    }
+
+    /// One command from its JSON.
+    pub fn run_json(&self, v: Value) -> Result<Value> {
+        self.run(Command::parse(v)?)
+    }
+
+    /// Commands in order, stopping at the first that goes wrong and saying which it was.
+    pub fn run_all(&self, list: Vec<Value>) -> Result<Vec<Value>> {
+        let mut done = Vec::new();
+        for (i, c) in list.into_iter().enumerate() {
+            let name = c.get("cmd").and_then(Value::as_str).unwrap_or("?").to_string();
+            match self.run_json(c) {
+                Ok(r) => done.push(r),
+                Err(e) => bail!("command {} ({name}) went wrong, after {} done: {e:#}", i + 1, i),
+            }
+        }
+        Ok(done)
+    }
+
+    /// Gives up a film that's half done (it leaves nothing), or, with `wait`, lets it finish.
+    pub fn finish(&self, wait: bool) {
+        if !wait {
+            self.stop.store(true, Ordering::Relaxed);
+        }
+        for _ in 0..if wait { u32::MAX } else { 200 } {
+            if !self.busy() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+
+    fn open_model(&self, a: OpenArgs) -> Result<Value> {
+        self.with(move |s| {
+            s.stage(&a.model)?;
+            let stage = s.now()?;
+            let c = &stage.views[0].1;
+            let scene = seen(stage, c, true);
+            let (lo, hi) = scene.extent();
+            let place = sun::place(scene, c, studio::ASPECT);
+            Ok(json!({
+                "views": stage.views.iter().map(|(n, c)| json!({ "name": n, "eye": c.eye, "target": c.target, "fov": c.fov })).collect::<Vec<_>>(),
+                "lights": scene.fixtures.iter().map(|f| json!({ "name": f.name, "middle": (f.lo + f.hi) * 0.5 })).collect::<Vec<_>>(),
+                "from": lo, "to": hi,
+                "indoors": place.indoors,
+                "good_sun": sun::where_is(place.sun),
+                "location": stage.location.map(|l| json!({ "lat": l.lat, "lon": l.lon, "north": l.north })),
+                "triangles": scene.bvh.tris.len(),
+            }))
+        })
+    }
+
+    fn render_picture(&self, a: PictureArgs) -> Result<Value> {
+        if let Some(to) = &a.save_to {
+            may_write(to, &["png", "jpg"], a.replace, &held(&self.made))?;
+        }
+        let made = self.made.clone();
+        let want = a.image;
+        let (p, sun, saved) = self.with(move |s| {
+            s.stage(&a.model)?;
+            let (stage, ceiling) = (s.now()?, a.ceiling.unwrap_or(true));
+            let camera = camera(stage, &a.camera)?;
+            let real = real_sun(stage, &a.date, &a.clock)?;
+            let setup = setup(stage, &camera, ceiling, &a.light, real)?;
+            let p = studio::still(&s.card, stage, &camera, &setup, ceiling, size(a.size, studio::DEFAULT_SIZE), a.samples.unwrap_or(16).clamp(1, 1024))?;
+            if let Some(to) = &a.save_to {
+                safe::picture(&p, to, a.replace)?;
+                held(&made).insert(plain(to));
+            }
+            Ok((p, setup.sun, a.save_to))
+        })?;
+        let mut said = format!("The sun is at {:.0}, {:.0}.", sun[0], sun[1]);
+        if let Some(to) = &saved {
+            said = format!("Saved {}. {said}", to.display());
+        }
+        let mut r = json!({ "message": said, "sun": sun, "saved": saved, "size": [p.width(), p.height()] });
+        if want {
+            r["image"] = picture(&p)?;
+        }
+        Ok(r)
+    }
+
+    /// Checks the film, says yes, and works on by itself.
+    fn make_film(&self, a: FilmArgs) -> Result<Value> {
+        let to = a.shot.save_to.clone().context("a film needs save_to: where to put it, ending in .mp4 or .gif")?;
+        may_write(&to, &["mp4", "gif"], a.shot.replace, &held(&self.made))?;
+        let (film, stop, made) = (self.film.clone(), self.stop.clone(), self.made.clone());
+        let (tell, told) = std::sync::mpsc::channel();
+        ensure!(!self.busy(), "a film is being made already: wait for it (film_status) or stop it (stop_film)");
+        stop.store(false, Ordering::Relaxed);
+        // (it's checked before it says yes; then it works on by itself)
+        let work = move |s: &mut Studio| {
+            let take = match take(s, a, to) {
+                Ok(t) => t,
+                Err(e) => {
+                    let _ = tell.send(Err(e));
+                    return;
+                }
+            };
+            let set = |p: Progress| {
+                if let Ok(mut f) = film.lock() {
+                    *f = Some(p);
+                }
+            };
+            let since = Instant::now();
+            let mut p = Progress { file: take.to.clone(), state: "working", percent: 0, seconds_so_far: 0, seconds_left: None, trouble: None, since: Some(since) };
+            set(p.clone());
+            let _ = tell.send(Ok(json!({
+                "message": format!("Making {}: {} pictures of {} x {}. Ask film_status how far it is.", take.to.display(), take.frames(), take.size[0], take.size[1]),
+                "file": take.to, "pictures": take.frames(), "size": take.size,
+            })));
+            let done = s.now().and_then(|stage| studio::shoot(&s.card, stage, &take, |done, of, _| {
+                let part = f64::from(done) / f64::from(of.max(1));
+                p.percent = (part * 100.0) as u32;
+                p.seconds_left = (done > 0).then(|| (since.elapsed().as_secs_f64() * (1.0 - part) / part) as u32);
+                set(p.clone());
+                !stop.load(Ordering::Relaxed)
+            }));
+            if matches!(done, Ok(true)) {
+                held(&made).insert(plain(&take.to));
+            }
+            (p.state, p.seconds_left) = (match done { Ok(true) => "done", Ok(false) => "stopped", Err(_) => "failed" }, None);
+            p.seconds_so_far = since.elapsed().as_secs() as u32;
+            (p.trouble, p.since) = (done.err().map(|e| format!("{e:#}")), None);
+            set(p);
+        };
+        self.jobs.send(Box::new(work)).ok().context("the part that draws has stopped; start this again")?;
+        told.recv().ok().context("there's no graphics card here that RenderCraft can use")?
+    }
+
+    /// How far the film is, or (`stop`) the same after stopping it.
+    fn film_status(&self, stop: bool) -> Result<Value> {
+        if stop {
+            self.stop.store(true, Ordering::Relaxed);
+        }
+        let now = self.film.lock().ok().and_then(|f| f.clone());
+        let Some(mut p) = now else { return Ok(json!({ "state": "none", "message": "No film has been made yet." })) };
+        if let Some(s) = p.since {
+            p.seconds_so_far = s.elapsed().as_secs() as u32;
+        }
+        let mut said = serde_json::to_value(&p)?;
+        if stop && p.state == "working" {
+            said["message"] = "It stops now, and leaves no file.".into();
+        }
+        Ok(said)
+    }
+}
+
+/// The most a film may be: samples of dots, in all its pictures. (10 s at 1920 x 1080 with 512 samples is a third of it.)
+const MOST_WORK: u64 = 1_000_000_000_000;
+
+/// A film from what was asked for.
+fn take(s: &mut Studio, a: FilmArgs, to: PathBuf) -> Result<Take> {
+    s.stage(&a.shot.model)?;
+    let (stage, ceiling) = (s.now()?, a.shot.ceiling.unwrap_or(true));
+    let from = camera(stage, &a.shot.camera)?;
+    let lit = setup(stage, &from, ceiling, &a.shot.light, real_sun(stage, &a.shot.date, &a.shot.clock)?)?;
+    let length = a.seconds.unwrap_or(5.0);
+    ensure!((film::SHORTEST..=film::LONGEST).contains(&length), "a film is {} to {} seconds", film::SHORTEST, film::LONGEST);
+    let ease = match &a.ease {
+        Some(name) => film::eased(name).with_context(|| format!("there is no \"{name}\" way to ease; there is: {}", film::EASES.map(|e| film::called(e.1)).join(", ")))?,
+        None => 1.0,
+    };
+    let fps = a.fps.unwrap_or(film::FRAME_RATES[0]);
+    ensure!(film::FRAME_RATES.contains(&fps), "a film has 24, 30 or 60 pictures a second");
+    let mut f = Film { length, ease, fps, ..Default::default() };
+    if let Some(name) = &a.how {
+        ensure!(a.camera_points.is_empty(), "either a move or camera_points, not both");
+        let how = film::named(name).with_context(|| format!("there is no move called \"{name}\"; there is: {}", MOVES.map(|m| film::called(m.1)).join(", ")))?;
+        let scene = seen(stage, &from, ceiling);
+        f.go(from.clone(), how, |p, d| scene.bvh.hit(p, d).map_or(f32::MAX, |h| h.0));
+    }
+    if a.day {
+        ensure!(a.light_points.is_empty(), "either day or light_points, not both");
+        f.day(&lit);
+    }
+    let within = |t: f32| if (0.0..=length).contains(&t) { Ok(t) } else { bail!("a point at {t} s isn't in a film of {length} s") };
+    for p in &a.camera_points {
+        f.put_camera(within(p.at)?, camera(stage, &p.camera)?);
+    }
+    for p in &a.light_points {
+        f.put_light(within(p.at)?, setup(stage, &from, ceiling, &p.light, None)?);
+    }
+    let gif = crate::video::is_gif(&to);
+    let size = size(a.shot.size, if gif { crate::video::GIF_SIZE } else { studio::DEFAULT_SIZE });
+    let samples = a.shot.samples.unwrap_or(32).clamp(1, 1024);
+    let codec = if a.av1 { crate::codec::Codec::Av1 } else { crate::codec::Codec::H264 };
+    let take = Take { film: f, camera: from, setup: lit, ceiling, size, samples, to, replace: a.shot.replace, codec };
+    let work = [take.size[0], take.size[1], take.samples, take.frames()].map(u64::from).iter().product::<u64>();
+    ensure!(work <= MOST_WORK, "that film would take far too long: make it smaller, shorter, or with fewer samples");
+    Ok(take)
+}
+
+/// To look at: small enough to send.
+pub fn picture(p: &image::RgbImage) -> Result<Value> {
+    let (w, h) = p.dimensions();
+    let part = (1024.0 / w.max(h) as f32).min(1.0);
+    let small = image::imageops::resize(p, ((w as f32 * part) as u32).max(1), ((h as f32 * part) as u32).max(1), image::imageops::FilterType::Triangle);
+    let mut jpg = vec![];
+    small.write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpg, 88))?;
+    Ok(json!({ "type": "image", "mimeType": "image/jpeg", "data": base64(&jpg) }))
+}
+
+pub fn base64(of: &[u8]) -> String {
+    const ALL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    of.chunks(3).flat_map(|c| {
+        let n = c.iter().fold(0u32, |n, b| n << 8 | u32::from(*b)) << (8 * (3 - c.len()));
+        (0..4).map(move |i| if i <= c.len() { ALL[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' })
+    }).collect()
+}
+
+/// Every command, with what it does and the arguments it takes (a JSON schema each): what the assistant is shown as tools, and what `commands` lists.
+pub fn catalog() -> Value {
+    let place = |what: &str| json!({ "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3, "description": what });
+    let number = |what: &str| json!({ "type": "number", "description": what });
+    let dial = json!({
+        "on": { "type": "boolean" },
+        "brightness": number("in stops: 1 is twice as bright, -1 half"),
+        "kelvin": number("1800 is candlelight, 2700 a warm bulb, 6500 daylight"),
+        "colour": { "type": "string", "description": "like #ff8800, in place of kelvin" },
+        "beam": number("how wide a spotlight's beam is, in degrees; a lamp given one shines only that way"),
+        "aim": place("what it shines at"),
+    });
+    let join = |parts: &[&Value]| Value::Object(parts.iter().filter_map(|p| p.as_object()).flatten().map(|(k, v)| (k.clone(), v.clone())).collect());
+    let camera = json!({
+        "view": { "type": "string", "description": "a view of the model, by its name (the first if not said)" },
+        "eye": place("where the camera is, in place of a view's"),
+        "target": place("what it looks at"),
+        "fov": number("how much it sees from top to bottom, in degrees"),
+    });
+    let light = json!({
+        "time": { "type": "string", "enum": ["day", "dusk", "night"] },
+        "sun": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2, "description": "degrees clockwise from north, and above the horizon (-4 is dusk, -14 night); if not said, where it looks good" },
+        "brighter": number("the whole picture, in stops"),
+        "haze": number("0 to 100: smoke in the air, which shows beams"),
+        "lamps": { "type": "boolean", "description": "false puts out every lamp" },
+        "lights": { "type": "array", "description": "changes to the model's own lights", "items": { "type": "object", "required": ["name"], "properties": join(&[&json!({ "name": { "type": "string", "description": "as open_model says" } }), &dial]) } },
+        "add_lights": { "type": "array", "description": "more lights", "items": { "type": "object", "required": ["kind", "at"], "properties": join(&[&json!({
+            "kind": { "type": "string", "enum": ["bulb", "spotlight", "panel"], "description": "a panel is a glowing rectangle" },
+            "at": place("where"), "name": { "type": "string" }, "size": number("how wide a bulb is (metres); a bigger one has softer shadows"), "width": number("of a panel"), "height": number("of a panel"),
+        }), &dial]) } },
+    });
+    let model = json!({ "model": { "type": "string", "description": "the model's file (.sketchcraft, .skp, .fbx or .obj), best as a whole path" } });
+    let real = json!({
+        "date": { "type": "string", "description": "for the real sun at the place the model says it is (open_model says if it does): the day, like 2026-06-21 (today if not said). sun said outright wins over it" },
+        "clock": { "type": "string", "description": "the time of day for the real sun, like 15:30 (13:00 if not said); a model with no place has no real sun" },
+    });
+    let out = json!({
+        "ceiling": { "type": "boolean", "description": "false leaves a room open that was drawn without a ceiling" },
+        "size": { "type": "array", "items": { "type": "integer" }, "minItems": 2, "maxItems": 2, "description": "width and height, 1280 x 720 if not said" },
+        "samples": { "type": "integer", "description": "more is slower and cleaner: 4 to try out, 16 usually (32 for a film), 128 the best" },
+        "replace": { "type": "boolean", "description": "write over a file that was made here before" },
+        "image": { "type": "boolean", "description": "send a small copy of the picture back in the answer: the tool does unless this is false; in a script, only if true" },
+    });
+    let film = json!({
+        "seconds": number("how long it is, 1 to 60 (5 if not said)"),
+        "move": { "type": "string", "enum": MOVES.map(|m| film::called(m.1)), "description": "a ready-made camera move" },
+        "day": { "type": "boolean", "description": "a whole day goes by, from sunrise to night" },
+        "av1": { "type": "boolean", "description": "pack an .mp4 as AV1 (patent-free, smaller); the default is H.264, which plays everywhere" },
+        "ease": { "type": "string", "enum": film::EASES.map(|e| film::called(e.1)), "description": "how the camera starts and stops: smooth (if not said), soft, or even for one speed all the way" },
+        "fps": { "type": "number", "enum": film::FRAME_RATES, "description": "pictures a second in an .mp4: 24 (if not said), 30 or 60; a .gif keeps its own" },
+        "camera_points": { "type": "array", "description": "or where the camera is at some moments; it moves smoothly between them", "items": { "type": "object", "required": ["at"], "properties": join(&[&json!({ "at": number("seconds from the start") }), &camera]) } },
+        "light_points": { "type": "array", "description": "or how it's lit at some moments", "items": { "type": "object", "required": ["at"], "properties": join(&[&json!({ "at": number("seconds from the start") }), &light]) } },
+    });
+    let tool = |name: &str, what: &str, props: Value, needs: &[&str], reads: bool| json!({ "name": name, "description": what, "inputSchema": { "type": "object", "properties": props, "required": needs }, "annotations": { "readOnlyHint": reads, "openWorldHint": false } });
+    let save = |what: &str| json!({ "save_to": { "type": "string", "description": what } });
+    json!([
+        tool("open_model", "Opens a model, and says which views and lights it has, how big it is, where the sun would be good, and where on Earth it says it is (location), if it does.", model.clone(), &["model"], true),
+        tool("render_picture", "Draws a picture of a model and shows it. It's only kept if save_to says where.", join(&[&model, &camera, &light, &real, &out, &save("where to keep it, ending in .png or .jpg")]), &["model"], false),
+        tool("make_film", "Makes a film of a model: the camera moves, the sun goes round, lights change. It works on after it answers.", join(&[&model, &camera, &light, &real, &out, &film, &save("where to put it, ending in .mp4 or .gif")]), &["model", "save_to"], false),
+        tool("film_status", "How far the film is.", json!({}), &[], true),
+        tool("stop_film", "Stops the film that's being made. Nothing of it is kept.", json!({}), &[], false),
+        tool("wait_film", "For scripts: waits until the film being made is done (or stopped), then says how it went.", json!({}), &[], true),
+        tool("commands", "Lists the commands and their arguments.", json!({}), &[], true),
+    ])
+}
+
+/// The commands as text to read: each with its arguments, what they are for, and what they must have.
+pub fn describe() -> String {
+    let mut out = String::from("A command is one line of JSON with its name in \"cmd\", like {\"cmd\": \"open_model\", \"model\": \"scene/room.sketchcraft\"}.\n");
+    for c in catalog().as_array().into_iter().flatten() {
+        let (props, needs) = (&c["inputSchema"]["properties"], &c["inputSchema"]["required"]);
+        out += &format!("\n{}\n    {}\n", c["name"].as_str().unwrap_or_default(), c["description"].as_str().unwrap_or_default());
+        for (name, p) in props.as_object().into_iter().flatten() {
+            let kind = match (p["type"].as_str(), p["enum"].as_array()) {
+                (_, Some(e)) => e.iter().map(|v| v.as_str().map_or(v.to_string(), str::to_string)).collect::<Vec<_>>().join(" | "),
+                (Some("array"), _) => format!("list of {}", p["items"]["type"].as_str().unwrap_or("things")),
+                (Some(t), _) => t.to_string(),
+                _ => "value".into(),
+            };
+            let must = if needs.as_array().is_some_and(|n| n.iter().any(|n| n == name)) { ", needed" } else { "" };
+            out += &format!("    {name} ({kind}{must}){}\n", p["description"].as_str().map_or(String::new(), |d| format!(": {d}")));
+        }
+    }
+    out
+}
+
+/// A script of commands, one JSON object a line (blank lines and lines starting `//` are skipped), done in order. Each answer
+/// is written as one line of JSON. The first that goes wrong stops it, with its line number.
+pub fn script(from: impl std::io::BufRead, session: &Session, mut out: impl std::io::Write) -> Result<()> {
+    for (i, line) in from.lines().enumerate() {
+        let line = line.with_context(|| format!("line {}: it can't be read", i + 1))?;
+        let line = line.trim();
+        if line.is_empty() || line.starts_with("//") {
+            continue;
+        }
+        let said = serde_json::from_str::<Value>(line).map_err(|e| anyhow::anyhow!("that isn't JSON: {e}")).and_then(|v| session.run_json(v));
+        match said {
+            Ok(r) => writeln!(out, "{r}")?,
+            Err(e) => bail!("line {}: {e:#}", i + 1),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One of each, as JSON.
+    fn examples() -> Vec<Value> {
+        vec![
+            json!({ "cmd": "open_model", "model": "scene/room.sketchcraft" }),
+            json!({ "cmd": "render_picture", "model": "m.sketchcraft", "view": "Sofa", "eye": [1, 2, 3], "size": [64, 36], "samples": 1, "time": "dusk", "lights": [{ "name": "Lamp", "on": false }], "date": "2026-06-21", "clock": "15:30", "image": true }),
+            json!({ "cmd": "make_film", "model": "m.sketchcraft", "save_to": "f.mp4", "seconds": 2, "move": "push-in", "ease": "soft", "fps": 30, "camera_points": [{ "at": 0 }] }),
+            json!({ "cmd": "film_status" }),
+            json!({ "cmd": "stop_film" }),
+            json!({ "cmd": "wait_film" }),
+            json!({ "cmd": "commands" }),
+        ]
+    }
+
+    #[test]
+    fn every_command_is_read_from_json_and_listed() {
+        let listed: Vec<String> = catalog().as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
+        let used: Vec<String> = examples().iter().map(|e| e["cmd"].as_str().unwrap().to_string()).collect();
+        assert_eq!(listed, used);
+        for e in examples() {
+            let c = Command::parse(e.clone()).unwrap_or_else(|x| panic!("{e}: {x}"));
+            // (and the name it was read as is the one asked for)
+            let said = match c {
+                Command::OpenModel(_) => "open_model",
+                Command::RenderPicture(_) => "render_picture",
+                Command::MakeFilm(_) => "make_film",
+                Command::FilmStatus => "film_status",
+                Command::StopFilm => "stop_film",
+                Command::WaitFilm => "wait_film",
+                Command::Commands => "commands",
+            };
+            assert_eq!(said, e["cmd"]);
+        }
+        // anything the schemas list is an argument that is read
+        for t in catalog().as_array().unwrap() {
+            assert!(!t["description"].as_str().unwrap().is_empty() && t["inputSchema"]["type"] == "object");
+        }
+        let text = describe();
+        assert!(listed.iter().all(|n| text.contains(n.as_str())) && text.contains("save_to (string, needed)"), "{text}");
+    }
+
+    #[test]
+    fn what_is_wrong_with_a_command_is_said() {
+        let says = |v: Value| Command::parse(v).err().unwrap().to_string();
+        assert!(says(json!({ "model": "a" })).contains("\"cmd\""));
+        assert!(says(json!("open_model")).contains("\"cmd\""));
+        assert!(says(json!({ "cmd": "fly" })).contains("unknown variant"));
+        assert!(says(json!({ "cmd": "open_model" })).contains("model") && says(json!({ "cmd": "open_model" })).contains("open_model"));
+        assert!(named("open_model", json!(5)).is_err() && named("film_status", Value::Null).is_ok());
+    }
+
+    #[test]
+    fn a_script_is_done_a_line_at_a_time() {
+        let s = Session::new();
+        let mut out = Vec::new();
+        let text = "// look at the film\n\n  {\"cmd\": \"film_status\"}  \n{\"cmd\": \"commands\"}\n";
+        script(text.as_bytes(), &s, &mut out).unwrap();
+        let lines: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["state"], "none");
+        assert!(lines[1]["commands"].as_array().unwrap().len() >= 5);
+        // the line number, counting the ones skipped
+        for (bad, says) in [("{\"cmd\": \"film_status\"}\n\n{oh\n", "line 3: that isn't JSON"), ("// x\n{\"cmd\": \"fly\"}", "line 2: unknown variant"), ("{\"cmd\": \"film_status\"}\n{\"cmd\": \"open_model\", \"model\": \"/no/such.skp\"}", "line 2: ")] {
+            let mut out = Vec::new();
+            let e = script(bad.as_bytes(), &s, &mut out).unwrap_err().to_string();
+            assert!(e.starts_with(says), "{e}");
+        }
+        // what was done before the failure was still said
+        let mut out = Vec::new();
+        assert!(script("{\"cmd\": \"film_status\"}\n{oh".as_bytes(), &s, &mut out).is_err());
+        assert_eq!(String::from_utf8(out).unwrap().lines().count(), 1);
+    }
+
+    #[test]
+    fn a_list_stops_at_the_first_that_goes_wrong() {
+        let s = Session::new();
+        let all = s.run_all(vec![json!({ "cmd": "film_status" }), json!({ "cmd": "film_status" })]).unwrap();
+        assert_eq!(all.len(), 2);
+        let e = s.run_all(vec![json!({ "cmd": "film_status" }), json!({ "cmd": "open_model", "model": "/no/such.skp" }), json!({ "cmd": "film_status" })]).unwrap_err().to_string();
+        assert!(e.starts_with("command 2 (open_model) went wrong, after 1 done:") && e.contains("there is no") || e.contains("graphics card"), "{e}");
+    }
+
+    #[test]
+    fn commands_draw_and_make_films() {
+        let Ok(_card) = Card::open() else { return println!("no graphics card here: not tested") };
+        let dir = std::env::temp_dir().join(format!("rendercraft-commands-{}", safe::fresh()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let at = |n: &str| dir.join(n).to_string_lossy().into_owned();
+        let s = Session::new();
+        let room = "scene/room.sketchcraft";
+        let done = s.run_all(vec![
+            json!({ "cmd": "open_model", "model": room }),
+            json!({ "cmd": "render_picture", "model": room, "size": [96, 54], "samples": 1, "save_to": at("a.png") }),
+            json!({ "cmd": "render_picture", "model": room, "size": [96, 54], "samples": 1, "image": true }),
+            json!({ "cmd": "make_film", "model": room, "size": [96, 54], "samples": 1, "seconds": 1, "save_to": at("b.gif") }),
+            json!({ "cmd": "wait_film" }),
+        ]).unwrap();
+        assert_eq!(done[0]["views"][0]["name"], "Sofa");
+        assert_eq!(done[1]["saved"], at("a.png").as_str());
+        assert!(done[1].get("image").is_none() && done[2]["image"]["mimeType"] == "image/jpeg");
+        assert!(done[3]["message"].as_str().unwrap().starts_with("Making") && done[4]["state"] == "done", "{:?}", done[4]);
+        assert!(Path::new(&at("a.png")).exists() && Path::new(&at("b.gif")).exists());
+        // a script does it too, and says the line of what went wrong
+        let mut out = Vec::new();
+        let text = format!("// two pictures\n{{\"cmd\": \"open_model\", \"model\": \"{room}\"}}\n{{\"cmd\": \"render_picture\", \"model\": \"{room}\", \"size\": [64, 36], \"samples\": 1, \"save_to\": \"{}\"}}\n{{\"cmd\": \"render_picture\", \"model\": \"{room}\", \"save_to\": \"{}\"}}\n", at("c.png"), at("c.png"));
+        let e = script(text.as_bytes(), &s, &mut out).unwrap_err().to_string();
+        assert!(e.starts_with("line 4:") && e.contains("replace: true"), "{e}");
+        assert_eq!(out.iter().filter(|b| **b == b'\n').count(), 2);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
