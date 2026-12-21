@@ -70,7 +70,7 @@ impl App {
 
     /// A picture to keep, as the window has it set, from here.
     fn wish_of(&self, camera: Camera, to: PathBuf) -> Wish {
-        Wish { camera, light: self.light(), lamps: self.dials.clone(), plain: Dials::default(), coats: self.coats.clone(), post: self.post, ceiling: self.ceiling, gain: self.brighter.exp2(), size: self.shape(self.size, false).size, dpi: self.dpi(), samples: self.samples(false), seconds: None, moving: false, save: Some(to) }
+        Wish { camera, light: self.light(), lamps: self.dials.clone(), plain: Dials::default(), coats: self.coats.clone(), post: self.post.clone(), ceiling: self.ceiling, gain: self.brighter.exp2(), size: self.shape(self.size, false).size, dpi: self.dpi(), samples: self.samples(false), seconds: None, moving: false, save: Some(to) }
     }
 
     /// The ticked views, each as a picture in one folder, named after the view and never over another file; as it is lit now.

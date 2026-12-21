@@ -14,6 +14,7 @@ mod mcp;
 mod model;
 mod output;
 mod pano;
+mod passes;
 mod place;
 mod rooms;
 mod safe;
@@ -53,6 +54,9 @@ rendercraft <model> [options]       draws a picture without one (.sketchcraft, .
   --view all            a picture of every view, into the folder -o names (a folder beside the model if
                         you don't say), each called after its view
   --eye X,Y,Z --target X,Y,Z --fov DEGREES    or your own (metres)
+  --cut-above 1.5       a section: everything above that height (metres) is cut away, to look in from above
+  --shape upright       walls stay upright however the camera tips; flat: no perspective (plans,
+                        elevations); usual is as the eye sees
   --size 1280x720       or square, portrait, landscape, 4:3, 3:2, 16:9, 21:9, 4:5 or 9:16 (up to 8192 across and
                         36 million pixels in all; a bigger one is made smaller, in its shape)
   --print A4            makes it the size of a sheet to print on (A5 A4 A3 A2 Letter Legal Tabloid, \"Photo 4x6 in\",
@@ -69,6 +73,11 @@ rendercraft <model> [options]       draws a picture without one (.sketchcraft, .
   --time 15:30          give a time); the time is 13:00 if you only give a date. A model without a place has
                         no real sun: it says so. --sun, if given, is used instead
   --exposure 1          2 is twice as bright as it would be, 0.5 half
+  --passes              also save the picture's passes beside it: an OpenEXR of the light before the film
+                        curve with depth (Z), normals, colour and material and object ids; and pictures of
+                        the depth, the normals and the ids
+  --backdrop clear      what's behind the model where the sky would be: clear (see-through, a .png),
+                        a colour like '#ffffff', or a picture's file (the sky still lights it)
   --move NAME           makes a film instead (-o film.mp4 or .gif): pan-left, pan-right, tilt-up, tilt-down,
                         track-left, track-right, push-in, pull-back or go-round
   --day                 a film of a day going by, which may have a move in it too
@@ -86,6 +95,10 @@ struct Args {
     eye: Option<[f64; 3]>,
     target: Option<[f64; 3]>,
     fov: Option<f32>,
+    backdrop: look::Backdrop,
+    passes: bool,
+    shape: Option<trace::Shape>,
+    cut_above: Option<f32>,
     size: [u32; 2],
     /// a sheet to print on, which way up, and the dots an inch, instead of a size
     print: Option<String>,
@@ -119,7 +132,7 @@ fn numbers<T: std::str::FromStr + Copy + Default, const N: usize>(flag: &str, te
 }
 
 fn args() -> Result<Args> {
-    let mut a = Args { model: PathBuf::new(), out: None, view: None, eye: None, target: None, fov: None, size: studio::DEFAULT_SIZE, print: None, landscape: None, dpi: None, samples: 32, sun: None, date: None, time: None, exposure: 1.0, how: None, day: false, seconds: 5.0, ease: 1.0, fps: film::FRAME_RATES[0], dark: false, bare: false, window: false, follow: false, replace: false, codec: codec::Codec::H264 };
+    let mut a = Args { model: PathBuf::new(), out: None, view: None, eye: None, target: None, fov: None, backdrop: Default::default(), passes: false, shape: None, cut_above: None, size: studio::DEFAULT_SIZE, print: None, landscape: None, dpi: None, samples: 32, sun: None, date: None, time: None, exposure: 1.0, how: None, day: false, seconds: 5.0, ease: 1.0, fps: film::FRAME_RATES[0], dark: false, bare: false, window: false, follow: false, replace: false, codec: codec::Codec::H264 };
     let mut given = std::env::args().skip(1);
     while let Some(arg) = given.next() {
         let mut value = || given.next().with_context(|| format!("{arg} needs a value"));
@@ -129,6 +142,8 @@ fn args() -> Result<Args> {
             "--eye" => a.eye = Some(numbers(&arg, &value()?)?),
             "--target" => a.target = Some(numbers(&arg, &value()?)?),
             "--fov" => a.fov = Some(numbers::<_, 1>(&arg, &value()?)?[0]),
+            "--backdrop" => a.backdrop = look::Backdrop::parse(&value()?).map_err(anyhow::Error::msg)?,
+            "--shape" => a.shape = Some(serde_json::from_value(serde_json::Value::String(value()?)).map_err(|_| anyhow::anyhow!("--shape is usual, upright or flat"))?),
             "--size" => a.size = output::shape(&value()?)?,
             "--print" => a.print = Some(value()?),
             "--landscape" => a.landscape = Some(true),
@@ -160,6 +175,8 @@ fn args() -> Result<Args> {
             "--window" => a.window = true,
             "--follow" => a.follow = true,
             "--replace" => a.replace = true,
+            "--passes" => a.passes = true,
+            "--cut-above" => a.cut_above = Some(numbers::<_, 1>(&arg, &value()?)?[0]),
             "-h" | "--help" => bail!("{HELP}"),
             _ if arg.starts_with('-') => bail!("there is no {arg}\n\n{HELP}"),
             _ => a.model = arg.into(),
@@ -215,12 +232,14 @@ fn sun_for(a: &Args, scene: &trace::Scene, camera: &trace::Camera) -> [f32; 2] {
 /// One picture, from `camera`, to `out`, with the sun where it's put.
 fn still(card: &Card, stage: &Stage, a: &Args, camera: &trace::Camera, [direction, height]: [f32; 2], out: &Path) -> Result<()> {
     let up = stage.seen(camera, !a.bare).1;
-    let light = Light { lamps: !a.dark, ..sun::light(direction, height) };
+    let light = Light { lamps: !a.dark, behind: !a.backdrop.is_sky(), ..sun::light(direction, height) };
     let t = Instant::now();
     let by = studio::meter(card, up, camera, &light, a.size)?;
     let mut job = card.start(up, camera, &light, &studio::shot(a.size, by.exposure))?;
     job.add(a.samples.max(1))?;
-    safe::picture_at(&studio::develop(&job.sums()?, a.exposure, light.dark, None, &Default::default()), out, a.replace, a.dpi)?;
+    let (sums, post) = (job.sums()?, look::Post { backdrop: a.backdrop.clone(), passes: a.passes, ..Default::default() });
+    let scene = stage.seen(camera, !a.bare).0;
+    studio::keep(&sums, a.exposure, light.dark, None, &post, &studio::develop(&sums, a.exposure, light.dark, None, &post), out, a.replace, (scene, camera), a.dpi)?;
     println!("{} in {:.0} s", out.display(), t.elapsed().as_secs_f32());
     Ok(())
 }
@@ -237,6 +256,8 @@ fn every_view(card: &Card, stage: &Stage, a: &Args) -> Result<()> {
     for ((_, camera), f) in stage.views.iter().zip(&files) {
         let mut camera = camera.clone();
         camera.fov = a.fov.unwrap_or(camera.fov);
+        camera.shape = a.shape.unwrap_or(camera.shape);
+        camera.cut = a.cut_above.map(|at| trace::Cut { toward: glam::Vec3::Z, at }).or(camera.cut);
         let sun = sun_for(a, stage.seen(&camera, !a.bare).0, &camera);
         still(card, stage, a, &camera, sun, &folder.join(f))?;
     }
@@ -272,6 +293,8 @@ fn draw(mut a: Args) -> Result<()> {
     camera.eye = a.eye.map_or(camera.eye, |p| DVec3::from(p).as_vec3());
     camera.target = a.target.map_or(camera.target, |p| DVec3::from(p).as_vec3());
     camera.fov = a.fov.unwrap_or(camera.fov);
+    camera.shape = a.shape.unwrap_or(camera.shape);
+    camera.cut = a.cut_above.map(|at| trace::Cut { toward: glam::Vec3::Z, at }).or(camera.cut);
 
     let scene = stage.seen(&camera, !a.bare).0;
     let [direction, height] = sun_for(&a, scene, &camera);

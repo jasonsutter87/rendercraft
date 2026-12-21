@@ -1,10 +1,10 @@
 // The path tracer. It follows light backwards from the camera, as SketchCraft's does (pt/gpu.wgsl), which this grew from.
 
 struct Params {
-  eye: vec4f,      // w: tan of half the view angle, up and down (negative: a 360 panorama)
-  fwd: vec4f,      // w: width / height
-  right: vec4f,
-  up: vec4f,       // w: the sky's strength
+  eye: vec4f,      // w: negative for a 360 panorama
+  fwd: vec4f,      // to the middle of the picture (not always of length 1)
+  right: vec4f,    // as far as the right edge; w: 1 if the picture is flat (orthographic)
+  up: vec4f,       // as far as the top; w: the sky's strength
   sun: vec4f,      // w: cosine of half the angle it covers
   sun_e: vec4f,    // w: the most light one path may bring (keeps bright specks out)
   air: vec4f,      // x: how far one sees through the haze (metres); y: light a metre of smoke catches; z: the time (s); w: cloud in the sky
@@ -12,7 +12,8 @@ struct Params {
   job: vec4u,      // first row, rows, first sample, samples
   lens: vec4f,     // radius, distance in focus, how overcast (0..1), triangles (bits)
   lamps: vec4u,    // how many, and where in `mats`; _; how many of them, the first, are seen themselves
-  env: vec4f,      // width (0 for procedural sky), height, rotation in radians, unused
+  env: vec4f,      // width (0 for procedural sky), height, rotation in radians; w: 1 if open sky seen straight on is left black
+  cut: vec4f,      // a section: what's past dot(xyz, p) > w is cut away (xyz 0 and w 1: nothing is)
 }
 
 @group(0) @binding(0) var<uniform> P: Params;
@@ -24,6 +25,7 @@ struct Params {
 @group(0) @binding(6) var<storage, read_write> sums: array<vec4f>; // 3 each: light + saw the sky, albedo, normal
 
 @group(0) @binding(7) var<storage, read> environment: array<vec4f>; // radiance + cumulative probability
+@group(0) @binding(8) var<storage, read> decals: array<vec4u>;       // how many; four rows each; their texels (sRGB + alpha)
 
 const PI = 3.14159265358979;
 const TAU = 6.28318530717959;
@@ -93,7 +95,7 @@ fn closest(o: vec3f, d: vec3f, far: f32, shadow: bool) -> Hit {
         let v = dot(d, q) * k;
         if (v < 0.0 || u + v > 1.0) { continue; }
         let t = dot(e2, q) * k;
-        if (t > 1e-4 && t < tmax) {
+        if (t > 1e-4 && t < tmax && dot(P.cut.xyz, o + d * t) <= P.cut.w) {
           best = Hit(t, i, u, v);
           if (!shadow) { tmax = t; } else if (kind_of(i) != GLASS) { return Hit(-1.0, i, u, v); }
         }
@@ -145,7 +147,14 @@ fn visible(p: vec3f, to: vec3f, far: f32) -> vec3f {
     if (h.tri == NONE) { return through; }
     if (kind_of(h.tri) != GLASS) { return vec3f(0.0); }
     let n = normalize(cross(tris[3u * h.tri + 1u].xyz, tris[3u * h.tri + 2u].xyz));
-    through *= pane(mats[mat_of(h.tri)].xyz) * (1.0 - mirrored(abs(dot(n, to))));
+    let m = mat_of(h.tri);
+    through *= pane(mats[m].xyz) * (1.0 - mirrored(abs(dot(n, to))));
+    // through ripples, light is gathered into some places and spread from others: caustics, as strong as the water says
+    let ripple = mats[m + 3u].z;
+    let caustics = mats[m + 3u].w;
+    if (ripple > 0.0 && caustics > 0.0) {
+      through *= max(mix(1.0, gathered((o + to * h.t).xy, ripple, far - left + h.t), caustics), 0.0);
+    }
     o += to * (h.t + 1e-3);
     left -= h.t + 1e-3;
   }
@@ -169,6 +178,74 @@ fn texel(i: u32, uv: vec2f) -> vec3f {
   let c = texels[bitcast<u32>(head.x) + y * w + x];
   return vec3f(f32(c.x & 0xffffu), f32(c.x >> 16u), f32(c.y & 0xffffu)) / 65535.0;
 }
+
+// Pictures laid on surfaces: as far as each covers, it's what the surface is coloured. Only the side it faces has it.
+fn decal(s_in: Surf, p: vec3f) -> Surf {
+  var s = s_in;
+  let n = decals[0].x;
+  for (var i = 0u; i < n; i++) {
+    let r0 = decals[1u + 4u * i];
+    let r1 = decals[2u + 4u * i];
+    let r2 = decals[3u + 4u * i];
+    let facing = bitcast<vec3f>(decals[4u + 4u * i].xyz);
+    let off = p - bitcast<vec3f>(r0.xyz);
+    if (abs(dot(off, facing)) > 0.03 || dot(s.n, facing) < 0.5) { continue; }
+    let a = dot(off, bitcast<vec3f>(r1.xyz)) + 0.5;
+    let b = dot(off, bitcast<vec3f>(r2.xyz)) + 0.5;
+    if (a < 0.0 || a >= 1.0 || b < 0.0 || b >= 1.0) { continue; }
+    let x = min(u32(a * f32(r0.w)), r0.w - 1u);
+    let y = min(u32((1.0 - b) * f32(r1.w)), r1.w - 1u);
+    let at = r2.w + y * r0.w + x;
+    let c = unpack4x8unorm(decals[at / 4u][at % 4u]);
+    s.albedo = mix(s.albedo, pow(c.rgb, vec3f(2.2)), c.a);
+    s.metal = mix(s.metal, 0.0, c.a);
+    s.rough = mix(s.rough, 0.5, c.a);
+    s.ns = normalize(mix(s.ns, s.n, c.a));
+  }
+  return s;
+}
+
+// Ripples finer than those seen in reflections, which make the net of bright lines on the floor of a pool; they drift as
+// the water does.
+fn fine_slope(xy: vec2f, choppy: f32, time: f32) -> vec2f {
+  var grad = vec2f(0.0);
+  var amp = 1.0;
+  var freq = 6.0;
+  var heading = 0.4;
+  for (var i = 0; i < 7; i++) {
+    // (each a golden angle round from the last, and a little finer, so that no two line up)
+    let dir = vec2f(cos(heading), sin(heading));
+    let ph = dot(xy, dir) * freq + time * (1.1 + f32(i) * 0.37) + f32(i) * 1.7;
+    grad += dir * cos(ph) * amp;
+    amp *= 0.86;
+    freq *= 1.23;
+    heading += 2.39996;
+  }
+  return grad * choppy * 0.10;
+}
+
+fn bent(xy: vec2f, choppy: f32) -> vec2f {
+  return ripple_slope(xy, choppy, P.air.z) + fine_slope(xy, choppy, P.air.z);
+}
+
+// How much of the light through rippled water reaches a place this far under where it went through, beside still water:
+// where the ripples bend it together it's brighter, where they spread it, darker. (Each tilt of the surface bends the
+// light about a quarter as much, so a patch of it lands spread by one plus depth over four times how the tilts part.)
+fn gathered(at: vec2f, choppy: f32, depth: f32) -> f32 {
+  let e = 0.005;
+  let parting = (bent(at + vec2f(e, 0.0), choppy).x - bent(at - vec2f(e, 0.0), choppy).x
+    + bent(at + vec2f(0.0, e), choppy).y - bent(at - vec2f(0.0, e), choppy).y) / (2.0 * e);
+  let bend = 0.25 * min(depth, 4.0);
+  let spread = 1.0 + bend * parting;
+  // Seen from one place on the surface only, the light seems to grow where ripples cross; so it's divided by how much,
+  // on average, for ripples that bend it as much (worked out beforehand, as a quarter of a spread of 0 to 3).
+  let k = clamp(bend * choppy * 1.424 * 4.0, 0.0, 11.999);
+  let i = u32(k);
+  let more = mix(GROWS[i], GROWS[i + 1u], k - f32(i));
+  return min(1.0 / max(abs(spread), 0.1), 8.0) / more;
+}
+
+const GROWS = array<f32, 13>(1.0, 1.079, 1.512, 1.832, 1.813, 1.719, 1.597, 1.479, 1.378, 1.283, 1.205, 1.135, 1.064);
 
 fn surface(h: Hit, d: vec3f) -> Surf {
   let e1 = tris[3u * h.tri + 1u].xyz;
@@ -390,6 +467,15 @@ fn lamp(at: u32, p: vec3f) -> Lit {
       let off = dot(e1, -v / d);
       part = smoothstep(e2.x, mix(e2.x, 1.0, 0.35), off);
     }
+    if (a.w == 5.0) {
+      // a real fitting's shape: how bright it is this far round from where it points, 32 steps from 0 to 180 degrees
+      let at_step = acos(clamp(dot(e1, -v / d), -1.0, 1.0)) / PI * 31.0;
+      let i = min(u32(at_step), 30u);
+      let first = bitcast<u32>(e2.x);
+      let lo = mats[first + i / 4u][i % 4u];
+      let hi = mats[first + (i + 1u) / 4u][(i + 1u) % 4u];
+      part = mix(lo, hi, at_step - f32(i));
+    }
     return Lit(v / d, d - 1e-3, l.xyz * (part / (max(d * d, l.w * l.w) * e2.w)));
   }
   let sheet = a.w == 3.0;
@@ -412,12 +498,19 @@ fn capped(l: vec3f) -> vec3f {
 }
 
 /// What the smoke between here and `far` sends this way: light from the sun and from a lamp, once scattered.
+// How much of the light that meets smoke goes on toward the eye, by how far it's turned: dust and haze send most of it on
+// nearly as it was going (Henyey-Greenstein), so a shaft is bright looking toward its light and the air aside stays clear.
+const FORWARD: f32 = 0.55;
+fn scatter(cos_turn: f32) -> f32 {
+  let g2 = FORWARD * FORWARD;
+  return (1.0 - g2) / (4.0 * PI * pow(max(1.0 + g2 - 2.0 * FORWARD * cos_turn, 1e-4), 1.5));
+}
+
 fn smoke(o: vec3f, d: vec3f, far: f32) -> vec3f {
   var got = vec3f(0.0);
-  let some = P.air.y / (4.0 * PI);
   if (max(P.sun_e.x, max(P.sun_e.y, P.sun_e.z)) > 0.0) {
     let t = rnd() * far;
-    got += P.sun_e.xyz * (some * far * exp(-P.air.y * t) * visible(o + d * t, P.sun.xyz, FAR));
+    got += P.sun_e.xyz * (P.air.y * scatter(dot(P.sun.xyz, d)) * far * exp(-P.air.y * t) * visible(o + d * t, P.sun.xyz, FAR));
   }
   if (P.lamps.x > 0u) {
     // more often near the lamp, where it's brightest
@@ -432,7 +525,7 @@ fn smoke(o: vec3f, d: vec3f, far: f32) -> vec3f {
     let x = h * tan(mix(a, b, rnd()));
     let t = clamp(near + x, 0.0, far);
     let l = lamp(at, o + d * t);
-    let one = l.light * (some * exp(-P.air.y * t) * (b - a) * (h * h + x * x) / h);
+    let one = l.light * (P.air.y * scatter(dot(l.to, d)) * exp(-P.air.y * t) * (b - a) * (h * h + x * x) / h);
     if (l.far > 0.0 && max(one.x, max(one.y, one.z)) > 1e-8) { got += one * visible(o + d * t, l.to, l.far); }
   }
   return got;
@@ -487,7 +580,7 @@ fn ripple_slope(xy: vec2f, choppy: f32, time: f32) -> vec2f {
     // turn each wave to a new heading so they cross
     dir = vec2f(dir.x * 0.60 - dir.y * 0.80, dir.x * 0.80 + dir.y * 0.60);
   }
-  return grad * choppy * 0.09;
+  return grad * choppy * 0.10;
 }
 
 fn trace(o0: vec3f, d0: vec3f) -> Path {
@@ -503,7 +596,7 @@ fn trace(o0: vec3f, d0: vec3f) -> Path {
     let hit = closest(o, d, FAR, false);
     var s: Surf;
     let own = bare(o, d, hit.t);
-    let t = own.t;
+    var t = own.t;
     if (first && P.air.y > 0.0) {
       let far = min(t, SMOKE);
       out.light += capped(beta * smoke(o, d, far));
@@ -516,6 +609,23 @@ fn trace(o0: vec3f, d0: vec3f) -> Path {
     }
     if (hit.tri != NONE) {
       s = surface(hit, d);
+      if (decals[0].x > 0u) { s = decal(s, o + d * t); }
+      // a section through something solid: the ray crossed the cut and then met the inside of a face, so it is in the
+      // thing; what it sees is the cut face, filled in, where it crossed
+      let cross_at = (P.cut.w - dot(P.cut.xyz, o)) / dot(P.cut.xyz, d);
+      if (dot(P.cut.xyz, P.cut.xyz) > 0.5 && cross_at > 0.0 && cross_at < t && dot(normalize(cross(tris[3u * hit.tri + 1u].xyz, tris[3u * hit.tri + 2u].xyz)), d) > 0.0) {
+        s.n = select(P.cut.xyz, -P.cut.xyz, dot(P.cut.xyz, d) > 0.0);
+        s.ns = s.n;
+        s.kind = 0u;
+        s.albedo = vec3f(0.22);
+        s.rough = 0.9;
+        s.metal = 0.0;
+        s.glow = 0.0;
+        s.through = 0.0;
+        s.sheen = 0.0;
+        s.ripple = 0.0;
+        t = cross_at;
+      }
       if (P.air.x > 0.0 && t > 30.0) {
         // the air between
         let haze = 1.0 - exp(-(t - 30.0) / P.air.x);
@@ -523,7 +633,11 @@ fn trace(o0: vec3f, d0: vec3f) -> Path {
         beta *= 1.0 - haze;
       }
     } else {
-      if (step == 0u) { out.missed = 1.0; }
+      if (step == 0u) {
+        out.missed = 1.0;
+        // something else goes behind the model there, later
+        if (P.env.w > 0.5) { break; }
+      }
       var l = sky(d);
       if (first) { out.albedo = min(l, vec3f(1.0)); }
       if (P.env.x > 0.0 && bounce_pdf > 0.0) {
@@ -682,12 +796,19 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     } else {
       let px = (f32(x) + rnd()) / f32(P.size.x) * 2.0 - 1.0;
       let py = 1.0 - (f32(y) + rnd()) / f32(P.size.y) * 2.0;
-      let ray = P.fwd.xyz + P.right.xyz * (px * P.eye.w * P.fwd.w) + P.up.xyz * (py * P.eye.w);
-      let r = P.lens.x * sqrt(rnd());
-      let turn = TAU * rnd();
-      let at = P.right.xyz * (r * cos(turn)) + P.up.xyz * (r * sin(turn));
-      rayOrigin = P.eye.xyz + at;
-      dir = normalize(ray * P.lens.y - at);
+      let across = P.right.xyz * px + P.up.xyz * py;
+      if (P.right.w > 0.5) {
+        // flat: every ray goes the same way, from its own place on the picture
+        rayOrigin = P.eye.xyz + across;
+        dir = normalize(P.fwd.xyz);
+      } else {
+        let ray = P.fwd.xyz + across;
+        let r = P.lens.x * sqrt(rnd());
+        let turn = TAU * rnd();
+        let at = normalize(P.right.xyz) * (r * cos(turn)) + normalize(P.up.xyz) * (r * sin(turn));
+        rayOrigin = P.eye.xyz + at;
+        dir = normalize(ray * P.lens.y - at);
+      }
     }
     let path = trace(rayOrigin, dir);
     // a number that is none would spread over the picture

@@ -17,6 +17,28 @@ const ENDS: &str = ".part";
 const STALE: Duration = Duration::from_secs(24 * 3600);
 
 /// A word that wasn't used before, and is hard to guess.
+/// A file someone else named, to read: only an ordinary file here, no bigger than `most` bytes. Not a pipe or a device,
+/// which could be read for ever, and not a place on another computer (on Windows, opening one sends who you are).
+pub fn readable(at: &Path, most: u64) -> Result<()> {
+    let said = at.to_string_lossy();
+    ensure!(!said.starts_with("\\\\") && !said.starts_with("//"), "{} is on another computer; copy it here first", at.display());
+    let m = std::fs::metadata(at).with_context(|| format!("there is no file {}", at.display()))?;
+    ensure!(m.is_file(), "{} isn't a file", at.display());
+    ensure!(m.len() <= most, "{} is too big ({} MB; {} MB at most)", at.display(), m.len() >> 20, most >> 20);
+    Ok(())
+}
+
+/// A text file someone else named, read with care (see `readable`).
+pub fn read_text(at: &Path, most: u64) -> Result<String> {
+    readable(at, most)?;
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut std::io::Read::take(File::open(at)?, most), &mut text).with_context(|| format!("{} isn't text", at.display()))?;
+    Ok(text)
+}
+
+/// The most a picture that's read (a decal, a backdrop) may be, as a file.
+pub const MOST_PICTURE: u64 = 64 << 20;
+
 pub fn fresh() -> String {
     static COUNT: AtomicU64 = AtomicU64::new(0);
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
@@ -87,6 +109,22 @@ pub fn picture_at(p: &image::RgbImage, to: &Path, replace: bool, dpi: Option<u32
     })
 }
 
+/// A picture with see-through parts, as a .png.
+pub fn see_through(p: &image::RgbaImage, to: &Path, replace: bool) -> Result<()> {
+    make(to, replace, |f| Ok(p.write_to(f, image::ImageFormat::Png)?))
+}
+
+/// Any picture (16-bit grey, say), of the kind its name ends in.
+pub fn any_picture(p: &image::DynamicImage, to: &Path, replace: bool) -> Result<()> {
+    let kind = image::ImageFormat::from_path(to).with_context(|| format!("{} isn't the name of a picture", to.display()))?;
+    make(to, replace, |f| Ok(p.write_to(f, kind)?))
+}
+
+/// Some bytes, written whole or not at all; over what's there only if `replace`.
+pub fn bytes(to: &Path, bytes: &[u8], replace: bool) -> Result<()> {
+    make(to, replace, |f| Ok(f.write_all(bytes)?))
+}
+
 fn make(to: &Path, replace: bool, fill: impl FnOnce(&mut BufWriter<File>) -> Result<()>) -> Result<()> {
     let (file, at) = scratch(to)?;
     let mut file = BufWriter::new(file);
@@ -150,6 +188,21 @@ pub fn sweep(near: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_ordinary_file_of_a_sensible_size_is_read() {
+        let dir = std::env::temp_dir().join(format!("rendercraft-readable-{}", fresh()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let small = dir.join("a.ies");
+        std::fs::write(&small, "TILT=NONE").unwrap();
+        assert_eq!(read_text(&small, 100).unwrap(), "TILT=NONE");
+        assert!(read_text(&small, 4).unwrap_err().to_string().contains("too big"));
+        assert!(readable(&dir, 100).unwrap_err().to_string().contains("isn't a file"));
+        assert!(readable(Path::new("//elsewhere/share/a.png"), 100).is_err());
+        #[cfg(unix)]
+        assert!(read_text(Path::new("/dev/zero"), 100).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     fn names(dir: &Path) -> Vec<String> {
         let mut all: Vec<_> = std::fs::read_dir(dir).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect();

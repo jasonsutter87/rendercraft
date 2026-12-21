@@ -1,6 +1,9 @@
 //! The page of controls: view, time of day, size and quality.
 
-use crate::{codec, film, place, sun};
+use crate::{codec, film, look, place, sun};
+use crate::look::{Backdrop, Post};
+use crate::trace::{self, Cut, Shape};
+use glam::Vec3;
 use crate::studio::Ask;
 use crate::style::{self, button, colours, heading, hint, strong, WIDE};
 use eframe::egui::{self, Align, Layout, RichText};
@@ -15,6 +18,14 @@ const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Au
 const LIVE_SAMPLES: [u32; 7] = [8, 15, 32, 64, 128, SAMPLES_AT_REST, 512];
 
 /// A name, and what goes at the other end.
+fn shape_name(s: Shape) -> &'static str {
+    match s {
+        Shape::Usual => "As the eye sees",
+        Shape::Upright => "Walls upright",
+        Shape::Flat => "Flat (no perspective)",
+    }
+}
+
 pub(super) fn plain_row<R>(ui: &mut egui::Ui, name: &str, end: impl FnOnce(&mut egui::Ui) -> R) -> R {
     ui.allocate_ui_with_layout(egui::vec2(WIDE, 34.0), Layout::left_to_right(Align::Center), |ui| {
         ui.label(name);
@@ -66,12 +77,70 @@ impl App {
     fn controls(&mut self, ui: &mut egui::Ui) {
         ui.set_width(WIDE);
         self.views_and_lens(ui);
+        self.section_controls(ui);
         self.time_of_day(ui);
         self.weather_controls(ui);
         self.look_controls(ui);
+        self.backdrop_controls(ui);
         self.live_controls(ui);
         self.gpu_choice(ui);
         self.output(ui);
+        self.passes_switch(ui);
+    }
+
+    /// A cut through the model, to see inside: from above (a plan) or from the front (what's between the camera and the plane
+    /// goes), and how far in.
+    fn section_controls(&mut self, ui: &mut egui::Ui) {
+        let Some((lo, hi)) = self.seen().map(|s| s.extent()).filter(|(lo, hi)| lo.x <= hi.x) else { return };
+        let mut on = self.camera.cut.is_some();
+        plain_row(ui, "Cut through the model", |ui| {
+            style::says(style::switch(ui, &mut on, "Cut through the model"), "A section: part of the model is cut away so you can see inside. Walls and floors that are cut are filled in. The model itself isn't changed.");
+        });
+        let level = |c: &trace::Camera| (c.eye - c.target).with_z(0.0).try_normalize().unwrap_or(Vec3::NEG_Y);
+        // how far along `toward` the model reaches, either way
+        let span = |toward: Vec3| (0..8).map(|i| toward.dot(Vec3::new(if i & 1 == 0 { lo.x } else { hi.x }, if i & 2 == 0 { lo.y } else { hi.y }, if i & 4 == 0 { lo.z } else { hi.z }))).fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(v), b.max(v)));
+        let mut cut = match (on, self.camera.cut) {
+            (false, _) => None,
+            (true, Some(c)) => Some(c),
+            // (to begin with, from above at a person's height, or the middle of a low model)
+            (true, None) => Some(Cut { toward: Vec3::Z, at: (lo.z + 1.5).min((lo.z + hi.z) * 0.5) }),
+        };
+        if let Some(c) = &mut cut {
+            let mut above = c.toward == Vec3::Z;
+            plain_row(ui, "Cut", |ui| {
+                ui.selectable_value(&mut above, true, "From above");
+                ui.selectable_value(&mut above, false, "From the front");
+            });
+            let toward = if above { Vec3::Z } else { level(&self.camera) };
+            if toward != c.toward {
+                let (a, b) = span(toward);
+                *c = Cut { toward, at: (a + b) * 0.5 };
+            }
+            let (a, b) = span(toward);
+            let mut part = ((c.at - a) / (b - a).max(1e-3)).clamp(0.0, 1.0);
+            if slider(ui, if above { "Height" } else { "How far in" }, &mut part, 0.0..=1.0, 0.005, |v| format!("{:.0}%", v * 100.0)) {
+                c.at = a + part * (b - a);
+            }
+        }
+        if cut != self.camera.cut {
+            self.camera.cut = cut;
+            self.touch(false);
+        }
+    }
+
+    /// Whether a saved picture has its passes beside it, for finishing in another program.
+    fn passes_switch(&mut self, ui: &mut egui::Ui) {
+        if self.reel.on {
+            return;
+        }
+        let mut on = self.post.passes;
+        plain_row(ui, "Save the passes too", |ui| {
+            style::says(style::switch(ui, &mut on, "Save the passes too"), "Beside the picture: an OpenEXR of its light (high range, before the film look) with depth, normals, colour and material and object ids; and pictures of the depth, the normals and the ids. For finishing in another program.");
+        });
+        if on != self.post.passes {
+            self.post.passes = on;
+        }
+        ui.add_space(8.0);
     }
 
     /// The sky to pick: clear, a few clouds, cloudy or overcast. Both the sky and the light change to match. A model that
@@ -114,7 +183,58 @@ impl App {
             self.touch(true);
         }
         if !self.post.neutral() && style::says(button(ui, None, "Reset the look", false, Some(WIDE)), "Warmth, contrast and bloom back to the middle").clicked() {
-            self.post = Default::default();
+            // (what's behind the model isn't part of the look)
+            self.post = Post { backdrop: self.post.backdrop.clone(), passes: self.post.passes, ..Default::default() };
+            self.touch(false);
+        }
+    }
+
+    /// What's behind the model where the camera sees open sky: the sky, nothing (for a see-through .png), a colour, or a photo.
+    fn backdrop_controls(&mut self, ui: &mut egui::Ui) {
+        heading(ui, "Behind the model");
+        ui.add_space(2.0);
+        let was = self.post.backdrop.clone();
+        let mut back = was.clone();
+        let kind = |b: &Backdrop| match b {
+            Backdrop::Sky => "The sky",
+            Backdrop::Clear => "Nothing (see-through)",
+            Backdrop::Colour(_) => "A colour",
+            Backdrop::Photo(_) => "A picture",
+        };
+        plain_row(ui, "Behind", |ui| {
+            let r = egui::ComboBox::from_id_salt("backdrop").width(170.0).selected_text(kind(&back)).show_ui(ui, |ui| {
+                for b in [Backdrop::Sky, Backdrop::Clear, Backdrop::Colour([255; 3])] {
+                    let on = std::mem::discriminant(&b) == std::mem::discriminant(&back);
+                    if ui.selectable_label(on, kind(&b)).clicked() && !on {
+                        back = b;
+                    }
+                }
+                if ui.selectable_label(matches!(back, Backdrop::Photo(_)), "A picture…").clicked() {
+                    if let Some(p) = rfd::FileDialog::new().add_filter("Pictures", &["png", "jpg", "jpeg"]).pick_file() {
+                        match look::photo(&p) {
+                            Ok(_) => back = Backdrop::Photo(p),
+                            Err(e) => self.note = Some(super::Note::Trouble(e)),
+                        }
+                    }
+                }
+            });
+            style::says(r.response, "What shows where the sky would be. The sky still lights the scene, and is still seen in reflections and through windows.");
+        });
+        match &mut back {
+            Backdrop::Colour(c) => {
+                plain_row(ui, "Colour", |ui| {
+                    ui.color_edit_button_srgb(c);
+                });
+            }
+            Backdrop::Photo(p) => hint(ui, &format!("{} fills the picture.", p.file_name().unwrap_or_default().to_string_lossy())),
+            Backdrop::Clear => hint(ui, "Save the picture as a .png to keep it see-through."),
+            Backdrop::Sky => {}
+        }
+        if !back.is_sky() {
+            hint(ui, "Films and 360° panoramas keep the sky.");
+        }
+        if back != was {
+            self.post.backdrop = back;
             self.touch(false);
         }
     }
@@ -180,7 +300,10 @@ impl App {
         });
         self.save_several(ui);
         if let Some(i) = to {
+            // (a view is a place to stand; the lens's shape is kept)
+            let shape = self.camera.shape;
             (self.camera, self.view) = (self.views[i].1.clone(), Some(i));
+            self.camera.shape = shape;
             // (it stays the time of day it is)
             if self.time() == 0 && !self.place.real {
                 self.find_sun();
@@ -191,8 +314,26 @@ impl App {
         if slider(ui, "Width", &mut self.camera.fov, 15.0..=90.0, 1.0, |v| format!("{v:.0}°")) {
             self.touch(true);
         }
+        self.lens_shape(ui);
         self.focus_controls(ui);
         self.my_views(ui);
+    }
+
+    /// As the eye sees, with walls kept upright, or flat for plans and elevations.
+    fn lens_shape(&mut self, ui: &mut egui::Ui) {
+        let mut shape = self.camera.shape;
+        plain_row(ui, "Shape", |ui| {
+            let r = egui::ComboBox::from_id_salt("lens shape").width(150.0).selected_text(shape_name(shape)).show_ui(ui, |ui| {
+                for s in [Shape::Usual, Shape::Upright, Shape::Flat] {
+                    ui.selectable_value(&mut shape, s, shape_name(s));
+                }
+            });
+            style::says(r.response, "Walls upright: tall things don't lean, however you tip the camera. Flat: no perspective, for plans and elevations. It starts where the camera stands, so stand outside the building for an elevation, or above it for a plan.");
+        });
+        if shape != self.camera.shape {
+            self.camera.shape = shape;
+            self.touch(false);
+        }
     }
 
     /// Tick some of the views and save them all at once, in whatever light it is now.
@@ -264,7 +405,9 @@ impl App {
         if slider(ui, "Brightness", &mut self.brighter, -3.0..=3.0, 0.1, signed) {
             self.touch(true);
         }
-        if slider(ui, "Haze", &mut self.haze, 0.0..=100.0, 1.0, |v| format!("{v:.0}%")) {
+        let haze = ui.scope(|ui| slider(ui, "Haze", &mut self.haze, 0.0..=100.0, 1.0, |v| format!("{v:.0}%")));
+        style::says(haze.response, "Dust in the air, which shows light passing through it: shafts of sun through a window, and the beams of lamps and spotlights. They're brightest looking toward the light.");
+        if haze.inner {
             self.touch(true);
         }
         if self.roofless && style::row(ui, &self.art.ceiling, "Ceiling", |ui| style::says(style::switch(ui, &mut self.ceiling, "Ceiling"), "This room was drawn without one. From above, you always see in.")).changed() {

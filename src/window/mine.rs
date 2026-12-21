@@ -160,18 +160,17 @@ impl App {
         }
         if r.clicked() {
             let lens = Lens::of(&self.camera, space, self.taller(space));
-            let ray = lens.ray(r.interact_pointer_pos().unwrap_or(space.center()));
-            self.focus_along(&lens, ray);
+            let (from, ray) = lens.ray_from(r.interact_pointer_pos().unwrap_or(space.center()));
+            self.focus_along(&lens, from, ray);
         }
     }
 
     /// Sharp where a ray from the camera first meets something. (How far it is along where the camera looks, which is what the
     /// lens is focused by, and not along the ray.)
-    pub(super) fn focus_along(&mut self, lens: &Lens, ray: glam::Vec3) {
-        let along = ray.dot(lens.fwd);
-        let Some(t) = self.seen().filter(|_| along > 0.05).and_then(|s| s.bvh.hit(self.camera.eye, ray)).map(|h| h.0) else { return };
+    pub(super) fn focus_along(&mut self, lens: &Lens, from: glam::Vec3, ray: glam::Vec3) {
+        let Some(t) = self.seen().filter(|_| ray.dot(lens.fwd) > 0.05).and_then(|s| s.bvh.hit(from, ray)).map(|h| h.0) else { return };
         let was = self.camera.blur();
-        self.camera.focus_on(t * along);
+        self.camera.focus_on(lens.depth(from + ray * t));
         if was == 0.0 {
             self.camera.set_blur(FIRST_BLUR);
         }
@@ -232,7 +231,7 @@ mod tests {
         app.camera.set_blur(0.5);
         // behind the camera is nothing to be sharp
         let held = app.camera.clone();
-        app.focus_along(&lens, -lens.fwd);
+        app.focus_along(&lens, app.camera.eye, -lens.fwd);
         assert!(app.camera == held);
 
         // saved with a name, and the camera moved away

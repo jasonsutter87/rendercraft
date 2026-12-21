@@ -25,6 +25,9 @@ struct CameraArgs {
     eye: Option<[f32; 3]>,
     target: Option<[f32; 3]>,
     fov: Option<f32>,
+    shape: Option<crate::trace::Shape>,
+    /// a plan: everything above this height (metres) is cut away
+    cut_above: Option<f32>,
     /// how blurred what's out of focus is, 0 to 100 (a view saved with a blur keeps it if this isn't said)
     blur: Option<f32>,
     /// how far from the camera is sharp, in metres (what it looks at, if not said)
@@ -41,6 +44,38 @@ struct LightArg {
     colour: Option<String>,
     beam: Option<f32>,
     aim: Option<[f32; 3]>,
+    /// a real fitting's shape of light: "downlight", "spot", "wall_wash", an IES file, or "none"
+    profile: Option<String>,
+}
+
+/// A picture laid on a surface.
+#[derive(Deserialize, Clone, Default)]
+struct DecalArg {
+    picture: String,
+    at: [f32; 3],
+    facing: Option<[f32; 3]>,
+    width: Option<f32>,
+    turn: Option<f32>,
+}
+
+/// The surface nearest a place, if one is within half a metre of it, straight along one of the axes: the place on it, and
+/// which way it faces.
+fn surface_near(s: &Scene, at: Vec3) -> Option<(Vec3, Vec3)> {
+    const NEAR: f32 = 0.5;
+    let near = |n: Vec3| s.bvh.hit(at + n * NEAR, -n).filter(|h| h.0 < NEAR * 2.0).map(|h| ((h.0 - NEAR).abs(), at + n * (NEAR - h.0), n));
+    let axes = [Vec3::X, -Vec3::X, Vec3::Y, -Vec3::Y, Vec3::Z, -Vec3::Z];
+    axes.into_iter().filter_map(near).min_by(|a, b| a.0.total_cmp(&b.0)).map(|h| (h.1, h.2))
+}
+
+/// Lights set together, by their names.
+#[derive(Deserialize, Clone, Default)]
+struct GroupArg {
+    name: String,
+    lights: Vec<String>,
+    on: Option<bool>,
+    brightness: Option<f32>,
+    kelvin: Option<f32>,
+    colour: Option<String>,
 }
 
 #[derive(Deserialize, Clone, Copy, PartialEq)]
@@ -67,6 +102,7 @@ struct AddArg {
     kelvin: Option<f32>,
     colour: Option<String>,
     beam: Option<f32>,
+    profile: Option<String>,
 }
 
 #[derive(Deserialize, Clone, Copy, PartialEq)]
@@ -87,6 +123,12 @@ struct LightArgs {
     lamps: Option<bool>,
     lights: Vec<LightArg>,
     add_lights: Vec<AddArg>,
+    light_groups: Vec<GroupArg>,
+    decals: Vec<DecalArg>,
+    /// what's behind the model where the sky would be: "sky", "clear", "#rrggbb" or a picture's file
+    backdrop: Option<String>,
+    /// a saved picture has its passes saved beside it
+    passes: bool,
 }
 
 #[derive(Deserialize)]
@@ -166,6 +208,11 @@ fn camera(stage: &Stage, mine: &[(String, Camera)], a: &CameraArgs) -> Result<Ca
     c.eye = a.eye.map_or(c.eye, Vec3::from);
     c.target = a.target.map_or(c.target, Vec3::from);
     c.fov = a.fov.unwrap_or(c.fov).clamp(5.0, 120.0);
+    c.shape = a.shape.unwrap_or(c.shape);
+    if let Some(h) = a.cut_above {
+        ensure!(h.is_finite(), "cut_above is a height in metres");
+        c.cut = Some(crate::trace::Cut { toward: Vec3::Z, at: h });
+    }
     ensure!(c.eye.distance(c.target) > 1e-3, "the camera is where it's looking: eye and target have to differ");
     ensure!(a.focus.is_none_or(|f| f.is_finite() && f > 0.0), "focus is how far from the camera is sharp, in metres, more than 0");
     ensure!(a.blur.is_none_or(f32::is_finite), "blur is a number from 0 to 100");
@@ -191,6 +238,7 @@ fn colour(text: &str) -> Result<Vec3> {
 
 impl LightArg {
     fn over(&self, d: Dial) -> Result<Dial> {
+        ensure!(self.aim.iter().flatten().chain(&self.brightness).chain(&self.kelvin).chain(&self.beam).all(|v| v.is_finite()), "a light's numbers have to be numbers");
         Ok(Dial {
             on: self.on.unwrap_or(d.on),
             stops: self.brightness.unwrap_or(d.stops).clamp(-8.0, 8.0),
@@ -202,8 +250,25 @@ impl LightArg {
             },
             beam: self.beam.map(|b| b.clamp(5.0, 170.0)).or(d.beam),
             aim: self.aim.map(Vec3::from).or(d.aim),
+            group: d.group,
+            profile: match self.profile.as_deref() {
+                None => d.profile,
+                Some("none" | "") => None,
+                Some(p) => Some(profile(p)?),
+            },
         })
     }
+}
+
+/// A light's shape by its name, or read from an IES file.
+fn profile(said: &str) -> Result<crate::trace::Profile> {
+    use crate::trace::Profile;
+    let plain = said.to_ascii_lowercase().replace([' ', '-'], "_");
+    if let Some(p) = Profile::BUILT_IN.into_iter().find(|p| serde_json::to_value(p).ok().and_then(|v| v.as_str().map(str::to_string)) == Some(plain.clone())) {
+        return Ok(p);
+    }
+    let text = safe::read_text(Path::new(said), 1 << 20).with_context(|| format!("\"{said}\" is neither downlight, spot nor wall_wash, nor an IES file that can be read"))?;
+    crate::trace::read_ies(&text).map_err(anyhow::Error::msg)
 }
 
 /// The sun for a date and a time of day at the model's place; nothing if neither was asked for, and a plain refusal if there's
@@ -241,7 +306,8 @@ fn setup(stage: &Stage, camera: &Camera, ceiling: bool, a: &LightArgs, real: Opt
     }
     ensure!(a.add_lights.len() <= MOST_OWN, "not more than {MOST_OWN} lights can be added");
     for (i, l) in a.add_lights.iter().enumerate() {
-        let of = LightArg { name: String::new(), on: l.on, brightness: l.brightness, kelvin: l.kelvin, colour: l.colour.clone(), beam: if l.kind == Kind::Spotlight { l.beam.or(Some(40.0)) } else { l.beam }, aim: l.aim };
+        ensure!(l.at.iter().chain(&l.size).chain(&l.width).chain(&l.height).all(|v| v.is_finite()), "a light's numbers have to be numbers");
+        let of = LightArg { name: String::new(), on: l.on, brightness: l.brightness, kelvin: l.kelvin, colour: l.colour.clone(), beam: if l.kind == Kind::Spotlight { l.beam.or(Some(40.0)) } else { l.beam }, aim: l.aim, profile: l.profile.clone() };
         let at = Vec3::from(l.at);
         let toward = (l.aim.map_or(at - Vec3::Z, Vec3::from) - at).normalize_or(-Vec3::Z);
         let mut own = Own { name: l.name.clone(), id: i as u64 + 1, ..Own::new(at, of.over(Dial { aim: Some(at - Vec3::Z), ..Dial::default() })?) };
@@ -256,7 +322,45 @@ fn setup(stage: &Stage, camera: &Camera, ceiling: bool, a: &LightArgs, real: Opt
         }
         dials.own.push(own);
     }
-    Ok(Setup { sun: [at[0].rem_euclid(360.0), at[1].clamp(sun::NIGHT, 90.0)], brighter: a.brighter.clamp(-8.0, 8.0), haze: a.haze.clamp(0.0, 100.0), lamps: a.lamps.unwrap_or(true), dials, ..Default::default() })
+    ensure!(a.light_groups.len() < 250, "that's too many groups of lights");
+    for (i, g) in a.light_groups.iter().enumerate() {
+        ensure!(g.brightness.iter().chain(&g.kelvin).all(|v| v.is_finite()), "a group's numbers have to be numbers");
+        let n = i as u8 + 1;
+        for name in &g.lights {
+            let mut found = false;
+            for f in scene.fixtures.iter().filter(|f| f.name.eq_ignore_ascii_case(name)) {
+                dials.set.entry(f.key).or_default().group = n;
+                found = true;
+            }
+            for o in dials.own.iter_mut().filter(|o| o.name.eq_ignore_ascii_case(name)) {
+                (o.dial.group, found) = (n, true);
+            }
+            ensure!(found, "the group \"{}\" has \"{name}\" in it, but there is no light called that; there is: {}", g.name, names(scene.fixtures.iter().map(|f| f.name.as_str()).chain(dials.own.iter().map(|o| o.name.as_str()).filter(|n| !n.is_empty()))));
+        }
+        dials.groups.push(crate::trace::LightGroup {
+            name: g.name.clone(),
+            on: g.on.unwrap_or(true),
+            stops: g.brightness.unwrap_or(0.0).clamp(-8.0, 8.0),
+            kelvin: g.kelvin.map_or(crate::trace::Dial::default().kelvin, |k| k.clamp(1000.0, 12_000.0)),
+            colour: g.colour.as_deref().map(colour).transpose()?,
+        });
+    }
+    ensure!(a.decals.len() <= crate::trace::MOST_DECALS, "not more than {} decals", crate::trace::MOST_DECALS);
+    let mut coats = crate::trace::Coats::default();
+    for d in &a.decals {
+        let (at, facing) = match d.facing {
+            Some(f) => (Vec3::from(d.at), Vec3::from(f).try_normalize().context("a decal's facing is which way it faces, not nothing")?),
+            None => surface_near(scene, Vec3::from(d.at)).with_context(|| format!("there's no surface within half a metre of {:?} for a decal to go on", d.at))?,
+        };
+        let picture = PathBuf::from(&d.picture);
+        ensure!(d.at.iter().chain(d.facing.iter().flatten()).chain(&d.width).chain(&d.turn).all(|v| v.is_finite()), "a decal's numbers have to be numbers");
+        safe::readable(&picture, safe::MOST_PICTURE)?;
+        ensure!(image::image_dimensions(&picture).is_ok(), "\"{}\" isn't a picture that can be read", d.picture);
+        coats.decals.push(crate::trace::Decal { width: d.width.unwrap_or(1.0).clamp(0.01, 100.0), turn: d.turn.unwrap_or(0.0), ..crate::trace::Decal::new(picture, at, facing) });
+    }
+    let backdrop = a.backdrop.as_deref().map(crate::look::Backdrop::parse).transpose().map_err(anyhow::Error::msg)?.unwrap_or_default();
+    let post = crate::look::Post { backdrop, passes: a.passes, ..Default::default() };
+    Ok(Setup { sun: [at[0].rem_euclid(360.0), at[1].clamp(sun::NIGHT, 90.0)], brighter: a.brighter.clamp(-8.0, 8.0), haze: a.haze.clamp(0.0, 100.0), lamps: a.lamps.unwrap_or(true), dials, post, coats, ..Default::default() })
 }
 
 /// A path that's the same however it's written.
@@ -502,6 +606,10 @@ impl Session {
     fn render_picture(&self, a: PictureArgs) -> Result<Value> {
         if let Some(to) = &a.save_to {
             may_write(to, &["png", "jpg"], a.replace, &held(&self.made))?;
+            // (the passes beside it are held to the same: one made here before, and replace said, or none there)
+            for p in crate::passes::names(to).iter().filter(|_| a.light.passes) {
+                may_write(p, &["png", "exr"], a.replace, &held(&self.made))?;
+            }
         }
         // (said before the work, and the size it comes to even if it was asked for too big)
         let shape = output::asked(a.size, a.print.as_deref(), a.landscape, a.dpi, studio::DEFAULT_SIZE)?;
@@ -514,10 +622,12 @@ impl Session {
             let camera = camera(stage, &mine, &a.camera)?;
             let real = real_sun(stage, &a.date, &a.clock)?;
             let setup = setup(stage, &camera, ceiling, &a.light, real)?;
-            let p = studio::still(&s.card, stage, &camera, &setup, ceiling, shape.size, samples)?;
+            let p = studio::still_kept(&s.card, stage, &camera, &setup, ceiling, shape.size, samples, a.save_to.as_deref().map(|to| (to, a.replace, shape.dpi)))?;
             if let Some(to) = &a.save_to {
-                safe::picture_at(&p, to, a.replace, shape.dpi)?;
                 held(&made).insert(plain(to));
+                if a.light.passes {
+                    held(&made).extend(crate::passes::names(to).iter().map(|p| plain(p)));
+                }
             }
             Ok((p, setup.sun, a.save_to))
         })?;
@@ -676,6 +786,7 @@ pub fn catalog() -> Value {
         "colour": { "type": "string", "description": "like #ff8800, in place of kelvin" },
         "beam": number("how wide a spotlight's beam is, in degrees; a lamp given one shines only that way"),
         "aim": place("what it shines at"),
+        "profile": { "type": "string", "description": "a real fitting's shape of light, pointing at aim (straight down if not said): \"downlight\", \"spot\", \"wall_wash\", the path of an IES file (LM-63, type C), or \"none\"" },
     });
     let join = |parts: &[&Value]| Value::Object(parts.iter().filter_map(|p| p.as_object()).flatten().map(|(k, v)| (k.clone(), v.clone())).collect());
     let camera = json!({
@@ -683,6 +794,8 @@ pub fn catalog() -> Value {
         "eye": place("where the camera is, in place of a view's"),
         "target": place("what it looks at"),
         "fov": number("how much it sees from top to bottom, in degrees"),
+        "cut_above": number("a section: everything above this height (metres) is cut away, to see in from above like a plan; cut walls are filled in"),
+        "shape": { "type": "string", "enum": ["usual", "upright", "flat"], "description": "usual: as the eye sees; upright: walls stay upright however the camera tips (two-point perspective); flat: no perspective (orthographic), as big far off as near" },
         "blur": number("0 to 100: how blurred what's out of focus is (a view saved with a blur keeps it)"),
         "focus": number("how far from the camera is sharp, in metres (what it looks at, if not said). The picture is sharp there and soft in front and behind, if there's any blur"),
     });
@@ -690,6 +803,8 @@ pub fn catalog() -> Value {
         "time": { "type": "string", "enum": ["day", "dusk", "night"] },
         "sun": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2, "description": "degrees clockwise from north, and above the horizon (-4 is dusk, -14 night); if not said, where it looks good" },
         "brighter": number("the whole picture, in stops"),
+        "passes": { "type": "boolean", "description": "with save_to: also save the picture's passes beside it, named after it: \"<name> passes.exr\" (the light before the film curve, high range, with A, Z depth, N.X/N.Y/N.Z normals, albedo and material and object ids) and \"<name> depth.png\", \"normal.png\", \"material id.png\", \"object id.png\"" },
+        "backdrop": { "type": "string", "description": "what's behind the model where the sky would be (pictures only): \"sky\" (as usual), \"clear\" (see-through; save as .png), a colour \"#rrggbb\", or a picture's file" },
         "haze": number("0 to 100: smoke in the air, which shows beams"),
         "lamps": { "type": "boolean", "description": "false puts out every lamp" },
         "lights": { "type": "array", "description": "changes to the model's own lights", "items": { "type": "object", "required": ["name"], "properties": join(&[&json!({ "name": { "type": "string", "description": "as open_model says" } }), &dial]) } },
@@ -697,6 +812,21 @@ pub fn catalog() -> Value {
             "kind": { "type": "string", "enum": ["bulb", "spotlight", "panel"], "description": "a panel is a glowing rectangle" },
             "at": place("where"), "name": { "type": "string" }, "size": number("how wide a bulb is (metres); a bigger one has softer shadows"), "width": number("of a panel"), "height": number("of a panel"),
         }), &dial]) } },
+        "decals": { "type": "array", "description": "pictures laid on surfaces, like a sign, a logo or a poster (pictures only)", "items": { "type": "object", "required": ["picture", "at"], "properties": {
+            "picture": { "type": "string", "description": "a picture's file; what's see-through in a PNG is left as the surface was" },
+            "at": place("its middle: it goes onto the surface nearest there, within half a metre"),
+            "facing": place("which way it faces, with at right on the surface; if not said, as the nearest surface does"),
+            "width": number("metres across (1 if not said); it's as tall as its picture makes it"),
+            "turn": number("degrees, anticlockwise as one faces it"),
+        } } },
+        "light_groups": { "type": "array", "description": "lights set together (a light mix): each group dials all its lights up, down, or to one colour, on top of how each is set", "items": { "type": "object", "required": ["name", "lights"], "properties": {
+            "name": { "type": "string" },
+            "lights": { "type": "array", "items": { "type": "string" }, "description": "the names of the model's lights (as open_model says) and of added ones" },
+            "on": { "type": "boolean" },
+            "brightness": number("in stops, on top of each light's own: 1 is twice as bright"),
+            "kelvin": number("all of them this warm (2700) or cool (6500)"),
+            "colour": { "type": "string", "description": "all of them this colour, \"#rrggbb\"" },
+        } } },
     });
     let model = json!({ "model": { "type": "string", "description": "the model's file (.sketchcraft, .skp, .fbx or .obj), best as a whole path" } });
     let model_or_open = json!({ "model": { "type": "string", "description": "the model's file (.sketchcraft, .skp, .fbx or .obj), best as a whole path; if not said, the one opened last" } });

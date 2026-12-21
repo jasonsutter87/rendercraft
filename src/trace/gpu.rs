@@ -1,8 +1,8 @@
 //! The tracer's side of the graphics card: sends the scene, and asks for samples a piece at a time (the card also draws the
 //! screen, and Windows stops one that is busy for 2 seconds). Grown from SketchCraft's pt/gpu.rs.
 
-use super::lights::{self, Dials, MOST_OWN};
-use super::{Camera, Coats, Kind, Lamp, Light, Mat, Scene, Shot, Sums};
+use super::lights::{self, Dials, Own, MOST_OWN};
+use super::{Camera, Coats, Decal, Kind, Lamp, Light, Mat, Scene, Shot, Sums, MOST_DECALS};
 use anyhow::{bail, ensure, Context, Result};
 use glam::{Vec3, Vec4};
 use std::cell::{Cell, RefCell};
@@ -48,6 +48,8 @@ pub struct Uploaded {
     coats: RefCell<Coats>,
     /// triangles that are made of something else for now: shades with a bulb put in
     shades: RefCell<Vec<usize>>,
+    /// pictures laid on surfaces, and as the shader has them
+    decals: RefCell<(Vec<Decal>, wgpu::Buffer)>,
 }
 
 /// A picture being drawn.
@@ -83,6 +85,29 @@ fn bits(v: u32) -> f32 {
 fn bytes(v: &[[f32; 4]]) -> Vec<u8> {
     v.iter().flatten().flat_map(|x| x.to_bits().to_le_bytes()).collect()
 }
+/// Decals as the shader reads them: how many, then four rows of four for each, then their pictures, a texel (sRGB and
+/// how solid, a byte each) to a number.
+fn decal_rows(of: &[Decal]) -> Vec<u32> {
+    let shown: Vec<(&Decal, image::RgbaImage)> = of.iter().take(MOST_DECALS).filter_map(|d| Some((d, d.read()?))).collect();
+    let mut out = vec![shown.len() as u32, 0, 0, 0];
+    let mut at = (1 + 4 * shown.len()) as u32 * 4;
+    let row = |v: Vec3, w: u32| [v.x.to_bits(), v.y.to_bits(), v.z.to_bits(), w];
+    for (d, p) in &shown {
+        let (w, h) = p.dimensions();
+        // (across and up, so far that a dot with them is -0.5 to 0.5 over the picture)
+        let [u, v] = d.sides(w as f32 / h as f32);
+        out.extend(row(d.at, w));
+        out.extend(row(u / u.length_squared(), h));
+        out.extend(row(v / v.length_squared(), at));
+        out.extend(row(d.facing.normalize_or(Vec3::Z), 0));
+        at += w * h;
+    }
+    for (_, p) in &shown {
+        out.extend(p.pixels().map(|c| u32::from_le_bytes(c.0)));
+    }
+    out
+}
+
 fn v4(v: Vec3, w: f32) -> [f32; 4] {
     [v.x, v.y, v.z, w]
 }
@@ -100,15 +125,18 @@ fn mat_rows(m: &Mat, of: usize) -> [[f32; 4]; 4] {
         Kind::Glass => 1,
         Kind::Light => 2,
     };
-    [v4(m.color, m.rough), [m.metal, bits(kind), pic(m.picture), m.bumps], [pic(m.rough_map), pic(m.metal_map), pic(m.normal_map), m.through], [m.sheen, m.glow, m.ripple, 0.0]]
+    [v4(m.color, m.rough), [m.metal, bits(kind), pic(m.picture), m.bumps], [pic(m.rough_map), pic(m.metal_map), pic(m.normal_map), m.through], [m.sheen, m.glow, m.ripple, m.caustics]]
 }
 
-/// The lamps that shine, as the shader reads them, and how many.
-fn lamp_rows(of: &[Lamp]) -> (u32, Vec<[f32; 4]>) {
+/// The lamps that shine, as the shader reads them, and how many. `at`: where in the table they go; a lamp's profile comes
+/// after all of them, `STEPS` numbers four to a row.
+fn lamp_rows(of: &[Lamp], at: u32) -> (u32, Vec<[f32; 4]>) {
     let lamps: Vec<(&Lamp, f32)> = of.iter().map(|l| (l, l.power())).filter(|l| l.1 > 0.0 && l.1.is_finite()).collect();
     let all: f32 = lamps.iter().map(|l| l.1).sum();
     let mut so_far = 0.0;
-    let rows = lamps.iter().enumerate().flat_map(|(i, (l, power))| {
+    let mut curves: Vec<[f32; 4]> = vec![];
+    let after = at + lamps.len() as u32 * 4;
+    let rows: Vec<[f32; 4]> = lamps.iter().enumerate().flat_map(|(i, (l, power))| {
         let chance = power / all;
         so_far = if i + 1 == lamps.len() { 2.0 } else { so_far + chance };
         match l {
@@ -117,10 +145,14 @@ fn lamp_rows(of: &[Lamp]) -> (u32, Vec<[f32; 4]>) {
             Lamp::Globe { at, radius, light } => [v4(*at, 4.0), v4(Vec3::X, so_far), v4(Vec3::Y, chance), v4(*light, *radius)],
             Lamp::Panel { a, e1, e2, light } => [v4(*a, 3.0), v4(*e1, so_far), v4(*e2, chance), v4(*light, e1.cross(*e2).length())],
             Lamp::Face { a, e1, e2, light } => [v4(*a, 1.0), v4(*e1, so_far), v4(*e2, chance), v4(*light, e1.cross(*e2).length() * 0.5)],
+            Lamp::Shaped { at, radius, aim, profile, light } => {
+                let starts = after + curves.len() as u32;
+                curves.extend(profile.curve().chunks(4).map(|c| [c[0], c[1], c[2], c[3]]));
+                [v4(*at, 5.0), v4(*aim, so_far), [bits(starts), 0.0, 0.0, chance], v4(*light, *radius)]
+            }
         }
-    });
-    let rows = rows.collect();
-    (lamps.len() as u32, rows)
+    }).collect();
+    (lamps.len() as u32, [rows, curves].concat())
 }
 
 /// Shared by the open and closed versions of a room. A zero width selects the procedural sky.
@@ -286,14 +318,15 @@ impl Card {
             texels.extend(p.px.iter().flat_map(|c| [part(c.x), part(c.y), part(c.z), 0]).flat_map(u16::to_le_bytes));
         }
         let lamps_at = mats.len() as u32;
-        let (lamps, rows) = lamp_rows(&s.lamps);
+        let (lamps, rows) = lamp_rows(&s.lamps, lamps_at);
         mats.extend(rows);
         // (room for all of them, and for those added by hand; a beam may be a second one)
-        mats.resize(lamps_at as usize + (s.lamps.len() + s.fixtures.len() + 2 * MOST_OWN) * 4, [0.0; 4]);
+        // (and room for a profile for each light that could have one)
+        mats.resize(lamps_at as usize + (s.lamps.len() + s.fixtures.len() + 2 * MOST_OWN) * 4 + (s.fixtures.len() + MOST_OWN) * super::profile::STEPS / 4, [0.0; 4]);
         let st = wgpu::BufferUsages::STORAGE;
         let tables = [self.buffer(&bytes(&nodes), st)?, self.buffer(&bytes(&tris), st)?, self.buffer(&bytes(&corners), st)?, self.buffer(&bytes(&mats), st)?, self.buffer(&texels, st)?];
         self.fine()?;
-        Ok(Uploaded { environment: environment.clone(), tables, triangles: s.bvh.tris.len() as u32, lamps: [Cell::new(lamps), Cell::new(lamps_at)], bare: Cell::new(0), dials: Default::default(), coats: Default::default(), shades: Default::default() })
+        Ok(Uploaded { environment: environment.clone(), tables, triangles: s.bvh.tris.len() as u32, lamps: [Cell::new(lamps), Cell::new(lamps_at)], bare: Cell::new(0), dials: Default::default(), coats: Default::default(), shades: Default::default(), decals: RefCell::new((vec![], self.buffer(&[0; 16], st)?)) })
     }
 
     /// Puts a person's changed materials over a scene that's already on the card. Only the rows that differ are rewritten,
@@ -316,6 +349,10 @@ impl Card {
                 c.apply(&mut m);
             }
             self.queue.write_buffer(table, i as u64 * 64, &bytes(&mat_rows(&m, places(s))));
+        }
+        if up.decals.borrow().0 != to.decals {
+            let rows: Vec<u8> = decal_rows(&to.decals).iter().flat_map(|x| x.to_le_bytes()).collect();
+            *up.decals.borrow_mut() = (to.decals.clone(), self.buffer(&rows, wgpu::BufferUsages::STORAGE)?);
         }
         *up.coats.borrow_mut() = to.clone();
         self.fine()
@@ -340,14 +377,15 @@ impl Card {
             let Some((tris, _)) = o.shade.as_ref().and_then(|w| lights::shade(s, w.ray)) else { continue };
             let new = s.mats.len() + n;
             let Some(m) = tris.first().map(|i| &s.mats[s.bvh.tris[*i].mat as usize]) else { continue };
-            self.queue.write_buffer(table, new as u64 * 64, &bytes(&mat_rows(&lights::lit(m, o), places(s))));
+            let o = Own { dial: to.in_group(&o.dial), ..o.clone() };
+            self.queue.write_buffer(table, new as u64 * 64, &bytes(&mat_rows(&lights::lit(m, &o), places(s))));
             for i in tris {
                 made_of(i, new as u32);
                 shades.push(i);
             }
         }
         let lamps = lights::lamps(s, to);
-        let (n, rows) = lamp_rows(&lamps);
+        let (n, rows) = lamp_rows(&lamps, up.lamps[1].get());
         up.bare.set(lamps.iter().filter(|l| matches!(l, Lamp::Globe { .. } | Lamp::Panel { .. }) && l.power() > 0.0).count() as u32);
         if n > 0 {
             self.queue.write_buffer(table, up.lamps[1].get() as u64 * 16, &bytes(&rows));
@@ -364,27 +402,31 @@ impl Card {
         let make = |usage| self.device.create_buffer(&wgpu::BufferDescriptor { label: None, size, usage, mapped_at_creation: false });
         let sums = make(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
         let back = make(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
-        let params = self.buffer(&[0; 192], wgpu::BufferUsages::UNIFORM)?;
-        let parts: Vec<&wgpu::Buffer> = std::iter::once(&params).chain(&up.tables).chain([&sums, &up.environment.pixels]).collect();
+        let params = self.buffer(&[0; 208], wgpu::BufferUsages::UNIFORM)?;
+        let decals = up.decals.borrow();
+        let parts: Vec<&wgpu::Buffer> = std::iter::once(&params).chain(&up.tables).chain([&sums, &up.environment.pixels, &decals.1]).collect();
         let entries: Vec<_> = parts.iter().enumerate().map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32, resource: b.as_entire_binding() }).collect();
         let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &self.pipeline.get_bind_group_layout(0), entries: &entries });
 
-        let fwd = (camera.target - camera.eye).try_normalize().context("the camera is where it's looking")?;
-        let right = fwd.cross(if fwd.cross(Vec3::Z).length() < 1e-3 { Vec3::Y } else { Vec3::Z }).normalize();
-        let up_ = right.cross(fwd);
+        (camera.target - camera.eye).try_normalize().context("the camera is where it's looking")?;
+        let f = camera.frame(w as f32 / h as f32);
         // (a zero width is the sky drawn here)
-        let sky = if light.map { up.environment.params } else { [0.0; 4] };
+        let mut sky = if light.map { up.environment.params } else { [0.0; 4] };
+        sky[3] = if light.behind { 1.0 } else { 0.0 };
         let fixed = vec![
-            v4(camera.eye, if shot.pano { -1.0 } else { (camera.fov.to_radians() * 0.5).tan() }),
-            v4(fwd, w as f32 / h as f32),
-            v4(right, 0.0),
-            v4(up_, light.sky),
+            // (a panorama only needs which way is forward)
+            v4(camera.eye, if shot.pano { -1.0 } else { 1.0 }),
+            v4(f.fwd, 0.0),
+            v4(f.right, if f.flat && !shot.pano { 1.0 } else { 0.0 }),
+            v4(f.up, light.sky),
             v4(light.sun.normalize(), (light.sun_size.to_radians() * 0.5).cos()),
             v4(if sky[0] > 0.0 { Vec3::ZERO } else { light.sun_strength }, shot.cap),
             [light.air, light.haze, shot.time, light.clouds],
         ];
         let lens = [camera.lens, camera.focus.unwrap_or(camera.eye.distance(camera.target)).max(0.01), light.grey, bits(up.triangles)];
-        let fixed = [fixed, vec![lens, [bits(if light.lamps { up.lamps[0].get() } else { 0 }), bits(up.lamps[1].get()), light.dark, bits(if light.lamps { up.bare.get() } else { 0 })], sky]].concat();
+        // (a plane no point is past, when there's no cut)
+        let cut = camera.cut.map_or([0.0, 0.0, 0.0, 1.0], |c| v4(c.toward, c.at));
+        let fixed = [fixed, vec![lens, [bits(if light.lamps { up.lamps[0].get() } else { 0 }), bits(up.lamps[1].get()), light.dark, bits(if light.lamps { up.bare.get() } else { 0 })], sky, cut]].concat();
         self.fine()?;
         Ok(Job { card: self, group, params, sums, back, fixed, shot: shot.clone(), samples: 0, pace: 20_000.0 })
     }
@@ -497,6 +539,51 @@ mod tests {
         s.light.iter().sum::<Vec3>() / (s.light.len() as f32 * s.samples as f32)
     }
 
+    /// The floor of a pool, from above through its water: its light, pixel by pixel.
+    fn pool_floor(card: &Card, caustics: f32, show: Option<&str>) -> Vec<f32> {
+        let mats = vec![Mat { color: Vec3::new(0.6, 0.75, 0.8), rough: 1.0, ..Default::default() }, Mat { kind: Kind::Glass, color: Vec3::ONE, ripple: 0.6, caustics, ..Default::default() }];
+        let quads = [([-6.0, -6.0, -1.5], [12.0, 0.0, 0.0], [0.0, 12.0, 0.0]), ([-6.0, -6.0, 0.0], [12.0, 0.0, 0.0], [0.0, 12.0, 0.0])];
+        let (mut tris, mut corners) = (vec![], vec![]);
+        for (i, (a, e1, e2)) in quads.into_iter().enumerate() {
+            let (a, e1, e2) = (Vec3::from(a), Vec3::from(e1), Vec3::from(e2));
+            for (a, e1, e2) in [(a, e1, e1 + e2), (a, e1 + e2, e2)] {
+                tris.push(Tri { a, e1, e2, mat: i as u32, id: corners.len() as u32 });
+                corners.push(Corners { normals: [Vec3::Z; 3], uv: Default::default() });
+            }
+        }
+        let scene = Scene { bvh: Bvh::build(tris), lamps: vec![], things: vec![], lamp_of: vec![], sketch: Default::default(), fixtures: vec![], part_of: vec![], corners, mats, paint: vec![], pictures: vec![] };
+        let up = card.upload(&scene, &card.environment(None).unwrap()).unwrap();
+        let camera = Camera { eye: Vec3::new(0.0, -0.5, 2.5), target: Vec3::new(0.0, 0.0, -1.5), fov: 50.0, lens: 0.0, focus: None, shape: Default::default(), cut: None };
+        let light = Light { sun: Vec3::new(0.7, 0.3, 0.8).normalize(), sun_strength: Vec3::splat(4.0), sky: 0.2, air: 0.0, ..Default::default() };
+        let size = if show.is_some() { 384 } else { 96 };
+        let mut job = card.start(&up, &camera, &light, &Shot { width: size, height: size, bounces: 4, cap: f32::MAX, seed: 1, time: 3.0, pano: false }).unwrap();
+        job.add(32).unwrap();
+        let s = job.sums().unwrap();
+        let light: Vec<f32> = s.light.iter().map(|l| crate::look::luminance(*l) / s.samples as f32).collect();
+        if let Some(to) = show {
+            let top = light.iter().copied().fold(0.0, f32::max).max(1e-6);
+            let grey: Vec<u8> = light.iter().map(|l| ((l / top).powf(1.0 / 2.2) * 255.0) as u8).collect();
+            image::GrayImage::from_raw(size, size, grey).unwrap().save(to).unwrap();
+        }
+        light
+    }
+
+    #[test]
+    fn rippled_water_gathers_light_into_lines_on_what_is_under_it() {
+        let Ok(card) = Card::open() else { return println!("no graphics card here: not tested") };
+        let show = std::env::var("RENDERCRAFT_SHOW_CAUSTICS").ok();
+        let spread = |l: &[f32]| {
+            let mean = l.iter().sum::<f32>() / l.len() as f32;
+            (mean, (l.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / l.len() as f32).sqrt() / mean)
+        };
+        let (plain, flat) = spread(&pool_floor(&card, 0.0, None));
+        let (lit, lines) = spread(&pool_floor(&card, 1.0, show.as_deref()));
+        eprintln!("caustics: contrast {flat} -> {lines}, light {plain} -> {lit} ({:.2})", lit / plain);
+        // a pattern, with about as much light in all
+        assert!(lines > flat * 3.0 && lines > 0.25, "{flat} {lines}");
+        assert!((lit / plain - 1.0).abs() < 0.3, "{plain} {lit}");
+    }
+
     fn even_sky(sun: f32) -> Light {
         Light { sun: Vec3::Z, sun_strength: Vec3::splat(sun), sky: 0.0, air: 0.0, ..Default::default() }
     }
@@ -520,7 +607,7 @@ mod tests {
         let wall = [([0.0, -5.0, -5.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0], 0)];
         let measure = |rotation, strength| {
             let sky = sketchcraft::model::Hdri { data: data.into(), rotation, strength };
-            let camera = Camera { eye: Vec3::X, target: Vec3::ZERO, fov: 20.0, lens: 0.0, focus: None };
+            let camera = Camera { eye: Vec3::X, target: Vec3::ZERO, fov: 20.0, lens: 0.0, focus: None, shape: Default::default(), cut: None };
             let wall_mat = Mat { color: Vec3::splat(0.5), rough: 1.0, ..Default::default() };
             let sun = Light { sun: Vec3::X, sun_strength: Vec3::splat(10.0), ..Default::default() };
             seen_with_sky(&card, vec![wall_mat], &wall, vec![], camera, sun, Some(&sky))
@@ -540,7 +627,7 @@ mod tests {
         let sky = sketchcraft::model::Hdri { data: data.into(), rotation: 0.0, strength: 1.0 };
         let wall = [([0.0, -5.0, -5.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0], 0)];
         let measure = |map, with: Option<&sketchcraft::model::Hdri>| {
-            let camera = Camera { eye: Vec3::X, target: Vec3::ZERO, fov: 20.0, lens: 0.0, focus: None };
+            let camera = Camera { eye: Vec3::X, target: Vec3::ZERO, fov: 20.0, lens: 0.0, focus: None, shape: Default::default(), cut: None };
             let wall_mat = Mat { color: Vec3::splat(0.5), rough: 1.0, ..Default::default() };
             let sun = Light { sun: Vec3::X, sun_strength: Vec3::splat(10.0), map, ..Default::default() };
             seen_with_sky(&card, vec![wall_mat], &wall, vec![], camera, sun, with)
@@ -557,7 +644,7 @@ mod tests {
         let Ok(card) = Card::open() else { return println!("no graphics card here: not tested") };
         let sheet = |through| vec![Mat { color: Vec3::splat(0.5), rough: 1.0, through, ..Default::default() }];
         let quad = [([-50.0, -50.0, 0.0], [100.0, 0.0, 0.0], [0.0, 100.0, 0.0], 0)];
-        let from = |z: f32, through| seen(&card, sheet(through), &quad, vec![], Camera { eye: Vec3::new(0.0, 0.1, z), target: Vec3::ZERO, fov: 20.0, lens: 0.0, focus: None }, even_sky(std::f32::consts::PI)).x;
+        let from = |z: f32, through| seen(&card, sheet(through), &quad, vec![], Camera { eye: Vec3::new(0.0, 0.1, z), target: Vec3::ZERO, fov: 20.0, lens: 0.0, focus: None, shape: Default::default(), cut: None }, even_sky(std::f32::consts::PI)).x;
         let (above, below) = (from(1.0, 0.0), from(-1.0, 0.0));
         assert!((0.47..0.56).contains(&above) && below == 0.0, "solid: {above} above, {below} below");
         let (above, below) = (from(1.0, 0.4), from(-1.0, 0.4));
@@ -572,7 +659,7 @@ mod tests {
         let floor: Quad = ([-50.0, -50.0, 0.0], [100.0, 0.0, 0.0], [0.0, 100.0, 0.0], 0);
         let panel: Quad = ([-1.0, -1.0, 2.0], [2.0, 0.0, 0.0], [0.0, 2.0, 0.0], 1);
         let mats = vec![Mat { color: Vec3::splat(0.5), rough: 1.0, ..Default::default() }, Mat { kind: Kind::Light, color: Vec3::ONE, glow: 3.0, ..Default::default() }];
-        let cam = || Camera { eye: Vec3::new(0.0, 0.3, 1.0), target: Vec3::ZERO, fov: 10.0, lens: 0.0, focus: None };
+        let cam = || Camera { eye: Vec3::new(0.0, 0.3, 1.0), target: Vec3::ZERO, fov: 10.0, lens: 0.0, focus: None, shape: Default::default(), cut: None };
         let (a, e1, e2) = (Vec3::new(-1.0, -1.0, 2.0), Vec3::X * 2.0, Vec3::Y * 2.0);
         let faces = [(e1, e1 + e2), (e1 + e2, e2)].map(|(e1, e2)| Lamp::Face { a, e1, e2, light: Vec3::splat(3.0) });
         let (asked, found) = (seen(&card, mats.clone(), &[floor, panel], faces.to_vec(), cam(), even_sky(0.0)).x, seen(&card, mats.clone(), &[floor, panel], vec![], cam(), even_sky(0.0)).x);
@@ -598,7 +685,7 @@ mod tests {
             corners, mats: vec![Mat { color: Vec3::splat(0.5), rough: 1.0, ..Default::default() }], paint: vec![Some("floor".into())], pictures: vec![],
         };
         let up = card.upload(&scene, &card.environment(None).unwrap()).unwrap();
-        let cam = Camera { eye: Vec3::new(0.0, 0.0, 2.0), target: Vec3::ZERO, fov: 40.0, lens: 0.0, focus: None };
+        let cam = Camera { eye: Vec3::new(0.0, 0.0, 2.0), target: Vec3::ZERO, fov: 40.0, lens: 0.0, focus: None, shape: Default::default(), cut: None };
         let light = even_sky(std::f32::consts::PI);
         let mean = |up: &Uploaded| {
             let mut job = card.start(up, &cam, &light, &Shot { width: 16, height: 16, bounces: 3, cap: f32::MAX, seed: 1, time: 0.0, pano: false }).unwrap();
@@ -606,7 +693,7 @@ mod tests {
             let s = job.sums().unwrap();
             s.light.iter().sum::<Vec3>() / (s.light.len() as f32 * s.samples as f32)
         };
-        let coat = |c: Coat| Coats { set: [("floor".to_string(), c)].into() };
+        let coat = |c: Coat| Coats { set: [("floor".to_string(), c)].into(), ..Default::default() };
         let before = mean(&up);
         card.recoat(&up, &scene, &coat(Coat { color: Some(Vec3::new(1.0, 0.0, 0.0)), glow: Some(6.0), ..Default::default() })).unwrap();
         let red = mean(&up);

@@ -52,6 +52,7 @@ impl Setup {
         l.sun_size += w.grey * 7.0;
         l.sky *= 1.0 + 0.8 * w.grey;
         l.map = !self.drawn_sky;
+        l.behind = !self.post.backdrop.is_sky();
         l
     }
 }
@@ -104,7 +105,9 @@ pub fn usual(x: f32) -> bool {
 
 impl Sane for Setup {
     fn sane(&self) -> bool {
-        let dial = |d: &Dial| usual(d.kelvin) && usual(d.stops) && d.beam.is_none_or(usual) && [d.colour, d.aim].into_iter().flatten().all(|v| v.to_array().into_iter().all(usual));
+        let dial = |d: &Dial| usual(d.kelvin) && usual(d.stops) && d.beam.is_none_or(usual) && [d.colour, d.aim].into_iter().flatten().all(|v| v.to_array().into_iter().all(usual)) && d.profile.as_ref().is_none_or(crate::trace::profile_sane);
+        let group = |g: &crate::trace::LightGroup| g.name.chars().count() <= 200 && usual(g.kelvin) && g.stops.abs() <= 16.0 && g.colour.is_none_or(|c| c.to_array().into_iter().all(|v| usual(v) && v >= 0.0));
+        let decal = |d: &crate::trace::Decal| [d.at, d.facing].iter().all(|v| v.to_array().into_iter().all(usual)) && d.width > 0.0 && usual(d.width) && usual(d.turn);
         let own = |o: &Own| dial(&o.dial) && usual(o.radius) && std::iter::once(o.at).chain(o.panel.into_iter().flatten()).all(|v| v.to_array().into_iter().all(usual));
         [self.sun[0], self.sun[1], self.brighter, self.haze].into_iter().all(usual)
             && self.dials.set.len().max(self.names.len()) <= MOST_LISTED
@@ -116,6 +119,10 @@ impl Sane for Setup {
             && self.dials.set.values().all(dial)
             && self.dials.own.iter().all(own)
             && self.coats.set.values().all(|c| c.sane())
+            && self.dials.groups.len() < 250
+            && self.dials.groups.iter().all(group)
+            && self.coats.decals.len() <= crate::trace::MOST_DECALS
+            && self.coats.decals.iter().all(decal)
     }
 }
 
@@ -140,13 +147,13 @@ mod tests {
 
     #[test]
     fn a_setup_comes_back_as_it_was() {
-        let dial = Dial { on: false, kelvin: 5000.0, colour: Some(Vec3::X), stops: -1.5, beam: Some(30.0), aim: Some(Vec3::Y) };
+        let dial = Dial { on: false, kelvin: 5000.0, colour: Some(Vec3::X), stops: -1.5, beam: Some(30.0), aim: Some(Vec3::Y), profile: Some(crate::trace::Profile::WallWash), group: 1 };
         let shade = Within { ray: [Vec3::X, Vec3::Z], lo: Vec3::ZERO, hi: Vec3::ONE, mouth: Some([Vec3::Y, Vec3::Z]) };
         let own = vec![Own { shade: Some(shade), name: "Key light".into(), radius: 0.2, ..Own::new(Vec3::ONE, dial) }, Own { panel: Some([Vec3::X, Vec3::Y]), ..Own::new(Vec3::ZERO, dial) }];
         let coat = Coat { name: Some("Oak".into()), rough: Some(0.2), glass: Some(true), color: Some(Vec3::new(0.3, 0.2, 0.1)), ..Default::default() };
-        let post = Post { warmth: 0.4, contrast: -0.2, bloom: 0.3 };
+        let post = Post { warmth: 0.4, contrast: -0.2, bloom: 0.3, ..Default::default() };
         let weather = Weather { clouds: 0.7, grey: 0.3 };
-        let s = Setup { sun: [250.0, -14.0], brighter: 0.5, haze: 35.0, lamps: true, dials: Dials { set: [(u64::MAX, dial)].into(), own }, names: [(7, "By the door".into())].into(), coats: Coats { set: [("walnut".into(), coat)].into() }, post, weather, drawn_sky: true, place: Place { own: Some(Spot { lat: -23.5, lon: -46.6, north: 15.0 }), file: None, real: true, date: Some(Date { year: 2026, month: 6, day: 21 }), hours: 16.5 } };
+        let s = Setup { sun: [250.0, -14.0], brighter: 0.5, haze: 35.0, lamps: true, dials: Dials { set: [(u64::MAX, dial)].into(), own, groups: vec![crate::trace::LightGroup { name: "Ceiling".into(), stops: -1.0, ..Default::default() }] }, names: [(7, "By the door".into())].into(), coats: Coats { set: [("walnut".into(), coat)].into(), decals: vec![crate::trace::Decal::new("sign.png".into(), Vec3::ONE, Vec3::Y)] }, post, weather, drawn_sky: true, place: Place { own: Some(Spot { lat: -23.5, lon: -46.6, north: 15.0 }), file: None, real: true, date: Some(Date { year: 2026, month: 6, day: 21 }), hours: 16.5 } };
         let at = std::env::temp_dir().join(format!("rendercraft-setup-{}", std::process::id())).join("a.json");
         assert!(read::<Setup>(&at).is_none());
         write(&at, &s).unwrap();

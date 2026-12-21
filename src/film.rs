@@ -125,7 +125,7 @@ fn camera(keys: &[(f32, Camera)], t: f32, ease: f32) -> Option<Camera> {
     };
     // (what's sharp moves like the distance does: by the same part each time; and one that never was set follows the target)
     let focus = keys.iter().any(|k| k.1.focus.is_some()).then(|| curve(&part(&|c| c.sharp_at().ln()), t, ease).exp());
-    Some(Camera { eye, target, fov: curve(&part(&|c| c.fov), t, ease), lens: curve(&part(&|c| c.lens), t, ease), focus })
+    Some(Camera { eye, target, fov: curve(&part(&|c| c.fov), t, ease), lens: curve(&part(&|c| c.lens), t, ease), focus, shape: keys[0].1.shape, cut: keys[0].1.cut })
 }
 
 /// Between two ways a light is set. Off is as dark as can be, so that lights fade.
@@ -159,6 +159,10 @@ fn between(a: &Dial, b: &Dial, t: f32) -> Dial {
             (Some(a), Some(b)) => Some(a.lerp(b, t)),
             (a, b) => a.or(b),
         },
+        // (a shape can't be partly one and partly another: it changes half way)
+        profile: if t < 0.5 { a.profile } else { b.profile },
+        // (each comes as its group has it)
+        group: 0,
     }
 }
 
@@ -174,8 +178,12 @@ fn light(keys: &[(f32, Setup)], t: f32, all: &[u64], ease: f32) -> Option<Setup>
     let u = u * u * (3.0 - 2.0 * u);
     let mut out = Setup { sun, brighter: part(&|s| s.brighter), haze: part(&|s| s.haze).max(0.0), ..a.1.clone() };
     out.lamps = a.1.lamps || b.1.lamps;
-    // with all of them off, each one is
-    let of = |s: &Setup, d: Dial| Dial { on: d.on && s.lamps, ..d };
+    // with all of them off, each one is; and each as its group is, as groups can't be mixed
+    let of = |s: &Setup, d: Dial| {
+        let d = s.dials.in_group(&d);
+        Dial { on: d.on && s.lamps, ..d }
+    };
+    out.dials.groups.clear();
     let keys: HashSet<u64> = a.1.dials.set.keys().chain(b.1.dials.set.keys()).copied().chain(all.iter().copied().filter(|_| a.1.lamps != b.1.lamps)).collect();
     for k in keys {
         let get = |s: &Setup| of(s, s.dials.set.get(&k).copied().unwrap_or_default());
@@ -417,7 +425,7 @@ mod tests {
     use super::*;
 
     fn cam(eye: [f32; 3], target: [f32; 3]) -> Camera {
-        Camera { eye: eye.into(), target: target.into(), fov: 40.0, lens: 0.0, focus: None }
+        Camera { eye: eye.into(), target: target.into(), fov: 40.0, lens: 0.0, focus: None, shape: Default::default(), cut: None }
     }
 
     #[test]

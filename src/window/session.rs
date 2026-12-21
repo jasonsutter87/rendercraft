@@ -43,7 +43,7 @@ impl App {
     }
 
     pub(super) fn setup(&self) -> Setup {
-        Setup { sun: self.sun, brighter: self.brighter, haze: self.haze, lamps: self.lamps, dials: self.dials.clone(), names: self.names.clone(), coats: self.coats.clone(), post: self.post, weather: self.weather, drawn_sky: self.drawn_sky, place: self.place.clone() }
+        Setup { sun: self.sun, brighter: self.brighter, haze: self.haze, lamps: self.lamps, dials: self.dials.clone(), names: self.names.clone(), coats: self.coats.clone(), post: self.post.clone(), weather: self.weather, drawn_sky: self.drawn_sky, place: self.place.clone() }
     }
 
     pub(super) fn put(&mut self, s: Setup) {

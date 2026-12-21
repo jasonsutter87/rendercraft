@@ -231,6 +231,23 @@ mod tests {
     }
 
     #[test]
+    fn passes_beside_a_picture_dont_write_over_what_was_there() {
+        if Card::open().is_err() {
+            return println!("no graphics card here: not tested");
+        }
+        let dir = std::env::temp_dir().join(format!("rendercraft-mcp-passes-{}", safe::fresh()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let theirs = dir.join("p depth.png");
+        std::fs::write(&theirs, b"someone's").unwrap();
+        let s = Server::new();
+        let to = dir.join("p.png").to_string_lossy().into_owned();
+        let (bad, said) = call(&s, "render_picture", json!({ "model": "scene/room.sketchcraft", "size": [64, 36], "samples": 1, "passes": true, "replace": true, "save_to": to }));
+        assert!(bad && said[0]["text"].as_str().unwrap().contains("wasn't made here"), "{said:?}");
+        assert_eq!(std::fs::read(&theirs).unwrap(), b"someone's");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn a_real_sun_needs_a_place_to_be_at() {
         if Card::open().is_err() {
             return println!("no graphics card here: not tested");

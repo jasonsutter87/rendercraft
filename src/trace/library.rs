@@ -101,7 +101,7 @@ impl Ready {
     /// The coat that makes a material this one. It leaves the material's name alone, and says every surface setting so
     /// whatever was there before (glass, water, a glow) doesn't leak through.
     pub fn coat(&self) -> Coat {
-        Coat { name: None, rough: Some(self.rough), metal: Some(self.metal), glass: Some(self.glass), color: Some(linear(self.srgb)), glow: None, ripple: self.ripple }
+        Coat { name: None, rough: Some(self.rough), metal: Some(self.metal), glass: Some(self.glass), color: Some(linear(self.srgb)), glow: None, ripple: self.ripple, caustics: None }
     }
 
     /// The colour to show on its chip (sRGB).

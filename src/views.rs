@@ -66,7 +66,7 @@ mod tests {
     use glam::Vec3;
 
     fn at(x: f32) -> Camera {
-        Camera { eye: Vec3::new(x, -3.0, 1.5), target: Vec3::new(x, 0.0, 1.5), fov: 45.0, lens: 0.02, focus: Some(2.5) }
+        Camera { eye: Vec3::new(x, -3.0, 1.5), target: Vec3::new(x, 0.0, 1.5), fov: 45.0, lens: 0.02, focus: Some(2.5), shape: Default::default(), cut: None }
     }
 
     #[test]
