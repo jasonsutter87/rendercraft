@@ -6,7 +6,7 @@ use crate::film::{self, Film, MOVES};
 use crate::setup::Setup;
 use crate::studio::{self, Stage, Take};
 use crate::trace::{Camera, Card, Dial, Dials, Own, Scene, MOST_OWN};
-use crate::{place, safe, sun, window};
+use crate::{output, place, safe, sun, window};
 use anyhow::{bail, ensure, Context, Result};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
@@ -98,7 +98,13 @@ pub struct PictureArgs {
     date: Option<String>,
     clock: Option<String>,
     size: Option<[u32; 2]>,
+    /// or a sheet to print on ("A4", "Letter"), which way up (upright if not said) and the dots an inch (300): the picture then says them
+    print: Option<String>,
+    landscape: Option<bool>,
+    dpi: Option<u32>,
     samples: Option<u32>,
+    /// or how clean by name: draft, good, better, best or finest; samples, if said, wins
+    quality: Option<String>,
     save_to: Option<PathBuf>,
     #[serde(default)]
     replace: bool,
@@ -258,6 +264,12 @@ pub fn may_write(to: &Path, kinds: &[&str], replace: bool, made: &HashSet<PathBu
         ensure!(replace, "{} is there already; say replace: true to write over it", to.display());
     }
     Ok(())
+}
+
+/// How many samples were asked for: said outright, or by the name of a quality; else `usual`.
+fn samples_of(a: &PictureArgs, usual: u32) -> Result<u32> {
+    let named = a.quality.as_deref().map(output::quality).transpose()?;
+    Ok(a.samples.or(named).unwrap_or(usual).clamp(1, 1024))
 }
 
 fn size(of: Option<[u32; 2]>, usual: [u32; 2]) -> [u32; 2] {
@@ -472,6 +484,9 @@ impl Session {
         if let Some(to) = &a.save_to {
             may_write(to, &["png", "jpg"], a.replace, &held(&self.made))?;
         }
+        // (said before the work, and the size it comes to even if it was asked for too big)
+        let shape = output::asked(a.size, a.print.as_deref(), a.landscape, a.dpi, studio::DEFAULT_SIZE)?;
+        let samples = samples_of(&a, 16)?;
         let made = self.made.clone();
         let want = a.image;
         let (p, sun, saved) = self.with(move |s| {
@@ -480,9 +495,9 @@ impl Session {
             let camera = camera(stage, &a.camera)?;
             let real = real_sun(stage, &a.date, &a.clock)?;
             let setup = setup(stage, &camera, ceiling, &a.light, real)?;
-            let p = studio::still(&s.card, stage, &camera, &setup, ceiling, size(a.size, studio::DEFAULT_SIZE), a.samples.unwrap_or(16).clamp(1, 1024))?;
+            let p = studio::still(&s.card, stage, &camera, &setup, ceiling, shape.size, samples)?;
             if let Some(to) = &a.save_to {
-                safe::picture(&p, to, a.replace)?;
+                safe::picture_at(&p, to, a.replace, shape.dpi)?;
                 held(&made).insert(plain(to));
             }
             Ok((p, setup.sun, a.save_to))
@@ -491,7 +506,10 @@ impl Session {
         if let Some(to) = &saved {
             said = format!("Saved {}. {said}", to.display());
         }
-        let mut r = json!({ "message": said, "sun": sun, "saved": saved, "size": [p.width(), p.height()] });
+        if shape.limited {
+            said = format!("{said} It is {} x {}: more than that can't be made.", p.width(), p.height());
+        }
+        let mut r = json!({ "message": said, "sun": sun, "saved": saved, "size": [p.width(), p.height()], "dpi": shape.dpi });
         if want {
             r["image"] = picture(&p)?;
         }
@@ -601,7 +619,8 @@ fn take(s: &mut Studio, a: FilmArgs, to: PathBuf) -> Result<Take> {
     }
     let gif = crate::video::is_gif(&to);
     let size = size(a.shot.size, if gif { crate::video::GIF_SIZE } else { studio::DEFAULT_SIZE });
-    let samples = a.shot.samples.unwrap_or(32).clamp(1, 1024);
+    ensure!(a.shot.print.is_none() && a.shot.dpi.is_none(), "a film has no paper size: print and dpi are for a picture");
+    let samples = samples_of(&a.shot, 32)?;
     let codec = if a.av1 { crate::codec::Codec::Av1 } else { crate::codec::Codec::H264 };
     let take = Take { film: f, camera: from, setup: lit, ceiling, size, samples, to, replace: a.shot.replace, codec };
     let work = [take.size[0], take.size[1], take.samples, take.frames()].map(u64::from).iter().product::<u64>();
@@ -666,8 +685,12 @@ pub fn catalog() -> Value {
     });
     let out = json!({
         "ceiling": { "type": "boolean", "description": "false leaves a room open that was drawn without a ceiling" },
-        "size": { "type": "array", "items": { "type": "integer" }, "minItems": 2, "maxItems": 2, "description": "width and height, 1280 x 720 if not said" },
+        "size": { "type": "array", "items": { "type": "integer" }, "minItems": 2, "maxItems": 2, "description": "width and height, 1280 x 720 if not said; a picture up to 8192 across and 36 million pixels (a bigger one is made smaller, in its shape)" },
+        "print": { "type": "string", "enum": output::PAPERS.map(|p| p.0), "description": "in place of size: the size of a sheet to print on, in pixels at dpi (a picture only). The picture says its dots an inch, so it prints at the size of the sheet" },
+        "landscape": { "type": "boolean", "description": "with print: the sheet lies flat (it stands upright if not said)" },
+        "dpi": { "type": "integer", "description": "with print: dots an inch, 36 to 1200 (300 if not said)" },
         "samples": { "type": "integer", "description": "more is slower and cleaner: 4 to try out, 16 usually (32 for a film), 128 the best" },
+        "quality": { "type": "string", "enum": output::QUALITIES.map(|q| q.0.to_lowercase()), "description": "in place of samples: draft is 8, good 32, better 64, best 128 and finest 512; samples wins if both are said" },
         "replace": { "type": "boolean", "description": "write over a file that was made here before" },
         "image": { "type": "boolean", "description": "send a small copy of the picture back in the answer: the tool does unless this is false; in a script, only if true" },
     });

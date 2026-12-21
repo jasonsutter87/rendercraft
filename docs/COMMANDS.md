@@ -23,6 +23,14 @@ prints each command with its arguments, what they are for and which are needed. 
 - `wait_film`: for scripts: waits until the film is done.
 - `commands`: the list.
 
+## Size, print and quality
+
+`render_picture` and `make_film` take `size` (`[1920, 1080]`) and `samples`, or `quality`, a name for how clean it is: `draft` (8 samples), `good` (32), `better` (64), `best` (128) or `finest` (512); `samples` wins if both are said. A picture can be up to 8192 pixels across and 36 million in all (a bigger one is made smaller, in its shape, and the answer says so); a film up to 4096 across.
+
+`render_picture` also takes `print`: a sheet to print on (`"A4"`, `"Letter"`, ...; see `commands` for the list), with `landscape` (upright if not said) and `dpi` (300 if not said), in place of `size`. The picture is that many pixels, and a .png or .jpg says its dots an inch, so it prints at the size of the sheet. The answer has the `dpi`. A film has no paper size.
+
+Which graphics card is used is not a command: set `RENDERCRAFT_GPU` to its name (or part of it; `rendercraft gpus` lists them) before RenderCraft starts. If it isn't found the usual one is used.
+
 ## Answers and trouble
 
 An answer is a JSON object, for example `render_picture` says `{"message": "Saved sofa.png. The sun is at 120, 35.", "sun": [120, 35], "saved": "sofa.png", "size": [1280, 720]}`. Something that goes wrong is said in plain words, saying what to do about it. A file is never written over unless you say `"replace": true`, and then only if it was made in the same run.

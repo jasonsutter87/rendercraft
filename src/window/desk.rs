@@ -26,7 +26,7 @@ pub(super) struct Panel {
 }
 
 /// The controls, and the timeline.
-#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub(super) struct Desk {
     pub(super) panels: [Panel; 2],
     /// how big everything in the window is (Ctrl or Cmd with + and -); 1 is as the computer has it
@@ -40,6 +40,9 @@ pub(super) struct Desk {
     /// a model that's open is taken in again whenever its file is saved
     #[serde(default = "yes")]
     pub(super) follow: bool,
+    /// the graphics card to draw with, by name; none is the fastest. It's used from the next time RenderCraft opens.
+    #[serde(default)]
+    pub(super) gpu: Option<String>,
 }
 
 fn as_it_is() -> f32 {
@@ -60,13 +63,13 @@ pub(super) const MOST_SECONDS: u32 = 3600;
 
 impl Sane for Desk {
     fn sane(&self) -> bool {
-        self.panels.iter().all(|p| p.at.is_none_or(|a| a.into_iter().all(usual))) && (0.2..=5.0).contains(&self.zoom) && (1..=MOST_SAMPLES).contains(&self.live_samples) && self.live_seconds <= MOST_SECONDS
+        self.panels.iter().all(|p| p.at.is_none_or(|a| a.into_iter().all(usual))) && (0.2..=5.0).contains(&self.zoom) && (1..=MOST_SAMPLES).contains(&self.live_samples) && self.live_seconds <= MOST_SECONDS && self.gpu.as_ref().is_none_or(|g| g.len() < 200)
     }
 }
 
 impl Default for Desk {
     fn default() -> Desk {
-        Desk { panels: [Panel { place: Place::Last, at: None }; 2], zoom: as_it_is(), live_samples: most_samples(), live_seconds: 0, follow: true }
+        Desk { panels: [Panel { place: Place::Last, at: None }; 2], zoom: as_it_is(), live_samples: most_samples(), live_seconds: 0, follow: true, gpu: None }
     }
 }
 
@@ -89,7 +92,7 @@ impl App {
         if let Some(Err(e)) = setup::layout().map(|l| setup::write(&l, &self.desk)) {
             eprintln!("the layout couldn't be kept: {e}");
         }
-        self.desk_kept = self.desk;
+        self.desk_kept = self.desk.clone();
     }
 
     /// Where a panel can go, for a menu.
@@ -207,6 +210,6 @@ mod tests {
     fn limits_nobody_could_mean_are_not_kept() {
         let ok = Desk::default();
         assert!(ok.sane());
-        assert!(!Desk { live_samples: 0, ..ok }.sane() && !Desk { live_samples: MOST_SAMPLES + 1, ..ok }.sane() && !Desk { live_seconds: MOST_SECONDS + 1, ..ok }.sane());
+        assert!(!Desk { live_samples: 0, ..ok.clone() }.sane() && !Desk { live_samples: MOST_SAMPLES + 1, ..ok.clone() }.sane() && !Desk { live_seconds: MOST_SECONDS + 1, ..ok.clone() }.sane());
     }
 }

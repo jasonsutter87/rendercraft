@@ -128,17 +128,11 @@ impl App {
                         (p.0, p.1) = (done, of);
                     }
                 }
-                Tell::Saved(to) => {
-                    // (what was changed while it was saved is drawn now)
-                    (self.note, self.progress, self.stopping) = (Some(Note::Saved(to)), None, false);
-                    self.touch(false);
-                }
-                Tell::SavedMany(all) => (self.note, self.progress, self.stopping) = (Some(Note::SavedMany(all)), None, false),
-                Tell::Stopped => {
-                    (self.progress, self.stopping) = (None, false);
-                    self.touch(false);
-                }
-                Tell::Trouble(what) => (self.note, self.opening, self.progress, self.stopping, self.refining) = (Some(Note::Trouble(what)), false, None, false, None),
+                Tell::Saved(to) => self.job_over([to], None),
+                Tell::SavedMany(all) => self.job_over(all, None),
+                Tell::Stopped => self.job_over([], None),
+                Tell::Trouble(what) if self.saving() => self.job_over([], Some(what)),
+                Tell::Trouble(what) => (self.note, self.opening, self.stopping, self.refining) = (Some(Note::Trouble(what)), false, false, None),
             }
         }
     }

@@ -153,15 +153,67 @@ fn sky_pixels(hdr: sketchcraft::hdri::Hdr, strength: f32) -> Vec<[f32; 4]> {
     pixels
 }
 
+/// The card a person chose, by name (this run's; else the RENDERCRAFT_GPU variable, which is how commands and scripts say it).
+static PREFERRED: Mutex<Option<String>> = Mutex::new(None);
+
+/// Choose which card `Card::open` uses; none is the fastest there is. If it isn't there, the fastest is used all the same.
+pub fn prefer(name: Option<String>) {
+    *PREFERRED.lock().unwrap_or_else(|e| e.into_inner()) = name.filter(|n| !n.trim().is_empty());
+}
+
+fn wanted() -> Option<String> {
+    let said = PREFERRED.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    said.or_else(|| std::env::var("RENDERCRAFT_GPU").ok().filter(|n| !n.trim().is_empty()))
+}
+
+fn instance() -> wgpu::Instance {
+    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+    desc.backends = wgpu::Backends::METAL | wgpu::Backends::DX12 | wgpu::Backends::VULKAN;
+    desc.flags = wgpu::InstanceFlags::empty();
+    wgpu::Instance::new(desc)
+}
+
+/// The cards, each by a name to pick it with: the card's own, and when the same one shows up through two ways of reaching it, which.
+fn labelled(instance: &wgpu::Instance) -> Vec<(String, wgpu::Adapter)> {
+    let all = now(instance.enumerate_adapters(wgpu::Backends::METAL | wgpu::Backends::DX12 | wgpu::Backends::VULKAN));
+    let infos: Vec<wgpu::AdapterInfo> = all.iter().map(|a| a.get_info()).collect();
+    all.into_iter().zip(&infos).map(|(a, i)| (if infos.iter().filter(|o| o.name == i.name).count() > 1 { format!("{} ({:?})", i.name, i.backend) } else { i.name.clone() }, a)).collect()
+}
+
+/// The names of the graphics cards in this computer, to choose from.
+pub fn cards() -> Vec<String> {
+    labelled(&instance()).into_iter().map(|c| c.0).collect()
+}
+
+/// Which of `names` is meant by `want`: the same name (capitals don't matter), else the first that has it in its name.
+pub fn pick(names: &[String], want: &str) -> Option<usize> {
+    let want = want.trim().to_lowercase();
+    let low: Vec<String> = names.iter().map(|n| n.to_lowercase()).collect();
+    low.iter().position(|n| *n == want).or_else(|| (!want.is_empty()).then(|| low.iter().position(|n| n.contains(&want))).flatten())
+}
+
 impl Card {
-    /// The fastest card here; a computer without one has a (slow) stand-in on most systems.
+    /// The card that was chosen, if one was and it's here and works; else the fastest card here (a computer without one has a
+    /// (slow) stand-in on most systems).
     pub fn open() -> Result<Card> {
-        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-        desc.backends = wgpu::Backends::METAL | wgpu::Backends::DX12 | wgpu::Backends::VULKAN;
-        desc.flags = wgpu::InstanceFlags::empty();
-        let instance = wgpu::Instance::new(desc);
+        let Some(want) = wanted() else { return Card::open_on(None) };
+        Card::open_on(Some(&want)).or_else(|e| {
+            eprintln!("couldn't use the graphics card \"{want}\" ({e:#}): using the usual one");
+            Card::open_on(None)
+        })
+    }
+
+    fn open_on(want: Option<&str>) -> Result<Card> {
+        let instance = instance();
         let ask = |fallback| now(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, force_fallback_adapter: fallback, ..Default::default() }));
-        let adapter = ask(false).or_else(|_| ask(true)).context("this computer has no graphics card RenderCraft can use")?;
+        let chosen = want.map(|w| {
+            let mut all = labelled(&instance);
+            pick(&all.iter().map(|c| c.0.clone()).collect::<Vec<_>>(), w).map(|i| all.swap_remove(i).1).with_context(|| format!("there is no graphics card called \"{w}\""))
+        });
+        let adapter = match chosen {
+            Some(found) => found?,
+            None => ask(false).or_else(|_| ask(true)).context("this computer has no graphics card RenderCraft can use")?,
+        };
         let has = adapter.limits();
         let limits = wgpu::Limits { max_buffer_size: has.max_buffer_size, max_storage_buffer_binding_size: has.max_storage_buffer_binding_size, ..Default::default() };
         let (device, queue) = now(adapter.request_device(&wgpu::DeviceDescriptor { label: Some("render"), required_limits: limits, ..Default::default() })).context("the graphics card wouldn't start")?;
@@ -402,6 +454,16 @@ impl Job<'_> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_card_is_picked_by_name() {
+        let names: Vec<String> = ["Apple M2 Max", "NVIDIA GeForce RTX 4070 (Vulkan)", "NVIDIA GeForce RTX 4070 (Dx12)"].map(String::from).to_vec();
+        assert_eq!(super::pick(&names, "apple m2 max"), Some(0));
+        assert_eq!(super::pick(&names, "nvidia"), Some(1));
+        assert_eq!(super::pick(&names, "rtx 4070 (dx12)"), Some(2));
+        assert_eq!(super::pick(&names, "radeon"), None);
+        assert_eq!(super::pick(&names, "  "), None);
+    }
+
     use super::super::{Bvh, Coat, Corners, Mat, Tri};
     use super::*;
 
