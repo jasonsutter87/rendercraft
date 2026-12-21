@@ -39,6 +39,18 @@ Which graphics card is used is not a command: set `RENDERCRAFT_GPU` to its name 
 {"cmd": "render_picture", "view": "By the sofa", "blur": 40, "focus": 2.5, "save_to": "sofa-soft.png"}
 ```
 
+## Lights, decals and what's saved beside
+
+- A light in `lights` or `add_lights` can take `profile`, a real fitting's shape of light: `"downlight"`, `"spot"`, `"wall_wash"`, the path of an IES file, or `"none"`. It points along `aim`, or straight down.
+- `light_groups` sets lights together: `[{"name": "Reading", "lights": ["Floor lamp", "Table lamp"], "brightness": 1, "colour": "#ffd2a0"}]`. Also `on` and `kelvin`. A group's setting goes on top of each light's own.
+- `decals` lays pictures on surfaces: `[{"picture": "sign.png", "at": [3, 4.5, 1.9], "width": 1.2, "turn": 8}]`. It goes onto the surface nearest `at` (within half a metre), unless `facing` says which way it faces.
+- `backdrop` (`"clear"`, `"#rrggbb"` or a picture) is what shows where the sky would be, and `passes: true` saves the passes beside the picture ("<name> passes.exr", "<name> depth.png", ...).
+- Files these name are read only if they're ordinary files on this computer, of a sensible size. Passes never write over a file that wasn't made in the same run, as with `save_to`.
+
+```
+{"cmd": "render_picture", "time": "night", "add_lights": [{"kind": "spotlight", "at": [3, 4.3, 2.2], "profile": "wall_wash"}], "save_to": "wash.png"}
+```
+
 ## Answers and trouble
 
 An answer is a JSON object, for example `render_picture` says `{"message": "Saved sofa.png. The sun is at 120, 35.", "sun": [120, 35], "saved": "sofa.png", "size": [1280, 720]}`. Something that goes wrong is said in plain words, saying what to do about it. A file is never written over unless you say `"replace": true`, and then only if it was made in the same run.

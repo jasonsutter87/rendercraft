@@ -1,8 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.3.1
 
 ### New
+- **Light fittings with a real shape**: a light can be a **Fitting** as well as all round or a spotlight. Pick a downlight, a narrow spot or a wall washer, or read a maker's IES file (LM-63) to light as their fitting does, and aim it like a spotlight. In the commands, `profile` on a light: `"downlight"`, `"spot"`, `"wall_wash"`, an IES file, or `"none"`. (#28)
+- **Groups of lights**, a light mix: put lights in a named group (**Group** in a light's settings), then turn each group up, down, off, warmer, cooler or to one colour from the list of lights. In the commands, `light_groups`. (#29)
+- **Decals**: lay a picture on a surface, like a sign, a logo or a poster (**Add a decal** under the materials, then click where it goes). It takes the light there like the surface does, and where a PNG is see-through the surface shows. Make it wider, turn it, move it or remove it; the model is left as it was. In the commands, `decals`. (#32)
+- **Caustics**: rippled water throws a moving net of bright lines on what's under it, from the sun and from lamps, without adding any light. Set how strong with **Caustics** on water (100% as real water does it; off for none). Glass doesn't focus light into a spot yet: in RenderCraft it's a thin sheet that doesn't bend light. (#38)
 - **Cut through the model** under **Views**: a section, to see inside. **From above** slices the model at a height you slide (a plan with the furniture in it); **From the front** takes away what's between you and a plane, as far in as you slide. Walls and floors that are cut are filled in, so they read as solid; the model itself isn't changed. The cut is kept with the view, the sketch view cuts the same, and `--cut-above 1.5` / `cut_above` do a plan from the command line and the commands. (#35)
 - **Save the passes too**, under the picture's size and quality: beside the picture, an OpenEXR of its light before the film look (high range, linear, for finishing in another program) with depth (Z), normals, colour (albedo) and material and object ids in it; and plain pictures of the depth, the normals, the materials and the things, for programs that don't read EXR. `--passes` on the command line, `passes` in the commands. (#36)
 - **Behind the model**, in the Scene panel: what shows where the camera sees open sky. **Nothing (see-through)** saves a .png you can lay over anything; **A colour** puts a plain one behind; **A picture** puts a photo behind, filling the frame, for a quick photomontage. The sky still lights the scene and is still seen in reflections and through windows, and the edges against it stay clean. Kept per model; films and 360° panoramas keep the sky. `--backdrop clear`, `--backdrop '#ffffff'` or `--backdrop photo.jpg` on the command line, and `backdrop` in the commands. (#34)
@@ -31,6 +35,7 @@
 - The controls are no longer locked while a picture, video or panorama is being saved: change the lights, materials, weather or the film timeline as you like. The save keeps the settings it started with; what you change shows in the sketch view meanwhile, and in the realistic one when the save is done. Opening another model and starting another save still wait.
 
 ### Fixed
+- Safer with files named by others (an assistant, a script, a shared setup): saving passes never writes over files that weren't made just then, files to read must be ordinary files of a sensible size on this computer (not a pipe, a device or another computer's share), and numbers are checked before they're used.
 - Several things asked of the picture-making thread while a picture was being saved could be lost; now all of them are done once it's saved.
 - On Windows the picture is now made with Microsoft's newer shader compiler (DXC), built into the program, instead of the old one Windows has, which got the sky lighting wrong and could hang. (#51)
 
