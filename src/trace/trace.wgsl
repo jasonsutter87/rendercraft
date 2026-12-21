@@ -413,12 +413,19 @@ fn capped(l: vec3f) -> vec3f {
 }
 
 /// What the smoke between here and `far` sends this way: light from the sun and from a lamp, once scattered.
+// How much of the light that meets smoke goes on toward the eye, by how far it's turned: dust and haze send most of it on
+// nearly as it was going (Henyey-Greenstein), so a shaft is bright looking toward its light and the air aside stays clear.
+const FORWARD: f32 = 0.55;
+fn scatter(cos_turn: f32) -> f32 {
+  let g2 = FORWARD * FORWARD;
+  return (1.0 - g2) / (4.0 * PI * pow(max(1.0 + g2 - 2.0 * FORWARD * cos_turn, 1e-4), 1.5));
+}
+
 fn smoke(o: vec3f, d: vec3f, far: f32) -> vec3f {
   var got = vec3f(0.0);
-  let some = P.air.y / (4.0 * PI);
   if (max(P.sun_e.x, max(P.sun_e.y, P.sun_e.z)) > 0.0) {
     let t = rnd() * far;
-    got += P.sun_e.xyz * (some * far * exp(-P.air.y * t) * visible(o + d * t, P.sun.xyz, FAR));
+    got += P.sun_e.xyz * (P.air.y * scatter(dot(P.sun.xyz, d)) * far * exp(-P.air.y * t) * visible(o + d * t, P.sun.xyz, FAR));
   }
   if (P.lamps.x > 0u) {
     // more often near the lamp, where it's brightest
@@ -433,7 +440,7 @@ fn smoke(o: vec3f, d: vec3f, far: f32) -> vec3f {
     let x = h * tan(mix(a, b, rnd()));
     let t = clamp(near + x, 0.0, far);
     let l = lamp(at, o + d * t);
-    let one = l.light * (some * exp(-P.air.y * t) * (b - a) * (h * h + x * x) / h);
+    let one = l.light * (P.air.y * scatter(dot(l.to, d)) * exp(-P.air.y * t) * (b - a) * (h * h + x * x) / h);
     if (l.far > 0.0 && max(one.x, max(one.y, one.z)) > 1e-8) { got += one * visible(o + d * t, l.to, l.far); }
   }
   return got;

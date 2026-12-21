@@ -404,7 +404,9 @@ impl App {
         if slider(ui, "Brightness", &mut self.brighter, -3.0..=3.0, 0.1, signed) {
             self.touch(true);
         }
-        if slider(ui, "Haze", &mut self.haze, 0.0..=100.0, 1.0, |v| format!("{v:.0}%")) {
+        let haze = ui.scope(|ui| slider(ui, "Haze", &mut self.haze, 0.0..=100.0, 1.0, |v| format!("{v:.0}%")));
+        style::says(haze.response, "Dust in the air, which shows light passing through it: shafts of sun through a window, and the beams of lamps and spotlights. They're brightest looking toward the light.");
+        if haze.inner {
             self.touch(true);
         }
         if self.roofless && style::row(ui, &self.art.ceiling, "Ceiling", |ui| style::says(style::switch(ui, &mut self.ceiling, "Ceiling"), "This room was drawn without one. From above, you always see in.")).changed() {
