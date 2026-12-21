@@ -29,8 +29,8 @@ const fn hex(c: u32) -> Color32 {
     Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
 }
 
-const LIGHT: Colours = Colours { brand: hex(0x2B55A0), brand_hover: hex(0x214484), on_brand: hex(0xFFFFFF), surface: hex(0xFFFFFF), bg: hex(0xEDF0F3), panel: hex(0xF7F9FA), text: hex(0x18222E), muted: hex(0x516070), border: hex(0xD3DAE1), control: hex(0x7B8998), good: hex(0x1F6B45), bad: hex(0xB3261E) };
-const DARK: Colours = Colours { brand: hex(0x8DB2F2), brand_hover: hex(0xA9C5F6), on_brand: hex(0x101720), surface: hex(0x18222E), bg: hex(0x101720), panel: hex(0x1E2A38), text: hex(0xEDF0F3), muted: hex(0xA9B5C2), border: hex(0x324152), control: hex(0x75869A), good: hex(0x7CCBA0), bad: hex(0xFF9C94) };
+pub(crate) const LIGHT: Colours = Colours { brand: hex(0x2B55A0), brand_hover: hex(0x214484), on_brand: hex(0xFFFFFF), surface: hex(0xFFFFFF), bg: hex(0xEDF0F3), panel: hex(0xF7F9FA), text: hex(0x18222E), muted: hex(0x516070), border: hex(0xD3DAE1), control: hex(0x7B8998), good: hex(0x1F6B45), bad: hex(0xB3261E) };
+pub(crate) const DARK: Colours = Colours { brand: hex(0x8DB2F2), brand_hover: hex(0xA9C5F6), on_brand: hex(0x101720), surface: hex(0x18222E), bg: hex(0x101720), panel: hex(0x1E2A38), text: hex(0xEDF0F3), muted: hex(0xA9B5C2), border: hex(0x324152), control: hex(0x75869A), good: hex(0x7CCBA0), bad: hex(0xFF9C94) };
 
 pub fn colours(ui: &Ui) -> Colours {
     if ui.visuals().dark_mode { DARK } else { LIGHT }
