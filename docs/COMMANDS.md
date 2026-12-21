@@ -1,0 +1,50 @@
+# Commands
+
+Everything RenderCraft can do without a window is a **command**: a small piece of JSON with its name in `cmd` and the rest as what it needs.
+
+```json
+{"cmd": "render_picture", "model": "scene/room.sketchcraft", "view": "Sofa", "save_to": "sofa.png"}
+```
+
+The assistant's tools (`rendercraft mcp`), scripts (`rendercraft run`) and, later, plugins all go through the same commands, so what one can do, all can. The names and arguments are the ones the assistant's tools have always had. Lengths are metres, z is up, y is north.
+
+## The list
+
+```
+rendercraft commands
+```
+
+prints each command with its arguments, what they are for and which are needed. From a script or a plugin, `{"cmd": "commands"}` gives the same as JSON. The commands today:
+
+- `open_model`: opens a model and says its views, lights, size, a good sun and where it says it is.
+- `render_picture`: draws a picture, of the model said in `"model"` or else the one opened last. It is kept if `save_to` says where (.png or .jpg); add `"image": true` to have a small copy sent back in the answer.
+- `make_film`: starts a film (.mp4 or .gif) and answers at once while it works on.
+- `film_status`, `stop_film`: how far the film is, or give it up (nothing is kept).
+- `wait_film`: for scripts: waits until the film is done.
+- `commands`: the list.
+
+## Answers and trouble
+
+An answer is a JSON object, for example `render_picture` says `{"message": "Saved sofa.png. The sun is at 120, 35.", "sun": [120, 35], "saved": "sofa.png", "size": [1280, 720]}`. Something that goes wrong is said in plain words, saying what to do about it. A file is never written over unless you say `"replace": true`, and then only if it was made in the same run.
+
+## Scripts
+
+```
+rendercraft run script.jsonl
+rendercraft run -            # commands typed or piped in
+```
+
+One command a line. Blank lines, and lines that start with `//`, are skipped. Each answer is printed as one line of JSON. The first command that goes wrong stops the script with the line number (`line 4: ...`) and a non-zero exit. A film still being made when the script ends is waited for.
+
+An example, that opens a model and saves two pictures:
+
+```
+// two pictures of the room
+{"cmd": "open_model", "model": "scene/room.sketchcraft"}
+{"cmd": "render_picture", "view": "Sofa", "time": "day", "samples": 64, "save_to": "room-day.png"}
+{"cmd": "render_picture", "view": "Sofa", "time": "night", "samples": 64, "save_to": "room-night.png"}
+```
+
+## From an assistant
+
+The MCP tools are the commands (`open_model`, `render_picture`, `make_film`, `film_status`, `stop_film`) and one more, `run`, which takes `{"commands": [ {"cmd": ...}, ... ]}`, does them in order, and answers with the list of answers. It stops at the first one that goes wrong, and says which (`command 2 (make_film) went wrong, after 1 done: ...`). Pictures come back only for a command that says `"image": true`. `wait_film` isn't for it: an assistant asks `film_status`.

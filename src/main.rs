@@ -3,6 +3,7 @@
 
 mod build;
 mod codec;
+mod commands;
 mod contributors;
 #[allow(dead_code)]
 mod denoise;
@@ -39,6 +40,8 @@ use trace::{Card, Light};
 const HELP: &str = "rendercraft                         opens the window
 rendercraft <model> --window        with a model in it; with --follow, it's taken in again when the file changes
 rendercraft mcp                     for an assistant to work with, over MCP
+rendercraft run script.jsonl        does the commands in a file, one a line (- for what's typed in)
+rendercraft commands                lists the commands and what they take (docs/COMMANDS.md)
 rendercraft <model> [options]       draws a picture without one (.sketchcraft, .skp, .fbx, .obj)
 
   -o picture.png        where to put it (beside the model if you don't say)
@@ -259,9 +262,34 @@ fn draw(mut a: Args) -> Result<()> {
     still(&card, &stage, &a, &camera, [direction, height], &out)
 }
 
+/// `rendercraft run FILE`: the commands in it, one a line, each answered with a line of JSON.
+fn run_script(from: &str) -> Result<()> {
+    use std::io::BufReader;
+    let session = commands::Session::new();
+    let out = std::io::stdout().lock();
+    let done = if from == "-" {
+        commands::script(std::io::stdin().lock(), &session, out)
+    } else {
+        let file = std::fs::File::open(from).with_context(|| format!("there is no {from}"))?;
+        commands::script(BufReader::new(file), &session, out)
+    };
+    // (a film still being made is waited for; after a failure it's given up)
+    session.finish(done.is_ok());
+    done
+}
+
 fn run() -> Result<()> {
     if std::env::args().nth(1).as_deref() == Some("mcp") {
         return mcp::run();
+    }
+    match (std::env::args().nth(1).as_deref(), std::env::args().nth(2)) {
+        (Some("commands"), _) => {
+            print!("{}", commands::describe());
+            return Ok(());
+        }
+        (Some("run"), Some(from)) => return run_script(&from),
+        (Some("run"), None) => bail!("run needs a file of commands, one a line (or - for what's typed in): rendercraft run script.jsonl"),
+        _ => {}
     }
     let a = args()?;
     if a.window || a.model.as_os_str().is_empty() {
