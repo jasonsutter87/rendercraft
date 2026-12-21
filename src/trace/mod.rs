@@ -2,11 +2,13 @@
 
 mod bvh;
 mod coats;
+mod library;
 mod gpu;
 mod lights;
 
 pub use bvh::{Bvh, Tri};
 pub use coats::{Coat, Coats};
+pub use library::{Group, READY};
 pub use gpu::{Card, Uploaded};
 #[cfg(test)]
 pub use lights::Within;

@@ -2,7 +2,7 @@
 //! way the lights do — click a surface in the picture, or pick it here, then nudge a slider and watch the picture change.
 
 use crate::style::{self, button, hint, strong, WIDE};
-use crate::trace::{Coat, Kind, Mat, GRAIN_TOP};
+use crate::trace::{Coat, Kind, Mat, Group, GRAIN_TOP, READY};
 use eframe::egui::{self, Align, Color32, RichText};
 use glam::Vec3;
 use super::App;
@@ -196,6 +196,7 @@ impl App {
             return;
         };
         ui.add(egui::Label::new(RichText::new(&label).font(strong(15.0))).truncate());
+        self.ready_shelf(ui, &id);
         let coat = self.coats.set.get(&id).cloned().unwrap_or_default();
         let glass = coat.glass.unwrap_or(base.kind == Kind::Glass);
         let glow = coat.glow.unwrap_or(if base.kind == Kind::Light { base.glow } else { 0.0 });
@@ -256,6 +257,34 @@ impl App {
             self.touch(false);
         }
         ui.add_space(12.0);
+    }
+
+    /// A shelf of ready-made materials, by kind: a click puts one on the picked material, and the sliders below tweak it.
+    fn ready_shelf(&mut self, ui: &mut egui::Ui, id: &str) {
+        let mut chosen = None;
+        egui::CollapsingHeader::new(RichText::new("Ready-made").font(strong(13.0))).id_salt("ready-made").show(ui, |ui| {
+            for group in Group::ALL {
+                ui.label(RichText::new(group.name()).font(strong(12.0)));
+                ui.horizontal_wrapped(|ui| {
+                    for r in READY.iter().filter(|r| r.group == group) {
+                        let (rect, resp) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::click());
+                        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), r.name));
+                        let [red, green, blue] = r.chip();
+                        ui.painter().rect(rect, 4.0, Color32::from_rgb(red, green, blue), egui::Stroke::new(if resp.hovered() || resp.has_focus() { 2.0 } else { 1.0 }, style::NIGHT), egui::StrokeKind::Inside);
+                        style::focus(ui, &resp);
+                        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(r.name).clicked() {
+                            chosen = Some(r);
+                        }
+                    }
+                });
+            }
+        });
+        if let Some(r) = chosen {
+            // keep a name of their own; everything else is the ready-made one's
+            let name = self.coats.set.get(id).and_then(|c| c.name.clone());
+            self.change_coat(id, |c| *c = Coat { name, ..r.coat() });
+        }
+        ui.add_space(4.0);
     }
 
     /// The name shown for a material, if it's one there is.
@@ -325,6 +354,10 @@ mod tests {
         assert!(app.mat_naming.is_none());
         assert_eq!(app.coats.get("glass").and_then(|c| c.name.clone()).as_deref(), Some("Picture window"));
         assert_eq!(app.paint_label("glass").as_deref(), Some("Picture window"));
+        // a ready-made material goes on whole, keeps the name, and comes off again
+        app.change_coat("glass", |c| *c = Coat { name: Some("Picture window".into()), ..crate::trace::READY[0].coat() });
+        let c = app.coats.get("glass").unwrap();
+        assert!(c.name.as_deref() == Some("Picture window") && c.glass == Some(false) && c.color.is_some());
         // put it all back
         app.coats.set.remove("glass");
         assert!(app.coats.get("glass").is_none() && app.paint_label("glass").as_deref() == Some("glass"));
