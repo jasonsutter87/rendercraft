@@ -44,6 +44,8 @@ struct LightArg {
     colour: Option<String>,
     beam: Option<f32>,
     aim: Option<[f32; 3]>,
+    /// a real fitting's shape of light: "downlight", "spot", "wall_wash", an IES file, or "none"
+    profile: Option<String>,
 }
 
 #[derive(Deserialize, Clone, Copy, PartialEq)]
@@ -70,6 +72,7 @@ struct AddArg {
     kelvin: Option<f32>,
     colour: Option<String>,
     beam: Option<f32>,
+    profile: Option<String>,
 }
 
 #[derive(Deserialize, Clone, Copy, PartialEq)]
@@ -208,8 +211,24 @@ impl LightArg {
             },
             beam: self.beam.map(|b| b.clamp(5.0, 170.0)).or(d.beam),
             aim: self.aim.map(Vec3::from).or(d.aim),
+            profile: match self.profile.as_deref() {
+                None => d.profile,
+                Some("none" | "") => None,
+                Some(p) => Some(profile(p)?),
+            },
         })
     }
+}
+
+/// A light's shape by its name, or read from an IES file.
+fn profile(said: &str) -> Result<crate::trace::Profile> {
+    use crate::trace::Profile;
+    let plain = said.to_ascii_lowercase().replace([' ', '-'], "_");
+    if let Some(p) = Profile::BUILT_IN.into_iter().find(|p| serde_json::to_value(p).ok().and_then(|v| v.as_str().map(str::to_string)) == Some(plain.clone())) {
+        return Ok(p);
+    }
+    let text = std::fs::read_to_string(said).with_context(|| format!("\"{said}\" is neither downlight, spot nor wall_wash, nor an IES file that can be read"))?;
+    crate::trace::read_ies(&text).map_err(anyhow::Error::msg)
 }
 
 /// The sun for a date and a time of day at the model's place; nothing if neither was asked for, and a plain refusal if there's
@@ -247,7 +266,7 @@ fn setup(stage: &Stage, camera: &Camera, ceiling: bool, a: &LightArgs, real: Opt
     }
     ensure!(a.add_lights.len() <= MOST_OWN, "not more than {MOST_OWN} lights can be added");
     for (i, l) in a.add_lights.iter().enumerate() {
-        let of = LightArg { name: String::new(), on: l.on, brightness: l.brightness, kelvin: l.kelvin, colour: l.colour.clone(), beam: if l.kind == Kind::Spotlight { l.beam.or(Some(40.0)) } else { l.beam }, aim: l.aim };
+        let of = LightArg { name: String::new(), on: l.on, brightness: l.brightness, kelvin: l.kelvin, colour: l.colour.clone(), beam: if l.kind == Kind::Spotlight { l.beam.or(Some(40.0)) } else { l.beam }, aim: l.aim, profile: l.profile.clone() };
         let at = Vec3::from(l.at);
         let toward = (l.aim.map_or(at - Vec3::Z, Vec3::from) - at).normalize_or(-Vec3::Z);
         let mut own = Own { name: l.name.clone(), id: i as u64 + 1, ..Own::new(at, of.over(Dial { aim: Some(at - Vec3::Z), ..Dial::default() })?) };
@@ -670,6 +689,7 @@ pub fn catalog() -> Value {
         "colour": { "type": "string", "description": "like #ff8800, in place of kelvin" },
         "beam": number("how wide a spotlight's beam is, in degrees; a lamp given one shines only that way"),
         "aim": place("what it shines at"),
+        "profile": { "type": "string", "description": "a real fitting's shape of light, pointing at aim (straight down if not said): \"downlight\", \"spot\", \"wall_wash\", the path of an IES file (LM-63, type C), or \"none\"" },
     });
     let join = |parts: &[&Value]| Value::Object(parts.iter().filter_map(|p| p.as_object()).flatten().map(|(k, v)| (k.clone(), v.clone())).collect());
     let camera = json!({

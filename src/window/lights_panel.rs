@@ -1,7 +1,7 @@
 //! The page of lights: the list, renaming, and how the one that's picked is set.
 
 use crate::style::{self, button, hint, strong, WIDE};
-use crate::trace::{Dial, MOST_OWN};
+use crate::trace::{Dial, Profile, MOST_OWN};
 use eframe::egui::{self, Align, RichText};
 use glam::Vec3;
 use super::App;
@@ -231,20 +231,46 @@ impl App {
             }
         }
         ui.add_space(4.0);
-        let mut spot = usize::from(d.beam.is_some());
-        if style::choose(ui, &mut spot, &[if self.shaded(pick) { "Fill the shade" } else { "All round" }, "Spotlight"]) {
+        let mut spot = if d.profile.is_some() { 2 } else { usize::from(d.beam.is_some()) };
+        if style::choose(ui, &mut spot, &[if self.shaded(pick) { "Fill the shade" } else { "All round" }, "Spotlight", "Fitting"]) {
             d.beam = (spot == 1).then_some(40.0);
+            d.profile = (spot == 2).then_some(Profile::Downlight);
         }
         if let Some(b) = &mut d.beam {
             if slider(ui, "Beam", b, 8.0..=120.0, 1.0, |v| format!("{v:.0}°")) {
                 moving = true;
             }
+        }
+        if let Some(p) = &mut d.profile {
+            self.profile_choice(ui, p);
+        }
+        if d.beam.is_some() || d.profile.is_some() {
             let aiming = self.click == Click::Aim;
             if button(ui, None, if aiming { "Now click what to light up" } else { "Aim it" }, false, Some(WIDE)).clicked() {
                 self.click = if aiming { Click::Look } else { Click::Aim };
             }
         }
         (moving, sized)
+    }
+
+    /// A real fitting's shape of light: one of a few, or read from a maker's IES file.
+    fn profile_choice(&mut self, ui: &mut egui::Ui, p: &mut Profile) {
+        let mut file = false;
+        let r = egui::ComboBox::from_id_salt("light profile").width(WIDE - 90.0).selected_text(p.name()).show_ui(ui, |ui| {
+            for b in Profile::BUILT_IN {
+                ui.selectable_value(p, b, b.name());
+            }
+            file = ui.selectable_label(matches!(p, Profile::Measured(_)), "From an IES file…").clicked();
+        });
+        style::says(r.response, "The shape of light a real fitting throws. Makers publish it as an IES file for each of their lights.");
+        if file {
+            if let Some(path) = rfd::FileDialog::new().add_filter("IES light profile", &["ies", "IES"]).pick_file() {
+                match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| crate::trace::read_ies(&t)) {
+                    Ok(read) => *p = read,
+                    Err(e) => self.note = Some(super::Note::Trouble(format!("{} couldn't be used: {e}", path.display()))),
+                }
+            }
+        }
     }
 
     /// Under the settings: for one of the model's, to set all the others like it; for one added, to take it away.

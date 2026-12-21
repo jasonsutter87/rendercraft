@@ -38,11 +38,13 @@ pub struct Dial {
     pub beam: Option<f32>,
     /// what the beam points at; straight down without
     pub aim: Option<Vec3>,
+    /// a real fitting's shape of light (from an IES file, or one built in), pointing where `aim` says; in place of a beam
+    pub profile: Option<super::Profile>,
 }
 
 impl Default for Dial {
     fn default() -> Dial {
-        Dial { on: true, kelvin: USUAL, colour: None, stops: 0.0, beam: None, aim: None }
+        Dial { on: true, kelvin: USUAL, colour: None, stops: 0.0, beam: None, aim: None, profile: None }
     }
 }
 
@@ -245,6 +247,14 @@ fn beam(middle: Vec3, half: Vec3, radius: f32, d: &Dial, degrees: f32, all_round
     Lamp::Beam { at: middle + to * out, radius, to, cos, light: all_round * (2.0 / (1.0 - cos)).sqrt() }
 }
 
+/// A fitting with a profile, from just outside it. As much light goes out as from a bulb, and like a beam it gains some
+/// as it's gathered into a narrower shape.
+fn shaped(middle: Vec3, half: Vec3, radius: f32, d: &Dial, profile: super::Profile, all_round: Vec3) -> Lamp {
+    let aim = d.aim.map_or(-Vec3::Z, |a| (a - middle).normalize_or(-Vec3::Z));
+    let out = half.dot(aim.abs()) + radius + 0.02;
+    Lamp::Shaped { at: middle + aim * out, radius, aim, profile, light: all_round / profile.spread().sqrt() }
+}
+
 /// How much of a lamp's light stays in its shade when the rest is made a beam.
 const STAYS: f32 = 0.4;
 
@@ -256,7 +266,11 @@ pub fn lamps(s: &Scene, d: &Dials) -> Vec<Lamp> {
     for (of, light) in beams {
         let f = &s.fixtures[of];
         let dial = &d.set[&f.key];
-        out.push(beam((f.lo + f.hi) * 0.5, (f.hi - f.lo) * 0.5, 0.02, dial, dial.beam.unwrap_or(40.0), dial.on(light)));
+        let (middle, half) = ((f.lo + f.hi) * 0.5, (f.hi - f.lo) * 0.5);
+        out.push(match dial.profile {
+            Some(p) => shaped(middle, half, 0.02, dial, p, dial.on(light)),
+            None => beam(middle, half, 0.02, dial, dial.beam.unwrap_or(40.0), dial.on(light)),
+        });
     }
     added_unseen(d, &mut out);
     out
@@ -267,7 +281,7 @@ fn added_seen(d: &Dials, out: &mut Vec<Lamp>) {
     for o in d.own.iter().take(MOST_OWN).filter(|o| o.dial.on && o.shade.is_none()) {
         match o.panel {
             Some([u, v]) => out.push(Lamp::Panel { a: o.at - u - v, e1: u * 2.0, e2: v * 2.0, light: o.dial.on(WARM) * PANEL }),
-            None if o.dial.beam.is_none() => out.push(Lamp::Globe { at: o.at, radius: o.radius, light: o.dial.on(WARM * BULB) }),
+            None if o.dial.beam.is_none() && o.dial.profile.is_none() => out.push(Lamp::Globe { at: o.at, radius: o.radius, light: o.dial.on(WARM * BULB) }),
             None => {}
         }
     }
@@ -283,13 +297,13 @@ fn model_lamps(s: &Scene, d: &Dials, out: &mut Vec<Lamp>) -> Vec<(usize, Vec3)> 
             out.push(l.clone());
             continue;
         };
-        if dial.beam.is_some() {
+        if dial.beam.is_some() || dial.profile.is_some() {
             // (some stays in the shade, which would look broken without)
             if let Lamp::Ball { at, radius, light } = l {
                 out.push(Lamp::Ball { at: *at, radius: *radius, light: dial.on(*light) * STAYS });
             }
             let (light, gives) = match l {
-                Lamp::Ball { light, .. } | Lamp::Globe { light, .. } | Lamp::Beam { light, .. } => (*light, 1.0),
+                Lamp::Ball { light, .. } | Lamp::Globe { light, .. } | Lamp::Beam { light, .. } | Lamp::Shaped { light, .. } => (*light, 1.0),
                 Lamp::Panel { e1, e2, light, .. } | Lamp::Face { e1, e2, light, .. } => (*light, e1.cross(*e2).length() * 0.25),
             };
             match beams.iter_mut().find(|b| b.0 == of) {
@@ -300,7 +314,7 @@ fn model_lamps(s: &Scene, d: &Dials, out: &mut Vec<Lamp>) -> Vec<(usize, Vec3)> 
         }
         let mut l = l.clone();
         match &mut l {
-            Lamp::Ball { light, .. } | Lamp::Globe { light, .. } | Lamp::Beam { light, .. } | Lamp::Panel { light, .. } | Lamp::Face { light, .. } => *light = dial.on(*light),
+            Lamp::Ball { light, .. } | Lamp::Globe { light, .. } | Lamp::Beam { light, .. } | Lamp::Panel { light, .. } | Lamp::Face { light, .. } | Lamp::Shaped { light, .. } => *light = dial.on(*light),
         }
         out.push(l);
     }
@@ -309,7 +323,7 @@ fn model_lamps(s: &Scene, d: &Dials, out: &mut Vec<Lamp>) -> Vec<(usize, Vec3)> 
 
 /// The lights that were added in a shade, or as a spotlight: seen only by what they light.
 fn added_unseen(d: &Dials, out: &mut Vec<Lamp>) {
-    for Own { at, dial, shade, radius, .. } in d.own.iter().take(MOST_OWN).filter(|o| o.shade.is_some() || (o.panel.is_none() && o.dial.beam.is_some())) {
+    for Own { at, dial, shade, radius, .. } in d.own.iter().take(MOST_OWN).filter(|o| o.shade.is_some() || (o.panel.is_none() && (o.dial.beam.is_some() || o.dial.profile.is_some()))) {
         let light = dial.on(WARM * BULB);
         let half = shade.as_ref().map_or(Vec3::ZERO, |w| (w.hi - w.lo) * 0.5);
         let radius = if shade.is_some() { (half.max_element() * 0.24).clamp(0.01, 0.05) } else { *radius };
@@ -319,11 +333,14 @@ fn added_unseen(d: &Dials, out: &mut Vec<Lamp>) {
             out.push(beam(from, Vec3::ZERO, 0.02, &d, dial.beam.unwrap_or(150.0), light));
             continue;
         }
-        if let Some(b) = dial.beam {
-            out.push(beam(*at, half, radius, dial, b, light));
+        let shaped_ = dial.beam.is_some() || dial.profile.is_some();
+        match (dial.profile, dial.beam) {
+            (Some(p), _) => out.push(shaped(*at, half, radius, dial, p, light)),
+            (None, Some(b)) => out.push(beam(*at, half, radius, dial, b, light)),
+            _ => {}
         }
-        if dial.beam.is_none() || shade.is_some() {
-            out.push(Lamp::Ball { at: *at, radius, light: light * if dial.beam.is_some() { STAYS } else { 1.0 } });
+        if !shaped_ || shade.is_some() {
+            out.push(Lamp::Ball { at: *at, radius, light: light * if shaped_ { STAYS } else { 1.0 } });
         }
     }
 }
@@ -397,5 +414,18 @@ mod tests {
         let all = lamps(&black, &Dials { own: vec![own], ..Default::default() });
         assert!(matches!(all[..], [Lamp::Beam { at, to, .. }] if at.z < 1.0 && to.z < -0.99));
         assert!(shade(&black, [Vec3::new(5.0, 5.0, 5.0), Vec3::Z]).is_none());
+    }
+
+    #[test]
+    fn a_fitting_points_its_shape_where_it_is_aimed() {
+        let empty = Scene { bvh: crate::trace::Bvh::build(vec![]), lamps: vec![], things: vec![], lamp_of: vec![], sketch: Default::default(), fixtures: vec![], part_of: vec![], corners: vec![], mats: vec![], paint: vec![], pictures: vec![] };
+        let at = Vec3::new(1.0, 1.0, 2.5);
+        let dial = Dial { profile: Some(crate::trace::Profile::WallWash), aim: Some(Vec3::new(2.0, 1.0, 2.5)), ..Dial::default() };
+        let all = lamps(&empty, &Dials { own: vec![Own::new(at, dial)], ..Default::default() });
+        assert!(matches!(all[..], [Lamp::Shaped { aim, at: from, .. }] if aim.x > 0.99 && from.x > at.x), "{all:?}");
+        // as much light comes out as from a bulb, gathered into its shape
+        let bulb = lamps(&empty, &Dials { own: vec![Own::new(at, Dial::default())], ..Default::default() });
+        let ratio = all[0].power() / bulb[0].power();
+        assert!((ratio - crate::trace::Profile::WallWash.spread().sqrt()).abs() < 1e-3, "{ratio}");
     }
 }

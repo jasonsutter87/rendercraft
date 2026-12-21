@@ -391,6 +391,15 @@ fn lamp(at: u32, p: vec3f) -> Lit {
       let off = dot(e1, -v / d);
       part = smoothstep(e2.x, mix(e2.x, 1.0, 0.35), off);
     }
+    if (a.w == 5.0) {
+      // a real fitting's shape: how bright it is this far round from where it points, 32 steps from 0 to 180 degrees
+      let at_step = acos(clamp(dot(e1, -v / d), -1.0, 1.0)) / PI * 31.0;
+      let i = min(u32(at_step), 30u);
+      let first = bitcast<u32>(e2.x);
+      let lo = mats[first + i / 4u][i % 4u];
+      let hi = mats[first + (i + 1u) / 4u][(i + 1u) % 4u];
+      part = mix(lo, hi, at_step - f32(i));
+    }
     return Lit(v / d, d - 1e-3, l.xyz * (part / (max(d * d, l.w * l.w) * e2.w)));
   }
   let sheet = a.w == 3.0;

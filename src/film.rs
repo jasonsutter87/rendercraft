@@ -159,6 +159,8 @@ fn between(a: &Dial, b: &Dial, t: f32) -> Dial {
             (Some(a), Some(b)) => Some(a.lerp(b, t)),
             (a, b) => a.or(b),
         },
+        // (a shape can't be partly one and partly another: it changes half way)
+        profile: if t < 0.5 { a.profile } else { b.profile },
     }
 }
 

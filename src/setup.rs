@@ -141,7 +141,7 @@ mod tests {
 
     #[test]
     fn a_setup_comes_back_as_it_was() {
-        let dial = Dial { on: false, kelvin: 5000.0, colour: Some(Vec3::X), stops: -1.5, beam: Some(30.0), aim: Some(Vec3::Y) };
+        let dial = Dial { on: false, kelvin: 5000.0, colour: Some(Vec3::X), stops: -1.5, beam: Some(30.0), aim: Some(Vec3::Y), profile: Some(crate::trace::Profile::WallWash) };
         let shade = Within { ray: [Vec3::X, Vec3::Z], lo: Vec3::ZERO, hi: Vec3::ONE, mouth: Some([Vec3::Y, Vec3::Z]) };
         let own = vec![Own { shade: Some(shade), name: "Key light".into(), radius: 0.2, ..Own::new(Vec3::ONE, dial) }, Own { panel: Some([Vec3::X, Vec3::Y]), ..Own::new(Vec3::ZERO, dial) }];
         let coat = Coat { name: Some("Oak".into()), rough: Some(0.2), glass: Some(true), color: Some(Vec3::new(0.3, 0.2, 0.1)), ..Default::default() };

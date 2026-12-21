@@ -4,12 +4,14 @@ mod bvh;
 mod coats;
 mod gpu;
 mod lights;
+mod profile;
 
 pub use bvh::{Bvh, Tri};
 pub use coats::{Coat, Coats};
 pub use gpu::{Card, Uploaded};
 #[cfg(test)]
 pub use lights::Within;
+pub use profile::{read_ies, Profile};
 pub use lights::{lamp_toward, is_mouth, opaque, shade, Dial, Dials, Fixture, Own, white, BULB, MOST_OWN, WARM};
 
 /// How much lighter than its average a grain's lightest spot may be: a picture's colours are kept this many times too dark,
@@ -90,6 +92,8 @@ pub enum Lamp {
     Panel { a: Vec3, e1: Vec3, e2: Vec3, light: Vec3 },
     /// a glowing triangle (which is also in the scene): how bright its face is
     Face { a: Vec3, e1: Vec3, e2: Vec3, light: Vec3 },
+    /// a bulb with a profile: as bright as `light` where the profile is 1, at each angle from where it points (`aim`)
+    Shaped { at: Vec3, radius: f32, aim: Vec3, profile: Profile, light: Vec3 },
 }
 
 impl Lamp {
@@ -99,6 +103,7 @@ impl Lamp {
             Lamp::Ball { light, .. } | Lamp::Globe { light, .. } => crate::look::luminance(*light) * 4.0 * std::f32::consts::PI,
             Lamp::Beam { light, cos, .. } => crate::look::luminance(*light) * 2.0 * std::f32::consts::PI * (1.0 - cos),
             Lamp::Panel { e1, e2, light, .. } | Lamp::Face { e1, e2, light, .. } => crate::look::luminance(*light) * e1.cross(*e2).length() * std::f32::consts::PI,
+            Lamp::Shaped { light, profile, .. } => crate::look::luminance(*light) * 4.0 * std::f32::consts::PI * profile.spread(),
         }
     }
 }

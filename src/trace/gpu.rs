@@ -103,12 +103,15 @@ fn mat_rows(m: &Mat, of: usize) -> [[f32; 4]; 4] {
     [v4(m.color, m.rough), [m.metal, bits(kind), pic(m.picture), m.bumps], [pic(m.rough_map), pic(m.metal_map), pic(m.normal_map), m.through], [m.sheen, m.glow, m.ripple, 0.0]]
 }
 
-/// The lamps that shine, as the shader reads them, and how many.
-fn lamp_rows(of: &[Lamp]) -> (u32, Vec<[f32; 4]>) {
+/// The lamps that shine, as the shader reads them, and how many. `at`: where in the table they go; a lamp's profile comes
+/// after all of them, `STEPS` numbers four to a row.
+fn lamp_rows(of: &[Lamp], at: u32) -> (u32, Vec<[f32; 4]>) {
     let lamps: Vec<(&Lamp, f32)> = of.iter().map(|l| (l, l.power())).filter(|l| l.1 > 0.0 && l.1.is_finite()).collect();
     let all: f32 = lamps.iter().map(|l| l.1).sum();
     let mut so_far = 0.0;
-    let rows = lamps.iter().enumerate().flat_map(|(i, (l, power))| {
+    let mut curves: Vec<[f32; 4]> = vec![];
+    let after = at + lamps.len() as u32 * 4;
+    let rows: Vec<[f32; 4]> = lamps.iter().enumerate().flat_map(|(i, (l, power))| {
         let chance = power / all;
         so_far = if i + 1 == lamps.len() { 2.0 } else { so_far + chance };
         match l {
@@ -117,10 +120,14 @@ fn lamp_rows(of: &[Lamp]) -> (u32, Vec<[f32; 4]>) {
             Lamp::Globe { at, radius, light } => [v4(*at, 4.0), v4(Vec3::X, so_far), v4(Vec3::Y, chance), v4(*light, *radius)],
             Lamp::Panel { a, e1, e2, light } => [v4(*a, 3.0), v4(*e1, so_far), v4(*e2, chance), v4(*light, e1.cross(*e2).length())],
             Lamp::Face { a, e1, e2, light } => [v4(*a, 1.0), v4(*e1, so_far), v4(*e2, chance), v4(*light, e1.cross(*e2).length() * 0.5)],
+            Lamp::Shaped { at, radius, aim, profile, light } => {
+                let starts = after + curves.len() as u32;
+                curves.extend(profile.curve().chunks(4).map(|c| [c[0], c[1], c[2], c[3]]));
+                [v4(*at, 5.0), v4(*aim, so_far), [bits(starts), 0.0, 0.0, chance], v4(*light, *radius)]
+            }
         }
-    });
-    let rows = rows.collect();
-    (lamps.len() as u32, rows)
+    }).collect();
+    (lamps.len() as u32, [rows, curves].concat())
 }
 
 /// Shared by the open and closed versions of a room. A zero width selects the procedural sky.
@@ -234,10 +241,11 @@ impl Card {
             texels.extend(p.px.iter().flat_map(|c| [part(c.x), part(c.y), part(c.z), 0]).flat_map(u16::to_le_bytes));
         }
         let lamps_at = mats.len() as u32;
-        let (lamps, rows) = lamp_rows(&s.lamps);
+        let (lamps, rows) = lamp_rows(&s.lamps, lamps_at);
         mats.extend(rows);
         // (room for all of them, and for those added by hand; a beam may be a second one)
-        mats.resize(lamps_at as usize + (s.lamps.len() + s.fixtures.len() + 2 * MOST_OWN) * 4, [0.0; 4]);
+        // (and room for a profile for each light that could have one)
+        mats.resize(lamps_at as usize + (s.lamps.len() + s.fixtures.len() + 2 * MOST_OWN) * 4 + (s.fixtures.len() + MOST_OWN) * super::profile::STEPS / 4, [0.0; 4]);
         let st = wgpu::BufferUsages::STORAGE;
         let tables = [self.buffer(&bytes(&nodes), st)?, self.buffer(&bytes(&tris), st)?, self.buffer(&bytes(&corners), st)?, self.buffer(&bytes(&mats), st)?, self.buffer(&texels, st)?];
         self.fine()?;
@@ -295,7 +303,7 @@ impl Card {
             }
         }
         let lamps = lights::lamps(s, to);
-        let (n, rows) = lamp_rows(&lamps);
+        let (n, rows) = lamp_rows(&lamps, up.lamps[1].get());
         up.bare.set(lamps.iter().filter(|l| matches!(l, Lamp::Globe { .. } | Lamp::Panel { .. }) && l.power() > 0.0).count() as u32);
         if n > 0 {
             self.queue.write_buffer(table, up.lamps[1].get() as u64 * 16, &bytes(&rows));
