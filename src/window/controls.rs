@@ -104,6 +104,7 @@ impl App {
                 }
             }
         });
+        self.save_several(ui);
         if let Some(i) = to {
             (self.camera, self.view) = (self.views[i].1.clone(), Some(i));
             // (it stays the time of day it is)
@@ -116,6 +117,29 @@ impl App {
         if slider(ui, "Width", &mut self.camera.fov, 15.0..=90.0, 1.0, |v| format!("{v:.0}°")) {
             self.touch(true);
         }
+    }
+
+    /// Tick some of the views and save them all at once, in whatever light it is now.
+    fn save_several(&mut self, ui: &mut egui::Ui) {
+        if self.views.len() < 2 || self.reel.on {
+            return;
+        }
+        self.ticked.resize(self.views.len(), true);
+        egui::CollapsingHeader::new("Save several views").show(ui, |ui| {
+            for (i, (name, _)) in self.views.iter().enumerate() {
+                ui.checkbox(&mut self.ticked[i], name.as_str());
+            }
+            let n = self.ticked.iter().filter(|t| **t).count();
+            let said = match n {
+                0 => "Tick the views to save".to_string(),
+                1 => "Save 1 picture…".to_string(),
+                n => format!("Save {n} pictures…"),
+            };
+            let r = ui.add_enabled_ui(n > 0 && !self.waiting, |ui| style::says(button(ui, Some(&self.art.save), &said, false, Some(WIDE)), "One picture of each, in a folder you choose, named after the view. It is lit as it is now, so set the time of day first."));
+            if r.inner.clicked() {
+                self.save_views();
+            }
+        });
     }
 
     /// Day, dusk or night, where the sun is, and how bright and hazy.

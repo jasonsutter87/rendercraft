@@ -117,6 +117,7 @@ impl App {
                         self.touch(false);
                     }
                 }
+                Tell::SavedMany(all) => (self.note, self.progress, self.stopping) = (Some(Note::SavedMany(all)), None, false),
                 Tell::Stopped => {
                     (self.progress, self.stopping) = (None, false);
                     self.touch(false);
@@ -135,6 +136,7 @@ impl App {
         self.roofless = roofless;
         self.camera = views[0].1.clone();
         self.small = vec![None; views.len()];
+        self.ticked = vec![true; views.len()];
         (self.name, self.views, self.view, self.opening) = (Some(name), views, Some(0), false);
         if let Some(a) = &self.again {
             // (another program writes the same place down a little differently)
