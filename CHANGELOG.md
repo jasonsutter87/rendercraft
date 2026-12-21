@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### New
+- A model that brings its own sky (an HDRI) now says so in the **Weather** section, with a **The model's own sky** switch: on, the model's sky lights the scene and the weather buttons step aside; off, the sky and its weather are set here as for any other model. Kept per model. (#50)
+
 ## 0.3.0
 
 ### New

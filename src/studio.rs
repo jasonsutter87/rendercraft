@@ -410,7 +410,8 @@ pub struct Pan {
 }
 
 pub enum Tell {
-    Opened { name: String, views: Vec<(String, Camera)>, roofless: bool, plain: Plain },
+    /// `sky`: the model brought its own picture of the sky
+    Opened { name: String, views: Vec<(String, Camera)>, roofless: bool, plain: Plain, sky: bool },
     Sun(Vec3),
     /// the picture so far, where it's seen from, and how far it has come (1 when it's as good as it will get)
     Drawn(RgbImage, Camera, f32),
@@ -560,7 +561,7 @@ fn hear(ask: Ask, card: &Card, stage: &mut Option<Stage>, wish: &mut Option<Wish
         Ask::Open(path) => match Stage::open(card, &path, None) {
             Ok(s) => {
                 let first = s.views[0].1.clone();
-                tell(Tell::Opened { name: path.file_stem().unwrap_or_default().to_string_lossy().into_owned(), views: s.views.clone(), roofless: s.closed.is_some(), plain: s.plain() });
+                tell(Tell::Opened { name: path.file_stem().unwrap_or_default().to_string_lossy().into_owned(), views: s.views.clone(), roofless: s.closed.is_some(), plain: s.plain(), sky: s.up.has_sky() });
                 tell(Tell::Sun(sun::place(s.seen(&first, true).0, &first, ASPECT).sun));
                 (*stage, *wish, *seen) = (Some(s), None, 0);
             }
