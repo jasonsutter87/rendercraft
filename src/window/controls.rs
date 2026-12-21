@@ -214,7 +214,7 @@ impl App {
                     ui.selectable_value(&mut shape, s, shape_name(s));
                 }
             });
-            style::says(r.response, "Walls upright: tall things don't lean, however you tip the camera. Flat: no perspective, for plans and elevations.");
+            style::says(r.response, "Walls upright: tall things don't lean, however you tip the camera. Flat: no perspective, for plans and elevations. It starts where the camera stands, so stand outside the building for an elevation, or above it for a plan.");
         });
         if shape != self.camera.shape {
             self.camera.shape = shape;
