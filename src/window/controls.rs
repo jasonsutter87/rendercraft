@@ -5,10 +5,23 @@ use crate::studio::Ask;
 use crate::style::{self, button, colours, heading, hint, strong, WIDE};
 use eframe::egui::{self, Align, Layout, RichText};
 use super::{App, EDGE, FILM_QUALITIES, QUALITIES, SIZES};
-use super::desk::CONTROLS;
+use super::desk::{CONTROLS, MOST_SECONDS};
+use super::stage::SAMPLES_AT_REST;
 use super::widgets::{line_edit, pad, signed, slider, trouble};
 
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/// What the live picture can be stopped at, to pick from.
+const LIVE_SAMPLES: [u32; 7] = [8, 15, 32, 64, 128, SAMPLES_AT_REST, 512];
+
+/// A name, and what goes at the other end.
+fn plain_row<R>(ui: &mut egui::Ui, name: &str, end: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.allocate_ui_with_layout(egui::vec2(WIDE, 34.0), Layout::left_to_right(Align::Center), |ui| {
+        ui.label(name);
+        ui.with_layout(Layout::right_to_left(Align::Center), end).inner
+    })
+    .inner
+}
 
 /// Times to see it at, and how high the sun is then; by day, wherever is good.
 const TIMES: [(&str, f32); 3] = [("Day", 0.0), ("Dusk", sun::DUSK), ("Night", sun::NIGHT)];
@@ -32,11 +45,11 @@ impl App {
             ui.add(egui::Separator::default().spacing(0.0));
             let tab = self.tab;
             egui::ScrollArea::vertical().id_salt(("page", tab)).auto_shrink(false).show(ui, |ui| {
-                egui::Frame::NONE.inner_margin(pad(EDGE, 4.0)).show(ui, |ui| ui.add_enabled_ui(!self.saving(), |ui| match tab {
+                egui::Frame::NONE.inner_margin(pad(EDGE, 4.0)).show(ui, |ui| match tab {
                     1 => self.lights_page(ui),
                     2 => self.materials_page(ui),
                     _ => self.controls(ui),
-                }));
+                });
             });
         });
     }
@@ -56,6 +69,7 @@ impl App {
         self.time_of_day(ui);
         self.weather_controls(ui);
         self.look_controls(ui);
+        self.live_controls(ui);
         self.output(ui);
     }
 
@@ -100,6 +114,50 @@ impl App {
         }
         if !self.post.neutral() && style::says(button(ui, None, "Reset the look", false, Some(WIDE)), "Warmth, contrast and bloom back to the middle").clicked() {
             self.post = Default::default();
+            self.touch(false);
+        }
+    }
+
+    /// How long the picture on the screen is left to get better, and whether it follows the model's file. Not for saved pictures.
+    fn live_controls(&mut self, ui: &mut egui::Ui) {
+        heading(ui, "Live picture");
+        ui.add_space(2.0);
+        let mut changed = false;
+        let mut samples = self.desk.live_samples;
+        plain_row(ui, "Stop at", |ui| {
+            let mut all: Vec<u32> = LIVE_SAMPLES.to_vec();
+            if !all.contains(&samples) {
+                all.push(samples);
+                all.sort_unstable();
+            }
+            let name = |n: u32| if n == SAMPLES_AT_REST { format!("{n} samples (usual)") } else { format!("{n} samples") };
+            let r = egui::ComboBox::from_id_salt("live samples").width(150.0).selected_text(name(samples)).show_ui(ui, |ui| {
+                for n in all {
+                    ui.selectable_value(&mut samples, n, name(n));
+                }
+            });
+            style::says(r.response, "The picture on the screen stops getting cleaner here. Fewer is quicker, more is cleaner.");
+        });
+        let mut seconds = self.desk.live_seconds as f32;
+        if slider(ui, "Time limit", &mut seconds, 0.0..=60.0, 1.0, |v| if v < 0.5 { "None".into() } else { format!("{v:.0} s") }) {
+            changed = true;
+        }
+        let mut follow = self.desk.follow;
+        plain_row(ui, "Redraw when the model is saved", |ui| {
+            style::says(style::switch(ui, &mut follow, "Redraw when the model is saved"), "Save in SketchUp, and the picture is drawn again. Changes you made here are kept.");
+        });
+        if samples != self.desk.live_samples {
+            (self.desk.live_samples, changed) = (samples, true);
+        }
+        if changed {
+            self.desk.live_seconds = (seconds.round() as u32).min(MOST_SECONDS);
+        }
+        if follow != self.desk.follow {
+            self.desk.follow = follow;
+            self.follow_as_set();
+        }
+        hint(ui, "Only for the picture on the screen. Saved pictures use Draft, Good or Best.");
+        if changed {
             self.touch(false);
         }
     }

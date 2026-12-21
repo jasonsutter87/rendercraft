@@ -124,6 +124,10 @@ impl App {
     }
 
     pub(super) fn play(&mut self, on: bool) {
+        // (the picture is busy with what's being saved)
+        if on && self.saving() {
+            return;
+        }
         self.settle();
         if on {
             let from = if self.reel.at >= self.reel.film.length - 0.02 { 0.0 } else { self.reel.at };

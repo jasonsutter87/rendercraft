@@ -10,8 +10,14 @@
 - **Help › About RenderCraft** (on a Mac, **RenderCraft › About RenderCraft**): the version, the links, and a thank-you to everyone who has written code for RenderCraft — read from the project's history when the app is built, so nobody is left off by hand.
 - A model that carries its own sky — an HDRI made in SketchCraft — is lit by it: the light, the reflections and what you see through the windows all come from the picture of the sky. Thanks to @rsiqueira. (#49, #15)
 - A model that brings its own sky (an HDRI) now says so in the **Weather** section, with a **The model's own sky** switch: on, the model's sky lights the scene and the weather buttons step aside; off, the sky and its weather are set here as for any other model. Kept per model. (#50)
+- **Live picture** settings, in the Scene panel: stop the picture on the screen at the number of samples you choose (say 15, for a quick look), and/or after a number of seconds (say 8) — whichever comes first — and the **Rendering** sign counts towards it. They're kept between runs, and only change the picture on the screen; saved pictures and films still use Draft, Good or Best.
+- **Redraw when the model is saved**: a model you open in RenderCraft is now watched, so saving in SketchUp draws the picture again with your lights, materials and view kept. It's on by default and can be turned off in the same section. (`--follow` still works from the command line.)
+
+### Changed
+- The controls are no longer locked while a picture, video or panorama is being saved: change the lights, materials, weather or the film timeline as you like. The save keeps the settings it started with; what you change shows in the sketch view meanwhile, and in the realistic one when the save is done. Opening another model and starting another save still wait.
 
 ### Fixed
+- Several things asked of the picture-making thread while a picture was being saved could be lost; now all of them are done once it's saved.
 - On Windows the picture is now made with Microsoft's newer shader compiler (DXC), built into the program, instead of the old one Windows has, which got the sky lighting wrong and could hang. (#51)
 
 ## 0.3.0
