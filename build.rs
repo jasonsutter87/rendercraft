@@ -10,8 +10,8 @@ fn main() {
     winresource::WindowsResource::new().set_icon("packaging/icon.ico").set("ProductName", "RenderCraft").set("FileDescription", "RenderCraft").compile().expect("the icon");
 }
 
-/// Who to thank in Help › About, from git history (`src/contributors.rs`). No git, or a shallow clone (which would name
-/// only the latest), and the list is empty: the app is built all the same.
+/// Who to thank in Help › About, from git history (`src/contributors.rs`). No git, a shallow clone (which would name
+/// only the latest), or code that isn't at the top of its own repo, and the list is empty: the app is built all the same.
 fn thanks() {
     let git = |args: &[&str]| Command::new("git").args(args).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
     // (built again when there's a new commit, or another branch)
@@ -21,7 +21,10 @@ fn thanks() {
         }
     }
     println!("cargo:rerun-if-changed=.mailmap");
-    let names = match git(&["rev-parse", "--is-shallow-repository"]).as_deref().map(str::trim) {
+    // only RenderCraft's own history: a copy of the code inside some other repo would thank that repo's people instead
+    let here = std::env::var_os("CARGO_MANIFEST_DIR").and_then(|d| std::fs::canonicalize(d).ok());
+    let ours = git(&["rev-parse", "--show-toplevel"]).and_then(|t| std::fs::canonicalize(t.trim()).ok()).is_some_and(|t| Some(t) == here);
+    let names = match git(&["rev-parse", "--is-shallow-repository"]).as_deref().map(str::trim).filter(|_| ours) {
         Some("false") => git(&["log", "--reverse", "--format=%aN%x09%aE"]).map(|l| contributors::from_log(&l)).unwrap_or_default(),
         _ => vec![],
     };
