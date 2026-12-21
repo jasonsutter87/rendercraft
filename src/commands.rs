@@ -463,6 +463,8 @@ struct Studio {
 impl Studio {
     /// The model, opened again only if it has changed.
     fn stage(&mut self, path: &Path) -> Result<()> {
+        // (a model a person picks in the window may be on a share; one a command names may not: before it's even looked at)
+        safe::here(path)?;
         let path = path.canonicalize().with_context(|| format!("there is no {}", path.display()))?;
         let when = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
         if self.open.as_ref().is_none_or(|o| o.0 != path || o.1 != when) {
