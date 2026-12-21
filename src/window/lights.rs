@@ -40,6 +40,8 @@ pub(super) enum Click {
     Bulb,
     /// a panel is dragged out
     Panel,
+    /// what's to be sharp in the picture
+    Focus,
 }
 
 /// The kinds of light to add, and what the next click is for then.
@@ -86,9 +88,9 @@ pub(super) fn is_flame(name: &str) -> bool {
 impl App {
     /// The light at a point of the picture: one added by hand, or else what's there if it is part of a lamp.
     fn light_at(&self, lens: &Lens, p: egui::Pos2) -> Option<Pick> {
-        let d = lens.ray(p);
-        let wall = self.seen().and_then(|s| s.bvh.hit(lens.eye, d)).map_or(f32::MAX, |h| h.0);
-        let sheet = self.dials.own.iter().enumerate().filter_map(|(i, o)| Some((i, on_panel(o, lens.eye, d)?))).filter(|s| s.1 < wall + 0.05);
+        let (origin, d) = lens.ray_from(p);
+        let wall = self.seen().and_then(|s| s.bvh.hit(origin, d)).map_or(f32::MAX, |h| h.0);
+        let sheet = self.dials.own.iter().enumerate().filter_map(|(i, o)| Some((i, on_panel(o, origin, d)?))).filter(|s| s.1 < wall + 0.05);
         if let Some((i, _)) = sheet.min_by(|a, b| a.1.total_cmp(&b.1)) {
             return Some(Pick::Own(i));
         }
@@ -98,7 +100,7 @@ impl App {
         }
         let s = self.seen()?;
         // in something: that is what's clicked
-        let (eye, to) = (self.camera.eye, lens.ray(p));
+        let (eye, to) = lens.ray_from(p);
         if let Some((t, _)) = s.bvh.hit(eye, to) {
             let (on, a_bit) = (eye + to * t, Vec3::splat(2e-3));
             let within = |o: &Own| o.shade.as_ref().is_some_and(|w| on.cmpge(w.lo - a_bit).all() && on.cmple(w.hi + a_bit).all());
@@ -107,7 +109,7 @@ impl App {
             }
         }
         // (a pole is thin: near it will do)
-        [[0.0, 0.0], [5.0, 0.0], [-5.0, 0.0], [0.0, 5.0], [0.0, -5.0]].into_iter().find_map(|[x, y]| Some(Pick::Found(fixture_at(s, self.camera.eye, lens.ray(p + egui::vec2(x, y)))?.key)))
+        [[0.0, 0.0], [5.0, 0.0], [-5.0, 0.0], [0.0, 5.0], [0.0, -5.0]].into_iter().find_map(|[x, y]| Some(Pick::Found({ let (origin, d) = lens.ray_from(p + egui::vec2(x, y)); fixture_at(s, origin, d)? }.key)))
     }
 
     /// What a light is called, and the corners of where it is.
@@ -212,7 +214,7 @@ impl App {
             self.show_picked();
             return;
         }
-        let (eye, to) = (self.camera.eye, lens.ray(p));
+        let (eye, to) = lens.ray_from(p);
         if self.click == Click::Lamp && self.click_lamp(lens, p, (eye, to)) {
             return;
         }
@@ -288,10 +290,10 @@ impl App {
             self.touch(false);
             return false;
         };
-        let d = lens.ray(p);
+        let (origin, d) = lens.ray_from(p);
         match grab {
             Grab::New(from, faces) => {
-                let Some(to) = on_plane(lens.eye, d, from, faces) else { return true };
+                let Some(to) = on_plane(origin, d, from, faces) else { return true };
                 let made = between(from, to, along(faces));
                 if self.pick.is_none() {
                     self.dials.own.push(Own { panel: Some(made.1), ..Own::new(made.0, Dial::default()) });
@@ -306,7 +308,7 @@ impl App {
             Grab::Corner(i, stays) => {
                 let Some(o) = self.dials.own.get_mut(i) else { return true };
                 if let Some([u, v]) = o.panel {
-                    if let Some(to) = on_plane(lens.eye, d, stays, u.cross(v).normalize_or(Vec3::Z)) {
+                    if let Some(to) = on_plane(origin, d, stays, u.cross(v).normalize_or(Vec3::Z)) {
                         let (at, sides) = between(stays, to, [u.normalize_or(Vec3::X), v.normalize_or(Vec3::Z)]);
                         (o.at, o.panel) = (at, Some(sides));
                     }
@@ -323,7 +325,7 @@ impl App {
                 if let Some(o) = self.dials.own.get_mut(i) {
                     // a panel stays on its wall, anything else as far away as it is
                     let faces = o.panel.map_or(lens.fwd, |[u, v]| u.cross(v).normalize_or(lens.fwd));
-                    if let Some(to) = on_plane(lens.eye, d, o.at, faces).filter(|to| to.distance(lens.eye) < FARTHEST_DRAG) {
+                    if let Some(to) = on_plane(origin, d, o.at, faces).filter(|to| to.distance(origin) < FARTHEST_DRAG) {
                         o.at = to + held;
                     }
                 }
@@ -335,9 +337,9 @@ impl App {
 
     /// What there is to drag at a point of the picture.
     fn take(&mut self, lens: &Lens, p: egui::Pos2) -> Option<Grab> {
-        let d = lens.ray(p);
+        let (origin, d) = lens.ray_from(p);
         if self.click == Click::Panel {
-            let (on, faces) = surface(self.seen()?, lens.eye, d)?;
+            let (on, faces) = surface(self.seen()?, origin, d)?;
             self.pick = None;
             return Some(Grab::New(on + faces * OFF_WALL, faces));
         }
@@ -350,8 +352,8 @@ impl App {
             });
         }
         let faces = o.panel.map_or(lens.fwd, |[u, v]| u.cross(v).normalize_or(lens.fwd));
-        let over = if o.panel.is_some() { on_panel(o, lens.eye, d).is_some() } else { bulb_box(lens, o)?.expand(4.0).contains(p) };
-        over.then(|| on_plane(lens.eye, d, o.at, faces).map(|on| Grab::Move(i, o.at - on))).flatten()
+        let over = if o.panel.is_some() { on_panel(o, origin, d).is_some() } else { bulb_box(lens, o)?.expand(4.0).contains(p) };
+        over.then(|| on_plane(origin, d, o.at, faces).map(|on| Grab::Move(i, o.at - on))).flatten()
     }
 
     pub(super) fn dial(&self, p: Pick) -> Option<Dial> {
@@ -447,7 +449,7 @@ mod tests {
         // a bulb goes into what is clicked, which is then the lamp; and one that has a bulb gets no second
         let s = app.seen().unwrap();
         let thing = (0..200).map(|i| egui::pos2(380.0 + (i % 20) as f32 * 10.0, 380.0 + (i / 20) as f32 * 12.0)).find(|p| {
-            let (o, d) = (app.camera.eye, lens.ray(*p));
+            let (o, d) = lens.ray_from(*p);
             fixture_at(s, o, d).is_none() && shade(s, [o, d]).is_some()
         }).expect("something small on the table");
         app.click = Click::Lamp;

@@ -22,7 +22,8 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { persist-credentials: false }
+        # (the whole history: Help › About thanks everyone who has written code, from it)
+        with: { fetch-depth: 0, persist-credentials: false }
       - uses: dtolnay/rust-toolchain@263313d2989f864a2b8613f97277288638e7d8f8 # rust 1.99.1 (its version branch)
       - name: A stand-in for a graphics card, and ffmpeg for the H.264 encoder
         if: runner.os == 'Linux'
@@ -33,3 +34,7 @@ jobs:
       #  Cargo.toml. The shipped app is built --release, at opt-level 3, and is unaffected.)
       - run: cargo test --workspace --profile citest --locked -- --test-threads=1
         env: { RENDERCRAFT_NO_UPDATES: "1" }
+      - name: The shader compiler linked in is the one we know (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: bash packaging/dxc/check.sh

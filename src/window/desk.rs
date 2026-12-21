@@ -26,27 +26,50 @@ pub(super) struct Panel {
 }
 
 /// The controls, and the timeline.
-#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub(super) struct Desk {
     pub(super) panels: [Panel; 2],
     /// how big everything in the window is (Ctrl or Cmd with + and -); 1 is as the computer has it
     #[serde(default = "as_it_is")]
     pub(super) zoom: f32,
+    /// the picture on the screen stops getting better at this many samples, and after this many seconds (0: no limit)
+    #[serde(default = "most_samples")]
+    pub(super) live_samples: u32,
+    #[serde(default)]
+    pub(super) live_seconds: u32,
+    /// a model that's open is taken in again whenever its file is saved
+    #[serde(default = "yes")]
+    pub(super) follow: bool,
+    /// the graphics card to draw with, by name; none is the fastest. It's used from the next time RenderCraft opens.
+    #[serde(default)]
+    pub(super) gpu: Option<String>,
 }
 
 fn as_it_is() -> f32 {
     1.0
 }
 
+fn most_samples() -> u32 {
+    super::stage::SAMPLES_AT_REST
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// The most samples, and the most seconds, that can be asked for.
+pub(super) const MOST_SAMPLES: u32 = 4096;
+pub(super) const MOST_SECONDS: u32 = 3600;
+
 impl Sane for Desk {
     fn sane(&self) -> bool {
-        self.panels.iter().all(|p| p.at.is_none_or(|a| a.into_iter().all(usual))) && (0.2..=5.0).contains(&self.zoom)
+        self.panels.iter().all(|p| p.at.is_none_or(|a| a.into_iter().all(usual))) && (0.2..=5.0).contains(&self.zoom) && (1..=MOST_SAMPLES).contains(&self.live_samples) && self.live_seconds <= MOST_SECONDS && self.gpu.as_ref().is_none_or(|g| g.len() < 200)
     }
 }
 
 impl Default for Desk {
     fn default() -> Desk {
-        Desk { panels: [Panel { place: Place::Last, at: None }; 2], zoom: as_it_is() }
+        Desk { panels: [Panel { place: Place::Last, at: None }; 2], zoom: as_it_is(), live_samples: most_samples(), live_seconds: 0, follow: true, gpu: None }
     }
 }
 
@@ -69,7 +92,7 @@ impl App {
         if let Some(Err(e)) = setup::layout().map(|l| setup::write(&l, &self.desk)) {
             eprintln!("the layout couldn't be kept: {e}");
         }
-        self.desk_kept = self.desk;
+        self.desk_kept = self.desk.clone();
     }
 
     /// Where a panel can go, for a menu.
@@ -98,7 +121,7 @@ impl App {
         let fill = egui::Frame::NONE.fill(colours(ui).panel);
         let inside = |app: &mut App, ui: &mut egui::Ui| match which {
             CONTROLS => app.side(ui),
-            _ => _ = egui::Frame::NONE.inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| ui.add_enabled_ui(!app.saving(), |ui| app.timeline(ui))),
+            _ => _ = egui::Frame::NONE.inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| app.timeline(ui)),
         };
         match place {
             Place::Hidden => {}
@@ -164,5 +187,29 @@ impl App {
                 self.newer(ui);
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_old_layout_file_is_read_with_the_live_picture_as_it_was() {
+        let old = r#"{"panels":[{"place":"Last","at":null},{"place":"First","at":[1.0,2.0,800.0,200.0]}],"zoom":1.25}"#;
+        let d: Desk = serde_json::from_str(old).unwrap();
+        assert!(d.sane() && d.zoom == 1.25 && d.panels[1].place == Place::First);
+        assert_eq!((d.live_samples, d.live_seconds, d.follow), (super::super::stage::SAMPLES_AT_REST, 0, true));
+        assert_eq!(d, Desk { zoom: 1.25, panels: d.panels, ..Desk::default() });
+        // and a new one comes back as it was kept
+        let mine = Desk { live_samples: 15, live_seconds: 8, follow: false, ..d };
+        assert_eq!(serde_json::from_str::<Desk>(&serde_json::to_string(&mine).unwrap()).unwrap(), mine);
+    }
+
+    #[test]
+    fn limits_nobody_could_mean_are_not_kept() {
+        let ok = Desk::default();
+        assert!(ok.sane());
+        assert!(!Desk { live_samples: 0, ..ok.clone() }.sane() && !Desk { live_samples: MOST_SAMPLES + 1, ..ok.clone() }.sane() && !Desk { live_seconds: MOST_SECONDS + 1, ..ok.clone() }.sane());
     }
 }

@@ -124,6 +124,10 @@ impl App {
     }
 
     pub(super) fn play(&mut self, on: bool) {
+        // (the picture is busy with what's being saved)
+        if on && self.saving() {
+            return;
+        }
         self.settle();
         if on {
             let from = if self.reel.at >= self.reel.film.length - 0.02 { 0.0 } else { self.reel.at };
@@ -151,7 +155,7 @@ impl App {
         let f = &self.reel.film;
         self.reel.playing.is_none() && self.on_point(track).is_none() && match track {
             Track::Camera => f.camera_at(self.reel.at).is_some_and(|c| c != self.camera),
-            Track::Light => f.light_at(self.reel.at, &self.fixtures()).is_some_and(|s| Setup { names: HashMap::new(), ..s } != Setup { names: HashMap::new(), ..self.setup() }),
+            Track::Light => f.light_at(self.reel.at, &self.fixtures()).is_some_and(|s| Setup { names: HashMap::new(), place: Default::default(), ..s } != Setup { names: HashMap::new(), place: Default::default(), ..self.setup() }),
         }
     }
 
@@ -198,6 +202,24 @@ impl App {
         self.reel.home = Some(from);
         self.go_to(0.0, true);
         self.play(true);
+    }
+
+    /// Stands still for a moment here, and what comes after waits.
+    pub(super) fn give_hold(&mut self, by: f32) {
+        self.settle();
+        self.number_lights();
+        let at = self.reel.at;
+        if self.reel.film.hold(at, by, &self.fixtures()) {
+            self.reel.home = None;
+            self.go_to(at, false);
+        } else {
+            self.note = Some(super::Note::Trouble(format!("A film can't be longer than {:.0} seconds.", film::LONGEST)));
+        }
+    }
+
+    pub(super) fn give_ease(&mut self, ease: f32) {
+        self.reel.film.ease = ease;
+        self.go_to(self.reel.at, false);
     }
 
     pub(super) fn give_day(&mut self) {

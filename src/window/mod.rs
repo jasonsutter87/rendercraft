@@ -10,7 +10,7 @@ use crate::setup::{self, Setup};
 use crate::sketch::Pen;
 use crate::studio::{self, Ask, Plain, Tell};
 use crate::style::{self, colours, Art};
-use crate::trace::{Camera, Coats, Dials, Scene};
+use crate::trace::{self, Camera, Coats, Dials, Scene};
 use desk::{Desk, CONTROLS, TIMELINE};
 use eframe::egui::{self, TextureHandle};
 use follow::Again;
@@ -25,6 +25,7 @@ use std::time::Instant;
 use updates::Update;
 use widgets::pad;
 
+mod about;
 #[cfg(test)]
 mod access;
 mod controls;
@@ -35,9 +36,12 @@ mod lights;
 mod lights_panel;
 mod materials;
 mod menu;
+mod mine;
 mod placing;
 mod reel;
+mod queue;
 mod save;
+mod shape;
 mod session;
 mod stage;
 mod timeline;
@@ -48,19 +52,16 @@ mod widgets;
 pub use lights::linear;
 pub use placing::along;
 
-const SIZES: [(&str, [u32; 2]); 4] = [("1280 × 720", [1280, 720]), ("1920 × 1080", [1920, 1080]), ("2560 × 1440", [2560, 1440]), ("3840 × 2160", [3840, 2160])];
+use crate::output::{Print, SHAPES as SIZES};
 /// Round the controls.
 const EDGE: f32 = 20.0;
 /// To try it out with.
 const EXAMPLE: &[u8] = include_bytes!("../../scene/room.sketchcraft");
 const EXAMPLE_NAME: &str = "Living room";
-const QUALITIES: [(&str, u32, &str); 3] = [("Draft", 8, "Quick, with a little grain"), ("Good", 32, "Right for most pictures"), ("Best", 128, "The cleanest, and the slowest")];
-
-/// Of a film every picture is cleaned up too, and there are many.
-const FILM_QUALITIES: [(&str, u32, &str); 3] = [("Draft", 8, "To see how it moves"), ("Good", 32, "Right for most films"), ("Best", 128, "The cleanest. It can take hours")];
-
 enum Note {
     Saved(PathBuf),
+    /// the pictures of a batch
+    SavedMany(Vec<PathBuf>),
     Trouble(String),
 }
 
@@ -77,6 +78,14 @@ struct App {
     small: Vec<Option<TextureHandle>>,
     /// the one we're at; none after looking round
     view: Option<usize>,
+    /// which of the views (the model's, then the saved ones) are ticked to be saved together
+    ticked: Vec<bool>,
+    /// the views a person saved, as they were last kept, the name being typed for a new one, the one being renamed, and what's wrong
+    mine: Vec<(String, Camera)>,
+    mine_kept: Vec<(String, Camera)>,
+    mine_name: String,
+    mine_renaming: Option<(usize, String)>,
+    mine_trouble: Option<String>,
     camera: Camera,
     /// degrees from north, and above the horizon
     sun: [f32; 2],
@@ -86,7 +95,18 @@ struct App {
     post: crate::look::Post,
     /// the sky's mood: clouds and overcast
     weather: crate::weather::Weather,
+    /// the model brought its own picture of the sky (an HDRI), and whether it's set aside for the one drawn here
+    has_sky: bool,
+    drawn_sky: bool,
     lamps: bool,
+    /// where the model is on Earth, if it says (#841), and how that's used here: the real sun, and when
+    located: Option<crate::place::Spot>,
+    place: crate::place::Place,
+    /// the boxes for setting a place by hand: latitude, longitude, and which way north is; and what's wrong with them
+    loc: (String, String, f32),
+    loc_error: Option<String>,
+    /// the Location part is to be opened
+    loc_open: Option<bool>,
     /// how each is set, the one being changed, and what a click does
     dials: Dials,
     pick: Option<Pick>,
@@ -103,6 +123,8 @@ struct App {
     /// what the materials list is narrowed to, and that it should show the one that's picked
     mat_find: String,
     mat_reveal: bool,
+    /// what a click in the picture does with a decal, if it does
+    decal_click: Option<materials::DecalClick>,
     /// where this model's setup is kept, the last one kept, and how the model came
     keep: Option<PathBuf>,
     kept: Setup,
@@ -124,8 +146,15 @@ struct App {
     /// it has a room drawn without a ceiling; and whether to give it one
     roofless: bool,
     ceiling: bool,
+    /// which of the shapes (or the custom size, or the print size), and how clean, a picture is made; a film has its own in `reel`
     size: usize,
     quality: usize,
+    /// a size of your own, a sheet to print on, and samples of your own: for a picture, and for a film
+    custom: [u32; 2],
+    print: Print,
+    own: [u32; 2],
+    /// what's waiting to be saved (the one being saved is the one `progress` is of), and what is known of how it's gone
+    queue: queue::Queue,
     picture: Option<TextureHandle>,
     /// a picture being saved: samples done, of how many, and since when
     progress: Option<(u32, u32, Instant)>,
@@ -139,7 +168,10 @@ struct App {
     asked_for: [u32; 2],
     reel: Filming,
     /// the file that's followed, and word that it changed
-    followed: Option<(PathBuf, Receiver<()>)>,
+    followed: Option<(PathBuf, Receiver<()>, Arc<()>)>,
+    /// the model that's open, and where the window draws and listens from
+    from: Option<PathBuf>,
+    ctx: egui::Context,
     changed_there: bool,
     /// how it was looked at before the model was taken in again
     again: Option<Again>,
@@ -151,11 +183,15 @@ struct App {
     asked: Option<Camera>,
     /// how far the picture to look at has come, while it's still getting better
     refining: Option<f32>,
+    /// where the "Rendering" sign was last drawn, to tell when the pointer is on it
+    rendering_at: Option<egui::Rect>,
     desk: Desk,
     /// as it was last kept, and where the windows were when they opened
     desk_kept: Desk,
     opened: [Option<[f32; 4]>; 2],
     menu: menu::Bar,
+    /// Help › About is open
+    about_open: bool,
 }
 
 /// `follow`: the model is another program's, and is taken in again whenever its file changes.
@@ -163,6 +199,9 @@ pub fn open(model: Option<PathBuf>, follow: bool) -> anyhow::Result<()> {
     let options = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_inner_size([1280.0, 840.0]).with_min_inner_size([760.0, 480.0]).with_drag_and_drop(true).with_icon(icon()), ..Default::default() };
     eframe::run_native("RenderCraft", options, Box::new(|cc| {
         style::dress(&cc.egui_ctx);
+        let desk = setup::layout().and_then(|l| setup::read::<Desk>(&l));
+        // (before the drawing starts, which opens the card)
+        trace::prefer(desk.as_ref().and_then(|d| d.gpu.clone()));
         let (tx, told) = std::sync::mpsc::channel();
         let ctx = cc.egui_ctx.clone();
         let ask = studio::start(move |t| {
@@ -173,15 +212,14 @@ pub fn open(model: Option<PathBuf>, follow: bool) -> anyhow::Result<()> {
         let mut app = App::new(&cc.egui_ctx, ask, told);
         app.menu = menu::Bar::new(cc);
         app.look_for_newer(&cc.egui_ctx);
-        if let Some(d) = setup::layout().and_then(|l| setup::read::<Desk>(&l)) {
-            (app.desk, app.desk_kept, app.opened) = (d, d, d.panels.map(|p| p.at));
+        if let Some(d) = desk {
             cc.egui_ctx.set_zoom_factor(d.zoom);
+            (app.opened, app.desk_kept) = (d.panels.map(|p| p.at), d.clone());
+            app.desk = d;
         }
         if let Some(m) = model {
-            app.load(m.clone());
-            if follow {
-                app.follow(m, &cc.egui_ctx);
-            }
+            let watch = follow || app.desk.follow;
+            app.load_with(m, watch);
         }
         Ok(Box::new(app))
     }))
@@ -192,10 +230,10 @@ impl App {
     fn new(ctx: &egui::Context, ask: Sender<Ask>, told: Receiver<Tell>) -> App {
         let (tell_news, news) = std::sync::mpsc::channel();
         App {
-            art: Art::load(ctx), ask, told, name: None, opening: false, waiting: false, views: vec![], small: vec![], view: None,
-            camera: Camera { eye: Vec3::ZERO, target: Vec3::Y, fov: 45.0, lens: 0.0, focus: None },
-            sun: [135.0, 35.0], brighter: 0.0, post: Default::default(), weather: Default::default(), lamps: true, dials: Dials::default(), pick: None, under: None, pointed: None, names: HashMap::new(), naming: None, coats: Coats::default(), paint: None, mat_naming: None, mat_find: String::new(), mat_reveal: false, keep: None, kept: Setup::default(), came: Setup::default(), find: String::new(), click: Click::Look, reveal: false, grab: None, update: Update::None, news, tell_news, tab: 0, haze: 0.0, model: None, roofless: false, ceiling: true, size: 1, quality: 1,
-            picture: None, progress: None, stopping: false, note: None, knows: false, changed: None, moving: false, asked_for: [0, 0], reel: Filming { quality: 1, ..Default::default() }, followed: None, changed_there: false, again: None, pen: Arc::default(), sketch: false, shown: None, asked: None, refining: None, desk: Desk::default(), desk_kept: Desk::default(), opened: [None; 2], menu: menu::Bar::default(),
+            art: Art::load(ctx), ask, told, name: None, opening: false, waiting: false, views: vec![], small: vec![], view: None, ticked: vec![], mine: vec![], mine_kept: vec![], mine_name: String::new(), mine_renaming: None, mine_trouble: None,
+            camera: Camera { eye: Vec3::ZERO, target: Vec3::Y, fov: 45.0, lens: 0.0, focus: None, shape: Default::default(), cut: None },
+            sun: [135.0, 35.0], located: None, place: Default::default(), loc: Default::default(), loc_error: None, loc_open: None, brighter: 0.0, post: Default::default(), weather: Default::default(), has_sky: false, drawn_sky: false, lamps: true, dials: Dials::default(), pick: None, under: None, pointed: None, names: HashMap::new(), naming: None, coats: Coats::default(), paint: None, mat_naming: None, mat_find: String::new(), mat_reveal: false, decal_click: None, keep: None, kept: Setup::default(), came: Setup::default(), find: String::new(), click: Click::Look, reveal: false, grab: None, update: Update::None, news, tell_news, tab: 0, haze: 0.0, model: None, roofless: false, ceiling: true, size: 1, quality: 1, custom: [1600, 900], print: Print::default(), own: [48, 48], queue: Default::default(),
+            picture: None, progress: None, stopping: false, note: None, knows: false, changed: None, moving: false, asked_for: [0, 0], reel: Filming { quality: 1, ..Default::default() }, followed: None, from: None, ctx: ctx.clone(), changed_there: false, again: None, pen: Arc::default(), sketch: false, shown: None, asked: None, refining: None, rendering_at: None, desk: Desk::default(), desk_kept: Desk::default(), opened: [None; 2], menu: menu::Bar::default(), about_open: false,
         }
     }
 
@@ -212,8 +250,9 @@ impl App {
     fn out(&self) -> [u32; 2] {
         match &self.reel {
             f if f.on && f.gif => video::GIF_SIZE,
-            f if f.on => SIZES[f.size].1,
-            _ => SIZES[self.size].1,
+            // (a film's sides are even, and a long way short of what a picture can be)
+            f if f.on => self.shape(f.size, true).size.map(|s| s & !1),
+            _ => self.shape(self.size, false).size,
         }
     }
 
@@ -257,6 +296,7 @@ impl eframe::App for App {
         egui::Panel::top("top").exact_size(52.0).frame(egui::Frame::NONE.fill(c.surface).inner_margin(pad(EDGE, 0.0))).show(ui, |ui| self.top(ui));
         if self.name.is_none() {
             egui::CentralPanel::default().frame(egui::Frame::NONE.fill(c.bg)).show(ui, |ui| self.welcome(ui));
+            self.about_window(&ctx);
             return;
         }
         self.panel(ui, CONTROLS);
@@ -275,5 +315,6 @@ impl eframe::App for App {
             ctx.request_repaint();
         }
         self.keep_drawing(&ctx, space.inner);
+        self.about_window(&ctx);
     }
 }

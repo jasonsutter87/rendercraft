@@ -118,6 +118,10 @@ pub struct Look {
     /// across and up, as far as half the picture's height is
     pub right: Vec3,
     pub up: Vec3,
+    /// no perspective: rays go along `fwd` from all over the picture
+    pub flat: bool,
+    /// a section: what's past dot(xyz, p) > w is cut away
+    pub cut: [f32; 4],
     /// the light of the sky: white by day, blue and little at night
     pub day: Vec3,
     /// where each light is, what it gives, which way it shines and how widely (a cosine; -1 is all round)
@@ -129,11 +133,14 @@ pub struct Look {
 const SHARED: &str = "
 uniform vec3 eye, fwd, right, up;
 uniform vec2 half_px;
+uniform mat3 view;
+uniform float ortho;
+// (fwd needn't be square to right and up: an upright camera's tips; so it's undone whole, by `view`)
 vec4 seen(vec3 p) {
-    vec3 v = p - eye;
-    float far = dot(v, fwd);
+    vec3 q = view * (p - eye);
     float wide = half_px.x / half_px.y;
-    return vec4(dot(v, right) / dot(right, right) / wide, dot(v, up) / dot(up, up), far - 0.08, far);
+    if (ortho > 0.5) { return vec4(q.x / wide, q.y, q.z / 5000.0 - 1.0, 1.0); }
+    return vec4(q.x / wide, q.y, q.z - 0.08, q.z);
 }
 ";
 
@@ -146,11 +153,14 @@ void main() { v_at = at; v_n = n.xyz; v_colour = colour; v_part = int(part.x + 0
 const PAINT: &str = "
 in vec3 v_at; in vec3 v_n; in vec4 v_colour; flat in int v_part;
 out vec4 ink;
+uniform vec4 cut;
 uniform vec3 eye, fwd, day;
+uniform float ortho;
 uniform vec4 lamp_at[16], lamp_gives[16], lamp_way[16], lit[64];
 uniform int lamps;
 void main() {
-    vec3 d = normalize(eye - v_at);
+    if (dot(cut.xyz, v_at) > cut.w) { discard; }
+    vec3 d = ortho > 0.5 ? -normalize(fwd) : normalize(eye - v_at);
     vec3 n = normalize(v_n);
     if (dot(n, d) < 0.0) { n = -n; }
     float shade = 0.74 + 0.18 * max(dot(n, normalize(vec3(0.35, -0.5, 0.8))), 0.0) + 0.1 * dot(n, -fwd);
@@ -174,8 +184,9 @@ void main() {
 const LINES: &str = "
 in vec3 a; in vec3 b; in vec4 n1; in vec4 n2;
 uniform float thick;
+out vec3 v_line;
 void main() {
-    vec3 to = eye - a;
+    vec3 to = ortho > 0.5 ? -fwd : eye - a;
     float s1 = dot(n1.xyz, to), s2 = dot(n2.xyz, to);
     bool outline = s1 * s2 <= 0.0;
     // the corner, 0 to 3, and whether it only shows as an outline
@@ -183,6 +194,7 @@ void main() {
     if (n2.w > 0.001 && !outline) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
     // (a hair nearer than the faces beside it)
     vec3 pa = eye + (a - eye) * 0.9985, pb = eye + (b - eye) * 0.9985;
+    if (ortho > 0.5) { pa = a - normalize(fwd) * 0.01; pb = b - normalize(fwd) * 0.01; }
     vec4 ca = seen(pa), cb = seen(pb);
     // what's behind the camera is cut off there
     float near = 0.08;
@@ -193,6 +205,7 @@ void main() {
     way = length(way) > 1e-4 ? normalize(way) : vec2(1.0, 0.0);
     float wide = thick * (outline ? 1.0 : 0.5);
     vec4 c = corner < 2 ? ca : cb;
+    v_line = corner < 2 ? a : b;
     float side = corner == 0 || corner == 3 ? -1.0 : 1.0;
     vec2 off = vec2(-way.y, way.x) * side + way * (corner < 2 ? -0.5 : 0.5);
     c.xy += off * wide / half_px * c.w;
@@ -201,9 +214,11 @@ void main() {
 ";
 
 const INK: &str = "
+in vec3 v_line;
 out vec4 ink;
 uniform vec3 day;
-void main() { ink = vec4(vec3(0.07, 0.08, 0.1) * (0.5 + 0.5 * day), 1.0); }
+uniform vec4 cut;
+void main() { if (dot(cut.xyz, v_line) > cut.w) { discard; } ink = vec4(vec3(0.07, 0.08, 0.1) * (0.5 + 0.5 * day), 1.0); }
 ";
 
 /// One triangle over everything: the sky and the ground, or what was drawn.
@@ -217,9 +232,9 @@ in vec2 v_at;
 out vec4 ink;
 uniform vec3 eye, fwd, right, up, day, ground;
 uniform vec2 half_px;
-uniform float low;
+uniform float low, ortho;
 void main() {
-    vec3 d = normalize(fwd + right * v_at.x * half_px.x / half_px.y + up * v_at.y);
+    vec3 d = ortho > 0.5 ? normalize(fwd) : normalize(fwd + right * v_at.x * half_px.x / half_px.y + up * v_at.y);
     vec3 c = mix(vec3(0.86, 0.91, 0.96), vec3(0.62, 0.76, 0.92), clamp(d.z * 2.0, 0.0, 1.0));
     if (d.z < 0.0 && eye.z > low) { c = mix(ground, vec3(0.86, 0.91, 0.96), clamp(1.0 + d.z * 14.0, 0.0, 1.0)); }
     ink = vec4(c * day, 1.0);
@@ -416,6 +431,11 @@ unsafe fn draw(gl: &glow::Context, into: Option<glow::Framebuffer>, kept: &mut O
             v3(p, name, v);
         }
         gl.uniform_2_f32(gl.get_uniform_location(p, "half_px").as_ref(), w as f32 * 0.5, h as f32 * 0.5);
+        let fwd = if look.flat { look.fwd.normalize() } else { look.fwd };
+        let view = glam::Mat3::from_cols(look.right, look.up, fwd).inverse();
+        gl.uniform_matrix_3_f32_slice(gl.get_uniform_location(p, "view").as_ref(), false, &view.to_cols_array());
+        gl.uniform_1_f32(gl.get_uniform_location(p, "ortho").as_ref(), if look.flat { 1.0 } else { 0.0 });
+        gl.uniform_4_f32_slice(gl.get_uniform_location(p, "cut").as_ref(), &look.cut);
     };
     gl.bind_framebuffer(glow::FRAMEBUFFER, Some(k.frames[0]));
     gl.viewport(0, 0, w, h);

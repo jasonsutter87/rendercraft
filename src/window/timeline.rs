@@ -16,6 +16,9 @@ const GRIP: f32 = 12.0;
 /// The least time between two moments of a track.
 const APART: f32 = 0.1;
 
+/// How long a beat can be held (seconds).
+const HOLDS: [(f32, &str); 3] = [(0.5, "Hold for half a second"), (1.0, "Hold for 1 second"), (2.0, "Hold for 2 seconds")];
+
 /// How far an arrow key goes along it, in seconds.
 const A_PRESS: f32 = 0.1;
 
@@ -89,6 +92,24 @@ impl App {
             for (how, name, what) in MOVES {
                 if style::choice(ui, name, what).clicked() {
                     self.give_move(how);
+                    ui.close();
+                }
+            }
+        });
+        let ease = button(ui, None, "Easing", false, None);
+        egui::Popup::menu(&ease).width(WIDE).show(|ui| {
+            for (by, name, what) in film::EASES {
+                if style::choice(ui, &format!("{name}{}", if (self.reel.film.ease - by).abs() < 0.01 { " (now)" } else { "" }), what).clicked() {
+                    self.give_ease(by);
+                    ui.close();
+                }
+            }
+        });
+        let hold = button(ui, None, "Hold", false, None);
+        egui::Popup::menu(&hold).width(WIDE).show(|ui| {
+            for (by, name) in HOLDS {
+                if style::choice(ui, name, "Everything stands still here, and the rest waits").clicked() {
+                    self.give_hold(by);
                     ui.close();
                 }
             }

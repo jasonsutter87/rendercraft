@@ -3,6 +3,8 @@
 
 mod build;
 mod codec;
+mod commands;
+mod contributors;
 #[allow(dead_code)]
 mod denoise;
 mod film;
@@ -10,7 +12,10 @@ mod look;
 mod materials;
 mod mcp;
 mod model;
+mod output;
 mod pano;
+mod passes;
+mod place;
 mod rooms;
 mod safe;
 mod setup;
@@ -23,6 +28,7 @@ mod sun;
 mod surfaces;
 mod trace;
 mod update;
+mod views;
 mod video;
 mod weather;
 mod window;
@@ -37,21 +43,47 @@ use trace::{Card, Light};
 const HELP: &str = "rendercraft                         opens the window
 rendercraft <model> --window        with a model in it; with --follow, it's taken in again when the file changes
 rendercraft mcp                     for an assistant to work with, over MCP
+rendercraft run script.jsonl        does the commands in a file, one a line (- for what's typed in)
+rendercraft commands                lists the commands and what they take (docs/COMMANDS.md)
+rendercraft gpus                    lists the graphics cards here, to choose one with --gpu
 rendercraft <model> [options]       draws a picture without one (.sketchcraft, .skp, .fbx, .obj)
 
   -o picture.png        where to put it (beside the model if you don't say)
   --replace             write over a file that's there
   --view NAME           a view saved in the model (the first one if you don't say)
+  --view all            a picture of every view, into the folder -o names (a folder beside the model if
+                        you don't say), each called after its view
   --eye X,Y,Z --target X,Y,Z --fov DEGREES    or your own (metres)
-  --size 1280x720
+  --cut-above 1.5       a section: everything above that height (metres) is cut away, to look in from above
+  --shape upright       walls stay upright however the camera tips; flat: no perspective (plans,
+                        elevations); usual is as the eye sees
+  --size 1280x720       or square, portrait, landscape, 4:3, 3:2, 16:9, 21:9, 4:5 or 9:16 (up to 8192 across and
+                        36 million pixels in all; a bigger one is made smaller, in its shape)
+  --print A4            makes it the size of a sheet to print on (A5 A4 A3 A2 Letter Legal Tabloid, \"Photo 4x6 in\",
+                        \"Photo 8x10 in\") instead of --size, and says the dots an inch in the file; upright unless
+                        you add --landscape
+  --dpi 300             dots an inch for --print (36 to 1200)
   --samples 32          more is slower and has less grain
+  --quality NAME        or by name: draft (8 samples), good (32), better (64), best (128) or finest (512)
+  --gpu NAME            which graphics card to use, if there is more than one (or say it in RENDERCRAFT_GPU); if
+                        it isn't found the usual one is used
   --sun DIRECTION,HEIGHT    degrees from north, and above the horizon (if you don't say, it finds a good
                         place: through a window, indoors). Below it, -4 is dusk and -14 night
+  --date 2026-06-21     the real sun, for the place the model says it's at, on that day (today if you only
+  --time 15:30          give a time); the time is 13:00 if you only give a date. A model without a place has
+                        no real sun: it says so. --sun, if given, is used instead
   --exposure 1          2 is twice as bright as it would be, 0.5 half
+  --passes              also save the picture's passes beside it: an OpenEXR of the light before the film
+                        curve with depth (Z), normals, colour and material and object ids; and pictures of
+                        the depth, the normals and the ids
+  --backdrop clear      what's behind the model where the sky would be: clear (see-through, a .png),
+                        a colour like '#ffffff', or a picture's file (the sky still lights it)
   --move NAME           makes a film instead (-o film.mp4 or .gif): pan-left, pan-right, tilt-up, tilt-down,
                         track-left, track-right, push-in, pull-back or go-round
   --day                 a film of a day going by, which may have a move in it too
   --seconds 5           how long the film is
+  --ease NAME           how a film starts and stops: smooth (the usual), soft or even
+  --fps 24              pictures a second in an .mp4: 24, 30 or 60 (a .gif keeps its own)
   --av1                 pack an .mp4 as AV1 (patent-free, smaller); the default is H.264, which plays everywhere
   --no-lamps            by daylight only
   --no-ceiling          leave a room open if it was drawn without a ceiling";
@@ -63,13 +95,26 @@ struct Args {
     eye: Option<[f64; 3]>,
     target: Option<[f64; 3]>,
     fov: Option<f32>,
+    backdrop: look::Backdrop,
+    passes: bool,
+    shape: Option<trace::Shape>,
+    cut_above: Option<f32>,
     size: [u32; 2],
+    /// a sheet to print on, which way up, and the dots an inch, instead of a size
+    print: Option<String>,
+    landscape: Option<bool>,
+    dpi: Option<u32>,
     samples: u32,
     sun: Option<[f32; 2]>,
+    /// the day and the time of day (hours) for the real sun at the model's place
+    date: Option<place::Date>,
+    time: Option<f32>,
     exposure: f32,
     how: Option<film::Move>,
     day: bool,
     seconds: f32,
+    ease: f32,
+    fps: f32,
     dark: bool,
     bare: bool,
     window: bool,
@@ -87,7 +132,7 @@ fn numbers<T: std::str::FromStr + Copy + Default, const N: usize>(flag: &str, te
 }
 
 fn args() -> Result<Args> {
-    let mut a = Args { model: PathBuf::new(), out: None, view: None, eye: None, target: None, fov: None, size: studio::DEFAULT_SIZE, samples: 32, sun: None, exposure: 1.0, how: None, day: false, seconds: 5.0, dark: false, bare: false, window: false, follow: false, replace: false, codec: codec::Codec::H264 };
+    let mut a = Args { model: PathBuf::new(), out: None, view: None, eye: None, target: None, fov: None, backdrop: Default::default(), passes: false, shape: None, cut_above: None, size: studio::DEFAULT_SIZE, print: None, landscape: None, dpi: None, samples: 32, sun: None, date: None, time: None, exposure: 1.0, how: None, day: false, seconds: 5.0, ease: 1.0, fps: film::FRAME_RATES[0], dark: false, bare: false, window: false, follow: false, replace: false, codec: codec::Codec::H264 };
     let mut given = std::env::args().skip(1);
     while let Some(arg) = given.next() {
         let mut value = || given.next().with_context(|| format!("{arg} needs a value"));
@@ -97,9 +142,18 @@ fn args() -> Result<Args> {
             "--eye" => a.eye = Some(numbers(&arg, &value()?)?),
             "--target" => a.target = Some(numbers(&arg, &value()?)?),
             "--fov" => a.fov = Some(numbers::<_, 1>(&arg, &value()?)?[0]),
-            "--size" => a.size = numbers(&arg, &value()?)?,
+            "--backdrop" => a.backdrop = look::Backdrop::parse(&value()?).map_err(anyhow::Error::msg)?,
+            "--shape" => a.shape = Some(serde_json::from_value(serde_json::Value::String(value()?)).map_err(|_| anyhow::anyhow!("--shape is usual, upright or flat"))?),
+            "--size" => a.size = output::shape(&value()?)?,
+            "--print" => a.print = Some(value()?),
+            "--landscape" => a.landscape = Some(true),
+            "--dpi" => a.dpi = Some(numbers::<_, 1>(&arg, &value()?)?[0]),
+            "--quality" => a.samples = output::quality(&value()?)?,
+            "--gpu" => trace::prefer(Some(value()?)),
             "--samples" => a.samples = numbers::<_, 1>(&arg, &value()?)?[0],
             "--sun" => a.sun = Some(numbers(&arg, &value()?)?),
+            "--date" => a.date = Some(place::Date::parse(&value()?).map_err(anyhow::Error::msg)?),
+            "--time" => a.time = Some(place::parse_time(&value()?).map_err(anyhow::Error::msg)?),
             "--exposure" => a.exposure = numbers::<_, 1>(&arg, &value()?)?[0],
             "--move" => {
                 let name = value()?;
@@ -107,19 +161,39 @@ fn args() -> Result<Args> {
             }
             "--day" => a.day = true,
             "--seconds" => a.seconds = numbers::<_, 1>(&arg, &value()?)?[0],
+            "--ease" => {
+                let name = value()?;
+                a.ease = film::eased(&name).with_context(|| format!("there is no \"{name}\" way to ease; there is: {}", film::EASES.map(|e| film::called(e.1)).join(", ")))?;
+            }
+            "--fps" => {
+                a.fps = numbers::<_, 1>(&arg, &value()?)?[0];
+                ensure!(film::FRAME_RATES.contains(&a.fps), "a film has 24, 30 or 60 pictures a second");
+            }
             "--no-lamps" => a.dark = true,
             "--no-ceiling" => a.bare = true,
             "--av1" => a.codec = codec::Codec::Av1,
             "--window" => a.window = true,
             "--follow" => a.follow = true,
             "--replace" => a.replace = true,
+            "--passes" => a.passes = true,
+            "--cut-above" => a.cut_above = Some(numbers::<_, 1>(&arg, &value()?)?[0]),
             "-h" | "--help" => bail!("{HELP}"),
             _ if arg.starts_with('-') => bail!("there is no {arg}\n\n{HELP}"),
             _ => a.model = arg.into(),
         }
     }
-    a.size = a.size.map(|s| s.clamp(16, 8192));
     Ok(a)
+}
+
+/// The size it comes to, when everything about it is known: a size or a sheet to print on, within what can be made.
+fn sized(a: &mut Args, filmed: bool) -> Result<()> {
+    ensure!(!(filmed && a.print.is_some()), "a film has no paper size: --print is for a picture");
+    let s = output::asked(a.print.is_none().then_some(a.size), a.print.as_deref(), a.landscape, a.dpi, a.size)?;
+    if s.limited {
+        eprintln!("that is more than can be made, so it is {} x {}", s.size[0], s.size[1]);
+    }
+    (a.size, a.dpi) = (s.size, s.dpi);
+    Ok(())
 }
 
 /// What -o names has to be of a kind that's made here, and isn't written over unless that's meant: "-o notes.txt" is a slip.
@@ -130,14 +204,85 @@ fn may_write(to: &Path, kinds: &[&str], replace: bool) -> Result<()> {
     Ok(())
 }
 
-fn draw(a: Args) -> Result<()> {
+/// The real sun, when a day or a time of day was asked for and the sun wasn't said: it needs a place, which only a model that
+/// has one can give.
+fn real_sun(a: &Args, location: Option<place::Spot>) -> Result<Option<[f32; 2]>> {
+    if a.sun.is_some() || (a.date.is_none() && a.time.is_none()) {
+        return Ok(None);
+    }
+    let Some(spot) = location else {
+        bail!("{} doesn't say where it is, so there is no real sun to find for a date and time. Say where the sun is with --sun, or set a location in SketchCraft and save it again.", a.model.display())
+    };
+    let at = place::Place { file: Some(spot), ..Default::default() }.sun_on(a.date, a.time, place::local_offset()).context("no sun")?;
+    let day = a.date.unwrap_or_else(place::Date::today);
+    println!("the sun at {}, {} {}: --sun {:.0},{:.0}", spot.said(), day, place::clock(a.time.unwrap_or(13.0)), at[0], at[1]);
+    Ok(Some(at))
+}
+
+/// Where the sun goes: as said, or somewhere good for this view.
+fn sun_for(a: &Args, scene: &trace::Scene, camera: &trace::Camera) -> [f32; 2] {
+    a.sun.unwrap_or_else(|| {
+        let p = sun::place(scene, camera, a.size[0] as f32 / a.size[1] as f32);
+        let at = sun::where_is(p.sun);
+        println!("{}: --sun {:.0},{:.0}", if p.indoors { "indoors, with the sun coming in" } else { "outdoors" }, at[0], at[1]);
+        at
+    })
+}
+
+/// One picture, from `camera`, to `out`, with the sun where it's put.
+fn still(card: &Card, stage: &Stage, a: &Args, camera: &trace::Camera, [direction, height]: [f32; 2], out: &Path) -> Result<()> {
+    let up = stage.seen(camera, !a.bare).1;
+    let light = Light { lamps: !a.dark, behind: !a.backdrop.is_sky(), ..sun::light(direction, height) };
+    let t = Instant::now();
+    let by = studio::meter(card, up, camera, &light, a.size)?;
+    let mut job = card.start(up, camera, &light, &studio::shot(a.size, by.exposure))?;
+    job.add(a.samples.max(1))?;
+    let (sums, post) = (job.sums()?, look::Post { backdrop: a.backdrop.clone(), passes: a.passes, ..Default::default() });
+    let scene = stage.seen(camera, !a.bare).0;
+    studio::keep(&sums, a.exposure, light.dark, None, &post, &studio::develop(&sums, a.exposure, light.dark, None, &post), out, (a.replace, a.replace), (scene, camera), a.dpi)?;
+    println!("{} in {:.0} s", out.display(), t.elapsed().as_secs_f32());
+    Ok(())
+}
+
+/// A picture of each view the model has, in a folder, named after the view.
+fn every_view(card: &Card, stage: &Stage, a: &Args) -> Result<()> {
+    let folder = a.out.clone().unwrap_or_else(|| a.model.with_file_name(format!("{} views", a.model.file_stem().unwrap_or_default().to_string_lossy())));
+    let files = safe::view_files(&stage.views.iter().map(|v| v.0.as_str()).collect::<Vec<_>>(), "png");
+    // (said before the work, which can take a while)
+    for f in &files {
+        may_write(&folder.join(f), &["png"], a.replace)?;
+    }
+    std::fs::create_dir_all(&folder).with_context(|| format!("couldn't make {}", folder.display()))?;
+    for ((_, camera), f) in stage.views.iter().zip(&files) {
+        let mut camera = camera.clone();
+        camera.fov = a.fov.unwrap_or(camera.fov);
+        camera.shape = a.shape.unwrap_or(camera.shape);
+        camera.cut = a.cut_above.map(|at| trace::Cut { toward: glam::Vec3::Z, at }).or(camera.cut);
+        let sun = sun_for(a, stage.seen(&camera, !a.bare).0, &camera);
+        still(card, stage, a, &camera, sun, &folder.join(f))?;
+    }
+    println!("{} pictures in {}", files.len(), folder.display());
+    Ok(())
+}
+
+fn draw(mut a: Args) -> Result<()> {
     let filmed = a.how.is_some() || a.day;
+    let every = a.view.as_deref() == Some("all");
+    sized(&mut a, filmed)?;
+    ensure!(!(every && filmed), "--view all makes pictures; for a film, name a view");
+    ensure!(!(every && (a.eye.is_some() || a.target.is_some())), "--view all takes each view as it is saved; --eye and --target are for one");
     let out = a.out.clone().unwrap_or_else(|| a.model.with_extension(if filmed { "mp4" } else { "png" }));
-    may_write(&out, if filmed { &["mp4", "gif"] } else { &["png", "jpg", "jpeg"] }, a.replace)?;
+    if !every {
+        may_write(&out, if filmed { &["mp4", "gif"] } else { &["png", "jpg", "jpeg"] }, a.replace)?;
+    }
     let t = Instant::now();
     let card = Card::open()?;
     let stage = Stage::open(&card, &a.model, a.eye)?;
     println!("{} triangles on {}, ready in {:.1} s", stage.scene.bvh.tris.len(), card.name, t.elapsed().as_secs_f32());
+    a.sun = a.sun.or(real_sun(&a, stage.location)?);
+    if every {
+        return every_view(&card, &stage, &a);
+    }
     let mut camera = match &a.view {
         Some(v) => match stage.views.iter().find(|x| x.0 == *v) {
             Some(x) => x.1.clone(),
@@ -148,17 +293,14 @@ fn draw(a: Args) -> Result<()> {
     camera.eye = a.eye.map_or(camera.eye, |p| DVec3::from(p).as_vec3());
     camera.target = a.target.map_or(camera.target, |p| DVec3::from(p).as_vec3());
     camera.fov = a.fov.unwrap_or(camera.fov);
+    camera.shape = a.shape.unwrap_or(camera.shape);
+    camera.cut = a.cut_above.map(|at| trace::Cut { toward: glam::Vec3::Z, at }).or(camera.cut);
 
-    let (scene, up) = stage.seen(&camera, !a.bare);
-    let [direction, height] = a.sun.unwrap_or_else(|| {
-        let p = sun::place(scene, &camera, a.size[0] as f32 / a.size[1] as f32);
-        let at = sun::where_is(p.sun);
-        println!("{}: --sun {:.0},{:.0}", if p.indoors { "indoors, with the sun coming in" } else { "outdoors" }, at[0], at[1]);
-        at
-    });
+    let scene = stage.seen(&camera, !a.bare).0;
+    let [direction, height] = sun_for(&a, scene, &camera);
     if filmed {
         let setup = setup::Setup { sun: [direction, height], brighter: a.exposure.log2(), lamps: !a.dark, ..Default::default() };
-        let mut film = film::Film { length: a.seconds.clamp(film::SHORTEST, film::LONGEST), ..Default::default() };
+        let mut film = film::Film { length: a.seconds.clamp(film::SHORTEST, film::LONGEST), ease: a.ease, fps: a.fps, ..Default::default() };
         if let Some(how) = a.how {
             film.go(camera.clone(), how, |p, d| scene.bvh.hit(p, d).map_or(f32::MAX, |h| h.0));
         }
@@ -171,19 +313,42 @@ fn draw(a: Args) -> Result<()> {
         println!("{}: {} pictures in {:.0} s", take.to.display(), take.frames(), t.elapsed().as_secs_f32());
         return Ok(());
     }
-    let light = Light { lamps: !a.dark, ..sun::light(direction, height) };
-    let t = Instant::now();
-    let by = studio::meter(&card, up, &camera, &light, a.size)?;
-    let mut job = card.start(up, &camera, &light, &studio::shot(a.size, by.exposure))?;
-    job.add(a.samples.max(1))?;
-    safe::picture(&studio::develop(&job.sums()?, a.exposure, light.dark, None, &Default::default()), &out, a.replace)?;
-    println!("{} in {:.0} s", out.display(), t.elapsed().as_secs_f32());
-    Ok(())
+    still(&card, &stage, &a, &camera, [direction, height], &out)
+}
+
+/// `rendercraft run FILE`: the commands in it, one a line, each answered with a line of JSON.
+fn run_script(from: &str) -> Result<()> {
+    use std::io::BufReader;
+    let session = commands::Session::new();
+    let out = std::io::stdout().lock();
+    let done = if from == "-" {
+        commands::script(std::io::stdin().lock(), &session, out)
+    } else {
+        let file = std::fs::File::open(from).with_context(|| format!("there is no {from}"))?;
+        commands::script(BufReader::new(file), &session, out)
+    };
+    // (a film still being made is waited for; after a failure it's given up)
+    session.finish(done.is_ok());
+    done
 }
 
 fn run() -> Result<()> {
     if std::env::args().nth(1).as_deref() == Some("mcp") {
         return mcp::run();
+    }
+    match (std::env::args().nth(1).as_deref(), std::env::args().nth(2)) {
+        (Some("commands"), _) => {
+            print!("{}", commands::describe());
+            return Ok(());
+        }
+        (Some("gpus"), _) => {
+            let all = trace::cards();
+            println!("{}", if all.is_empty() { "no graphics card was found".to_string() } else { all.join("\n") });
+            return Ok(());
+        }
+        (Some("run"), Some(from)) => return run_script(&from),
+        (Some("run"), None) => bail!("run needs a file of commands, one a line (or - for what's typed in): rendercraft run script.jsonl"),
+        _ => {}
     }
     let a = args()?;
     if a.window || a.model.as_os_str().is_empty() {
