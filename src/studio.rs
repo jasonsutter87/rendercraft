@@ -267,7 +267,7 @@ struct Frame {
 impl Take {
     /// Pictures a second: that of the kind of file it is.
     fn rate(&self) -> f32 {
-        video::rate(video::is_gif(&self.to))
+        video::rate(video::is_gif(&self.to), self.film.fps)
     }
 
     pub fn frames(&self) -> u32 {
@@ -326,7 +326,7 @@ pub fn shoot(card: &Card, stage: &Stage, take: &Take, mut say: impl FnMut(u32, u
     let all: Vec<u64> = stage.scene.fixtures.iter().chain(stage.closed.iter().flat_map(|c| &c.0.fixtures)).map(|f| f.key).collect();
     let n = take.frames();
     let of = n * take.samples;
-    let mut file = video::Film::new(&take.to, take.size, take.replace, take.codec)?;
+    let mut file = video::Film::new(&take.to, take.size, take.replace, take.codec, take.film.fps)?;
     // exposed for what's coming as well as for what was, or it would flicker
     let still = take.film.camera.len() < 2 && take.film.light.len() < 2;
     let looks = if still { 1 } else { (take.film.length / LOOKS).ceil() as usize + 1 };

@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### New
+- Films feel less mechanical. A film starts and stops gently by default, and **Easing** on the timeline lets you choose **Even**, **Soft** or **Smooth**. **Hold** makes everything stand still for half a second, a second or two, while what comes after waits. An .mp4 can be 24, 30 or 60 pictures a second (in the video controls, or `--fps` and `--ease` on the command line). Films you saved before are exactly as they were. (#39)
 - **Help › About RenderCraft** (on a Mac, **RenderCraft › About RenderCraft**): the version, the links, and a thank-you to everyone who has written code for RenderCraft — read from the project's history when the app is built, so nobody is left off by hand.
 - A model that carries its own sky — an HDRI made in SketchCraft — is lit by it: the light, the reflections and what you see through the windows all come from the picture of the sky. Thanks to @rsiqueira. (#49, #15)
 

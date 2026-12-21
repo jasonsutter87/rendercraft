@@ -13,21 +13,20 @@ use std::fs::File;
 use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
-/// Pictures a second, in an .mp4. (as films have them)
-const MP4_RATE: f32 = 24.0;
 /// A .gif counts in hundredths of a second between them.
 const GIF_WAIT: u16 = 8;
 /// Any bigger and it's too much to send anyone.
 pub const GIF_SIZE: [u32; 2] = [640, 360];
-/// Parts of a second, in the .mp4's own time.
-const TICKS: u32 = 12_288;
+/// Parts of a second, in the .mp4's own time: whole for 24, 30 and 60 pictures a second.
+const TICKS: u32 = 60_000;
 
 pub fn is_gif(to: &Path) -> bool {
     to.extension().is_some_and(|e| e.eq_ignore_ascii_case("gif"))
 }
 
-pub fn rate(gif: bool) -> f32 {
-    if gif { 100.0 / f32::from(GIF_WAIT) } else { MP4_RATE }
+/// Pictures a second: a .gif's is fixed by what it can count in, an .mp4's is `mp4`.
+pub fn rate(gif: bool, mp4: f32) -> f32 {
+    if gif { 100.0 / f32::from(GIF_WAIT) } else { mp4.round().max(1.0) }
 }
 
 enum Kind {
@@ -46,7 +45,8 @@ pub struct Film {
 }
 
 impl Film {
-    pub fn new(to: &Path, size: [u32; 2], replace: bool, which: codec::Codec) -> Result<Film> {
+    /// `rate`: pictures a second in an .mp4 (a .gif has its own).
+    pub fn new(to: &Path, size: [u32; 2], replace: bool, which: codec::Codec, rate: f32) -> Result<Film> {
         safe::sweep(to);
         let (file, part) = safe::scratch(to)?;
         let file = BufWriter::new(file);
@@ -58,7 +58,7 @@ impl Film {
             Kind::Gif(g)
         } else {
             ensure!(size.iter().all(|s| s % 2 == 0), "a film has to be an even number of dots wide and high");
-            Kind::Mp4(Box::new(Mp4::new(file, size, which)?))
+            Kind::Mp4(Box::new(Mp4::new(file, size, which, rate)?))
         });
         Ok(film)
     }
@@ -113,17 +113,20 @@ struct Mp4 {
     whole: Vec<u32>,
     /// where the pictures begin
     from: u64,
+    /// pictures a second
+    rate: u32,
 }
 
 impl Mp4 {
-    fn new(mut file: BufWriter<File>, size: [u32; 2], which: codec::Codec) -> Result<Mp4> {
-        let enc = codec::video(which, size, MP4_RATE)?;
+    fn new(mut file: BufWriter<File>, size: [u32; 2], which: codec::Codec, rate: f32) -> Result<Mp4> {
+        let rate = self::rate(false, rate) as u32;
+        let enc = codec::video(which, size, rate as f32)?;
         let head = boxed(b"ftyp", &[b"isom", &[0, 0, 2, 0], b"isom", b"iso2", enc.brand(), b"mp41"]);
         file.write_all(&head)?;
         let from = head.len() as u64 + 16;
         // (how long it is comes when it's known)
         file.write_all(&[&1u32.to_be_bytes()[..], b"mdat", &[0; 8]].concat())?;
-        Ok(Mp4 { file, enc, size, yuv: codec::Yuv::new(size), sizes: vec![], whole: vec![], from })
+        Ok(Mp4 { file, enc, size, yuv: codec::Yuv::new(size), sizes: vec![], whole: vec![], from, rate })
     }
 
     fn add(&mut self, p: &RgbImage) -> Result<()> {
@@ -161,7 +164,7 @@ impl Mp4 {
     /// What is where (ISO 14496-12 and -15). `head` is the encoder's sample-entry box (avc1/av01).
     fn index(&self, head: &[u8]) -> Vec<u8> {
         let n = self.sizes.len() as u32;
-        let each = TICKS / MP4_RATE as u32;
+        let each = TICKS / self.rate;
         let long = (n * each).to_be_bytes();
         let [w, h] = self.size;
         let matrix = be32(&[0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x4000_0000]);
@@ -216,7 +219,7 @@ mod tests {
         let dir = keep.clone().unwrap_or_else(|| std::env::temp_dir().join(format!("rendercraft-av1-{}", std::process::id())));
         std::fs::create_dir_all(&dir).unwrap();
         let mp4 = dir.join("a.mp4");
-        let mut f = Film::new(&mp4, [320, 180], true, codec::Codec::Av1).unwrap();
+        let mut f = Film::new(&mp4, [320, 180], true, codec::Codec::Av1, 24.0).unwrap();
         for i in 0..30 {
             f.add(&picture(i)).unwrap();
         }
@@ -226,9 +229,21 @@ mod tests {
         well_laid_out(&b);
         let first = 24 + 8 + 16;
         assert!(b.len() > first && b.len() < 2_000_000, "{}", b.len());
+        // 30 pictures last a second at 30 a second, and half of that at 60
+        let long = |b: &[u8]| {
+            let at = b.windows(4).position(|w| w == b"mvhd").unwrap() + 4;
+            u32::from_be_bytes(b[at + 16..at + 20].try_into().unwrap())
+        };
+        assert_eq!(long(&b), TICKS * 30 / 24);
+        for (rate, parts) in [(30.0, TICKS), (60.0, TICKS / 2)] {
+            let mut f = Film::new(&mp4, [320, 180], true, codec::Codec::Av1, rate).unwrap();
+            (0..30).for_each(|i| f.add(&picture(i)).unwrap());
+            f.finish().unwrap();
+            assert_eq!(long(&std::fs::read(&mp4).unwrap()), parts);
+        }
         // one that's given up leaves nothing
         let gone = dir.join("gone.mp4");
-        let mut f = Film::new(&gone, [320, 180], true, codec::Codec::Av1).unwrap();
+        let mut f = Film::new(&gone, [320, 180], true, codec::Codec::Av1, 24.0).unwrap();
         f.add(&picture(0)).unwrap();
         drop(f);
         assert!(!gone.exists() && !dir.join("gone.mp4.part").exists());
@@ -245,7 +260,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let (mp4, gif) = (dir.join("a.mp4"), dir.join("a.gif"));
         for (to, which) in [(&mp4, codec::Codec::H264), (&gif, codec::Codec::H264)] {
-            let mut f = Film::new(to, [320, 180], true, which).unwrap();
+            let mut f = Film::new(to, [320, 180], true, which, 24.0).unwrap();
             for i in 0..30 {
                 f.add(&picture(i)).unwrap();
             }
