@@ -143,10 +143,9 @@ fn sun_for(a: &Args, scene: &trace::Scene, camera: &trace::Camera) -> [f32; 2] {
     })
 }
 
-/// One picture, from `camera`, to `out`.
-fn still(card: &Card, stage: &Stage, a: &Args, camera: &trace::Camera, out: &Path) -> Result<()> {
-    let (scene, up) = stage.seen(camera, !a.bare);
-    let [direction, height] = sun_for(a, scene, camera);
+/// One picture, from `camera`, to `out`, with the sun where it's put.
+fn still(card: &Card, stage: &Stage, a: &Args, camera: &trace::Camera, [direction, height]: [f32; 2], out: &Path) -> Result<()> {
+    let up = stage.seen(camera, !a.bare).1;
     let light = Light { lamps: !a.dark, ..sun::light(direction, height) };
     let t = Instant::now();
     let by = studio::meter(card, up, camera, &light, a.size)?;
@@ -169,7 +168,8 @@ fn every_view(card: &Card, stage: &Stage, a: &Args) -> Result<()> {
     for ((_, camera), f) in stage.views.iter().zip(&files) {
         let mut camera = camera.clone();
         camera.fov = a.fov.unwrap_or(camera.fov);
-        still(card, stage, a, &camera, &folder.join(f))?;
+        let sun = sun_for(a, stage.seen(&camera, !a.bare).0, &camera);
+        still(card, stage, a, &camera, sun, &folder.join(f))?;
     }
     println!("{} pictures in {}", files.len(), folder.display());
     Ok(())
@@ -219,7 +219,7 @@ fn draw(a: Args) -> Result<()> {
         println!("{}: {} pictures in {:.0} s", take.to.display(), take.frames(), t.elapsed().as_secs_f32());
         return Ok(());
     }
-    still(&card, &stage, &a, &camera, &out)
+    still(&card, &stage, &a, &camera, [direction, height], &out)
 }
 
 fn run() -> Result<()> {
