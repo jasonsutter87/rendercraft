@@ -15,7 +15,16 @@ use super::widgets::pixels;
 
 impl App {
     pub(super) fn load(&mut self, path: PathBuf) {
+        self.load_with(path, self.desk.follow);
+    }
+
+    /// Opens a model; and `watch`: it's taken in again whenever its file is saved.
+    pub(super) fn load_with(&mut self, path: PathBuf, watch: bool) {
         (self.followed, self.changed_there, self.again) = (None, false, None);
+        self.from = Some(path.clone());
+        if watch {
+            self.follow(path.clone(), &self.ctx.clone());
+        }
         self.keep_setup();
         self.keep = setup::file(&path);
         self.names.clear();
@@ -72,7 +81,11 @@ impl App {
         // lights are remembered too)
         let Some(to) = setup::place().map(|p| p.join(format!("{EXAMPLE_NAME}.sketchcraft"))) else { return };
         match crate::safe::write(&to, EXAMPLE) {
-            Ok(()) => self.load(to),
+            Ok(()) => {
+                self.load(to);
+                // (nobody else writes to it)
+                self.followed = None;
+            }
             Err(e) => self.note = Some(Note::Trouble(format!("The example couldn't be opened: {e}"))),
         }
     }
@@ -112,10 +125,9 @@ impl App {
                     }
                 }
                 Tell::Saved(to) => {
+                    // (what was changed while it was saved is drawn now)
                     (self.note, self.progress, self.stopping) = (Some(Note::Saved(to)), None, false);
-                    if self.reel.on {
-                        self.touch(false);
-                    }
+                    self.touch(false);
                 }
                 Tell::Stopped => {
                     (self.progress, self.stopping) = (None, false);

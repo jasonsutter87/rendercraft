@@ -174,6 +174,8 @@ pub struct Wish {
     pub gain: f32,
     pub size: [u32; 2],
     pub samples: u32,
+    /// stop getting better after this long, if it hasn't done all its samples by then (for the picture on the screen, not for one to keep)
+    pub seconds: Option<f32>,
     /// still being dragged about: quick pictures, please
     pub moving: bool,
     /// the one to keep, and where
@@ -479,8 +481,13 @@ pub fn run(asks: Receiver<Ask>, tell: impl Fn(Tell) -> bool) {
         }
         let (Some(s), Some(w)) = (&stage, &wish) else { continue };
         match draw(&card, s, w, &mut seen, &asks, &tell) {
-            Ok(Some(ask)) => hear(ask, &card, &mut stage, &mut wish, &mut seen, &asks, &tell),
-            Ok(None) => wish = None,
+            Ok(then) => {
+                wish = None;
+                // (all of what was asked meanwhile, in order: opening and saving are not to be lost)
+                for ask in then {
+                    hear(ask, &card, &mut stage, &mut wish, &mut seen, &asks, &tell);
+                }
+            }
             Err(e) => {
                 wish = None;
                 if !tell(Tell::Trouble(format!("{e:#}"))) {
@@ -571,8 +578,9 @@ fn hear(ask: Ask, card: &Card, stage: &mut Option<Stage>, wish: &mut Option<Wish
     }
 }
 
-/// Draws until it's done (None), or something else is asked for. A picture to keep is finished first.
-fn draw(card: &Card, stage: &Stage, w: &Wish, seen: &mut usize, asks: &Receiver<Ask>, tell: &impl Fn(Tell) -> bool) -> Result<Option<Ask>> {
+/// Draws until it's done, or something else is asked for, which comes back (all of it, if it was saving). A picture to keep is finished first.
+fn draw(card: &Card, stage: &Stage, w: &Wish, seen: &mut usize, asks: &Receiver<Ask>, tell: &impl Fn(Tell) -> bool) -> Result<Vec<Ask>> {
+    let began = std::time::Instant::now();
     let (scene, up) = stage.seen(&w.camera, w.ceiling);
     // it is exposed for the lights as they came: otherwise turning one down would only turn up all the rest
     let changed = w.lamps != w.plain || w.light.haze > 0.0;
@@ -594,12 +602,12 @@ fn draw(card: &Card, stage: &Stage, w: &Wish, seen: &mut usize, asks: &Receiver<
         // cleaning up a big picture takes as long as several samples of it: one to keep is cleaned once
         if w.save.is_some() {
             if !tell(Tell::Saving { done, of: w.samples }) {
-                return Ok(None);
+                return Ok(vec![]);
             }
             match asks.try_recv() {
                 Ok(Ask::Stop) if !last => {
                     tell(Tell::Stopped);
-                    return Ok(None);
+                    return Ok(vec![]);
                 }
                 Ok(ask) => held.push(ask),
                 Err(_) => {}
@@ -608,27 +616,45 @@ fn draw(card: &Card, stage: &Stage, w: &Wish, seen: &mut usize, asks: &Receiver<
                 continue;
             }
         }
+        // (the picture on the screen can be given a time to stop at, though it hasn't got all its samples)
+        let late = w.save.is_none() && !last && w.seconds.is_some_and(|s| began.elapsed().as_secs_f32() >= s);
         let picture = develop(&job.sums()?, w.gain, w.light.dark, (!last || changed).then_some(by), &w.post);
         if let (true, Some(to)) = (last, &w.save) {
             // (the window has asked, if there was one)
             crate::safe::picture(&picture, to, true)?;
         }
-        if !tell(Tell::Drawn(picture, w.camera.clone(), done as f32 / w.samples.max(1) as f32)) {
-            return Ok(None);
+        let far = shown_fraction(done, w.samples, began.elapsed().as_secs_f32(), w.seconds.filter(|_| w.save.is_none()), late);
+        if !tell(Tell::Drawn(picture, w.camera.clone(), far)) {
+            return Ok(vec![]);
         }
         if w.save.is_none() {
             if let Some(ask) = latest(asks) {
-                return Ok(Some(ask));
+                return Ok(vec![ask]);
             }
             if !w.moving {
                 next_small(card, stage, seen, tell);
+            }
+            if late {
+                break;
             }
         }
     }
     if let Some(to) = &w.save {
         tell(Tell::Saved(to.clone()));
     }
-    Ok(held.pop())
+    Ok(held)
+}
+
+/// How far a picture on the screen has come, as it is said to the window: of its samples, or of its time, whichever is further;
+/// 1 when it's all it will be.
+fn shown_fraction(done: u32, samples: u32, elapsed: f32, seconds: Option<f32>, late: bool) -> f32 {
+    if late {
+        return 1.0;
+    }
+    let by_time = seconds.map_or(0.0, |s| elapsed / s.max(1e-3));
+    let by_samples = done as f32 / samples.max(1) as f32;
+    // (until it is all done it isn't quite one)
+    if by_samples >= 1.0 { 1.0 } else { by_samples.max(by_time).min(0.99) }
 }
 
 /// The newest thing asked; what it replaces is dropped, if it's only a drawing: opening, saving and finding the sun are always done.
@@ -676,7 +702,7 @@ mod tests {
         assert_eq!((name.as_str(), views[0].0.as_str()), ("room", "Sofa"));
         let Tell::Sun(sun) = next() else { panic!("no sun") };
         let to = std::env::temp_dir().join(format!("rendercraft-test-{}.png", std::process::id()));
-        let wish = |samples, moving, save| Ask::Draw(Box::new(Wish { camera: views[0].1.clone(), light: Light { sun, ..Default::default() }, lamps: Dials::default(), plain: Dials::default(), coats: Coats::default(), post: look::Post::default(), ceiling: true, gain: 1.0, size: [160, 90], samples, moving, save }));
+        let wish = |samples, moving, save| Ask::Draw(Box::new(Wish { camera: views[0].1.clone(), light: Light { sun, ..Default::default() }, lamps: Dials::default(), plain: Dials::default(), coats: Coats::default(), post: look::Post::default(), ceiling: true, gain: 1.0, size: [160, 90], samples, seconds: None, moving, save }));
         for _ in 0..5 {
             ask.send(wish(2, true, None)).unwrap();
         }
@@ -708,6 +734,95 @@ mod tests {
         ask.send(Ask::Stop).unwrap();
         while !matches!(next(), Tell::Stopped) {}
         assert!(!to.exists());
+    }
+
+    #[test]
+    fn the_picture_on_the_screen_stops_at_its_samples_or_its_seconds() {
+        // (the time comes first when it's further along than the samples are)
+        assert_eq!(shown_fraction(5, 20, 1.0, None, false), 0.25);
+        assert_eq!(shown_fraction(5, 20, 4.0, Some(8.0), false), 0.5);
+        assert_eq!(shown_fraction(15, 20, 1.0, Some(8.0), false), 0.75);
+        assert_eq!(shown_fraction(5, 20, 9.0, Some(8.0), false), 0.99);
+        assert_eq!(shown_fraction(5, 20, 9.0, Some(8.0), true), 1.0);
+        assert_eq!(shown_fraction(20, 20, 1.0, Some(8.0), false), 1.0);
+        let Ok(card) = Card::open() else { return println!("no graphics card here: not tested") };
+        drop(card);
+        let (tx, told) = std::sync::mpsc::channel();
+        let ask = start(move |t| tx.send(t).is_ok());
+        let next = || loop {
+            match told.recv_timeout(std::time::Duration::from_secs(400)).expect("an answer") {
+                Tell::Small(..) => {}
+                other => break other,
+            }
+        };
+        ask.send(Ask::Open("scene/room.sketchcraft".into())).unwrap();
+        let Tell::Opened { views, .. } = next() else { panic!("not opened") };
+        let Tell::Sun(sun) = next() else { panic!("no sun") };
+        let wish = |samples, seconds| Ask::Draw(Box::new(Wish { camera: views[0].1.clone(), light: Light { sun, ..Default::default() }, lamps: Dials::default(), plain: Dials::default(), coats: Coats::default(), post: look::Post::default(), ceiling: true, gain: 1.0, size: [160, 90], samples, seconds, moving: false, save: None }));
+        // the samples first: it ends at one
+        ask.send(wish(6, Some(3600.0))).unwrap();
+        let ends = |at: u32| loop {
+            if let Tell::Drawn(_, _, f) = next() {
+                if f >= 1.0 {
+                    break at;
+                }
+            }
+        };
+        assert_eq!(ends(6), 6);
+        // the seconds first: no time at all, so it's cut short but is told to be done; and it isn't drawn again
+        ask.send(wish(100_000, Some(0.0))).unwrap();
+        let mut pictures = 0;
+        loop {
+            match next() {
+                Tell::Drawn(_, _, f) => {
+                    pictures += 1;
+                    if f >= 1.0 {
+                        break;
+                    }
+                }
+                Tell::Trouble(e) => panic!("{e}"),
+                _ => {}
+            }
+        }
+        assert_eq!(pictures, 1);
+        ask.send(Ask::Stop).unwrap();
+    }
+
+    /// What's asked while a picture is saved isn't lost: all of it is done after.
+    #[test]
+    fn everything_asked_while_a_picture_is_saved_is_kept() {
+        let Ok(card) = Card::open() else { return println!("no graphics card here: not tested") };
+        drop(card);
+        let (tx, told) = std::sync::mpsc::channel();
+        let ask = start(move |t| tx.send(t).is_ok());
+        let next = || loop {
+            match told.recv_timeout(std::time::Duration::from_secs(400)).expect("an answer") {
+                Tell::Small(..) => {}
+                other => break other,
+            }
+        };
+        ask.send(Ask::Open("scene/room.sketchcraft".into())).unwrap();
+        let Tell::Opened { views, .. } = next() else { panic!("not opened") };
+        let Tell::Sun(sun) = next() else { panic!("no sun") };
+        let to = std::env::temp_dir().join(format!("rendercraft-kept-{}.png", std::process::id()));
+        let wish = |samples, save| Ask::Draw(Box::new(Wish { camera: views[0].1.clone(), light: Light { sun, ..Default::default() }, lamps: Dials::default(), plain: Dials::default(), coats: Coats::default(), post: look::Post::default(), ceiling: true, gain: 1.0, size: [160, 90], samples, seconds: None, moving: false, save }));
+        ask.send(wish(24, Some(to.clone()))).unwrap();
+        // (opening a model finds its sun too) a sun to find, and a model to open, and a picture: the last of them used to be all there was left of it
+        ask.send(Ask::Sun { from: views[0].1.clone(), ceiling: true }).unwrap();
+        ask.send(Ask::Open("scene/room.sketchcraft".into())).unwrap();
+        ask.send(wish(2, None)).unwrap();
+        let (mut saved, mut suns, mut opened, mut drawn_after) = (false, 0, 0, false);
+        while !(saved && suns == 2 && opened == 1 && drawn_after) {
+            match next() {
+                Tell::Saved(_) => saved = true,
+                Tell::Sun(_) if saved => suns += 1,
+                Tell::Opened { .. } if saved => opened += 1,
+                Tell::Drawn(..) if saved && opened == 1 => drawn_after = true,
+                Tell::Trouble(e) => panic!("{e}"),
+                _ => {}
+            }
+        }
+        let _ = std::fs::remove_file(&to);
     }
 
     /// Renders the room before and after a few coats, to a folder named by RENDERCRAFT_MATERIALS, to look at by eye.
@@ -909,7 +1024,7 @@ mod tests {
         let camera = &stage.views[0].1;
         let shown = |name: &str, dials: Dials, haze: f32, height: f32| {
             let light = Light { haze, ..sun::light(250.0, height) };
-            let w = Wish { camera: camera.clone(), light, lamps: dials, plain: Dials::default(), coats: Coats::default(), post: look::Post::default(), ceiling: true, gain: 1.0, size, samples: if keep.is_some() { 64 } else { 16 }, moving: false, save: None };
+            let w = Wish { camera: camera.clone(), light, lamps: dials, plain: Dials::default(), coats: Coats::default(), post: look::Post::default(), ceiling: true, gain: 1.0, size, samples: if keep.is_some() { 64 } else { 16 }, seconds: None, moving: false, save: None };
             let (_tx, asks) = std::sync::mpsc::channel();
             let last = std::cell::RefCell::new(None);
             let mut seen = usize::MAX;

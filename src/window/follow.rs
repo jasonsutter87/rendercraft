@@ -64,8 +64,14 @@ impl App {
         let (tell, told) = std::sync::mpsc::channel();
         let (ctx, at) = (ctx.clone(), path.clone());
         let mut settled = Settled::new(written(&at));
+        let alive = std::sync::Arc::new(());
+        let kept = std::sync::Arc::downgrade(&alive);
         std::thread::spawn(move || loop {
             std::thread::sleep(LOOK_AGAIN);
+            // (not looked at any more: another model was opened, or it was turned off)
+            if kept.strong_count() == 0 {
+                return;
+            }
             if settled.changed(written(&at), Instant::now()) {
                 if tell.send(()).is_err() {
                     return;
@@ -73,12 +79,21 @@ impl App {
                 ctx.request_repaint();
             }
         });
-        self.followed = Some((path, told));
+        self.followed = Some((path, told, alive));
+    }
+
+    /// Whether the model that's open is taken in again when its file is saved, from the setting: starts or stops looking.
+    pub(super) fn follow_as_set(&mut self) {
+        match (self.desk.follow, self.followed.is_some(), self.from.clone()) {
+            (true, false, Some(path)) => self.follow(path, &self.ctx.clone()),
+            (false, true, _) => (self.followed, self.changed_there) = (None, false),
+            _ => {}
+        }
     }
 
     /// Takes the model in again if its file changed, once there's nothing else going on.
     pub(super) fn take_in(&mut self, ctx: &egui::Context) {
-        let Some((path, told)) = &self.followed else { return };
+        let Some((path, told, _)) = &self.followed else { return };
         self.changed_there |= told.try_iter().count() > 0;
         if !self.changed_there || self.saving() || self.opening || self.waiting {
             return;
@@ -89,7 +104,7 @@ impl App {
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         if self.name.is_none() {
             let followed = self.followed.take();
-            self.load(path);
+            self.load_with(path, false);
             self.followed = followed;
             return;
         }
@@ -165,6 +180,40 @@ mod tests {
         assert!(app.camera.eye.distance(Vec3::new(4.0, 0.5, 1.7)) < 1e-3 && app.sun == [200.0, 12.0] && app.view == Some(0));
         let keep = app.keep.clone().unwrap();
         let _ = (std::fs::remove_file(&keep), std::fs::remove_file(keep.with_extension("film.json")), std::fs::remove_dir_all(dir));
+    }
+
+    /// A model opened in the app is followed, unless that's turned off; and the next one is followed instead.
+    #[test]
+    fn a_model_opened_in_the_app_is_followed() {
+        let ctx = egui::Context::default();
+        style::dress(&ctx);
+        let (ask, _asks) = std::sync::mpsc::channel();
+        let (_tell, told) = std::sync::mpsc::channel();
+        let mut app = App::new(&ctx, ask, told);
+        assert!(app.desk.follow);
+        let dir = std::env::temp_dir().join(format!("rendercraft-follow-set-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("a.sketchcraft"), dir.join("b.sketchcraft"));
+        app.load(a.clone());
+        assert_eq!(app.followed.as_ref().map(|f| &f.0), Some(&a));
+        app.load(b.clone());
+        assert_eq!(app.followed.as_ref().map(|f| &f.0), Some(&b));
+        // turned off: nothing is watched, and opening another doesn't start it
+        app.desk.follow = false;
+        app.follow_as_set();
+        assert!(app.followed.is_none());
+        app.load(a.clone());
+        assert!(app.followed.is_none());
+        // from the command line it's followed all the same
+        app.load_with(a.clone(), true);
+        assert!(app.followed.is_some());
+        app.desk.follow = false;
+        app.follow_as_set();
+        // and back on: the model that's open is watched again
+        app.desk.follow = true;
+        app.follow_as_set();
+        assert_eq!(app.followed.as_ref().map(|f| &f.0), Some(&a));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

@@ -140,7 +140,10 @@ struct App {
     asked_for: [u32; 2],
     reel: Filming,
     /// the file that's followed, and word that it changed
-    followed: Option<(PathBuf, Receiver<()>)>,
+    followed: Option<(PathBuf, Receiver<()>, Arc<()>)>,
+    /// the model that's open, and where the window draws and listens from
+    from: Option<PathBuf>,
+    ctx: egui::Context,
     changed_there: bool,
     /// how it was looked at before the model was taken in again
     again: Option<Again>,
@@ -181,10 +184,8 @@ pub fn open(model: Option<PathBuf>, follow: bool) -> anyhow::Result<()> {
             cc.egui_ctx.set_zoom_factor(d.zoom);
         }
         if let Some(m) = model {
-            app.load(m.clone());
-            if follow {
-                app.follow(m, &cc.egui_ctx);
-            }
+            let watch = follow || app.desk.follow;
+            app.load_with(m, watch);
         }
         Ok(Box::new(app))
     }))
@@ -198,7 +199,7 @@ impl App {
             art: Art::load(ctx), ask, told, name: None, opening: false, waiting: false, views: vec![], small: vec![], view: None,
             camera: Camera { eye: Vec3::ZERO, target: Vec3::Y, fov: 45.0, lens: 0.0, focus: None },
             sun: [135.0, 35.0], brighter: 0.0, post: Default::default(), weather: Default::default(), lamps: true, dials: Dials::default(), pick: None, under: None, pointed: None, names: HashMap::new(), naming: None, coats: Coats::default(), paint: None, mat_naming: None, mat_find: String::new(), mat_reveal: false, keep: None, kept: Setup::default(), came: Setup::default(), find: String::new(), click: Click::Look, reveal: false, grab: None, update: Update::None, news, tell_news, tab: 0, haze: 0.0, model: None, roofless: false, ceiling: true, size: 1, quality: 1,
-            picture: None, progress: None, stopping: false, note: None, knows: false, changed: None, moving: false, asked_for: [0, 0], reel: Filming { quality: 1, ..Default::default() }, followed: None, changed_there: false, again: None, pen: Arc::default(), sketch: false, shown: None, asked: None, refining: None, desk: Desk::default(), desk_kept: Desk::default(), opened: [None; 2], menu: menu::Bar::default(), about_open: false,
+            picture: None, progress: None, stopping: false, note: None, knows: false, changed: None, moving: false, asked_for: [0, 0], reel: Filming { quality: 1, ..Default::default() }, followed: None, from: None, ctx: ctx.clone(), changed_there: false, again: None, pen: Arc::default(), sketch: false, shown: None, asked: None, refining: None, desk: Desk::default(), desk_kept: Desk::default(), opened: [None; 2], menu: menu::Bar::default(), about_open: false,
         }
     }
 
