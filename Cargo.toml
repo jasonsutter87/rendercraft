@@ -56,13 +56,13 @@ winresource = "0.1"
 [profile.dev]
 opt-level = 1
 
-# CI tests only. A windows-msvc rustc codegen crash (exit 0xc000001d, STATUS_ILLEGAL_INSTRUCTION)
-# hits the optimised *test* binary at opt-level 3 — the same family of windows-msvc codegen crash
-# noted on rendercraft-codec above. The shipped app (profile.release, opt-level 3) is unaffected and
-# builds fine on Windows; only the test binary, which also compiles the #[test] code, tips it over.
-# Tests don't need opt-level 3, so build them a notch down, which steps around the crash. Inherits
-# release otherwise, so tests keep running with the same assertions as a release build.
+# CI tests only. On windows-msvc the compiler itself crashes (exit 0xc000001d, STATUS_ILLEGAL_INSTRUCTION) while it
+# optimises the *test* binary, the same family of crash as the one noted on rendercraft-codec above. Which level it happens
+# at moves with the code: at first it was 3, and from the props on (PR 77) it's 1, with one codegen unit or sixteen. There,
+# 2 builds; so does 1 with codegen-units = 256, and 0 for this crate alone, which are the next to try if 2 stops working.
+# The app as shipped (profile.release) was built on Windows in the same run, and isn't affected. Inherits release otherwise,
+# so tests keep running with the same assertions as a release build.
 [profile.citest]
 inherits = "release"
-opt-level = 1
+opt-level = 2
 
