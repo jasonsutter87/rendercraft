@@ -19,6 +19,7 @@ mod place;
 mod rooms;
 mod safe;
 mod setup;
+mod shapes;
 mod sketch;
 mod steady;
 mod soften;
