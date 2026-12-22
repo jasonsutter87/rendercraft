@@ -29,9 +29,8 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -yq mesa-vulkan-drivers ffmpeg
       # (one at a time: without a graphics card they're slow enough by themselves)
-      # (--profile citest, not plain --release: a windows-msvc rustc codegen crash hits the
-      #  opt-level 3 *test* binary, so the tests build a notch down — see profile.citest in
-      #  Cargo.toml. The shipped app is built --release, at opt-level 3, and is unaffected.)
+      # (--profile citest, not plain --release: the compiler crashes on Windows at some optimisation levels
+      #  of the *test* binary — see profile.citest in Cargo.toml. The app as shipped is unaffected.)
       # (the app as shipped, without the tests: something only the tests have can't be used by it)
       - run: cargo check --workspace --profile citest --locked
       - run: cargo test --workspace --profile citest --locked -- --test-threads=1
