@@ -16,9 +16,6 @@ const FILES: &[(&str, &str, u32)] = &[
     ("rug", include_str!("../../assets/props/rug.sketchcraft"), 0),
     ("bed", include_str!("../../assets/props/bed.sketchcraft"), 0),
     ("bench-outdoor", include_str!("../../assets/props/park-bench.sketchcraft"), 0),
-    ("patio-chair", include_str!("../../assets/props/patio-chair.sketchcraft"), 0),
-    ("patio-table", include_str!("../../assets/props/patio-table.sketchcraft"), 0),
-    ("bench", include_str!("../../assets/props/bench.sketchcraft"), 0),
 ];
 
 pub fn piece(id: &str) -> Option<Shape> {
