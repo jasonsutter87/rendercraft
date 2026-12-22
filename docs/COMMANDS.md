@@ -44,6 +44,8 @@ Which graphics card is used is not a command: set `RENDERCRAFT_GPU` to its name 
 - A light in `lights` or `add_lights` can take `profile`, a real fitting's shape of light: `"downlight"`, `"spot"`, `"wall_wash"`, the path of an IES file, or `"none"`. It points along `aim`, or straight down.
 - `light_groups` sets lights together: `[{"name": "Reading", "lights": ["Floor lamp", "Table lamp"], "brightness": 1, "colour": "#ffd2a0"}]`. Also `on` and `kelvin`. A group's setting goes on top of each light's own.
 - `decals` lays pictures on surfaces: `[{"picture": "sign.png", "at": [3, 4.5, 1.9], "width": 1.2, "turn": 8}]`. It goes onto the surface nearest `at` (within half a metre), unless `facing` says which way it faces.
+- `props` places things from the library beside the model: `[{"kind": "armchair", "at": [3, 2, 0], "turn": 30, "scale": 1}]`. `at` is where it stands. At `turn` 0 its front is to the south (-y). `commands` lists the kinds. The ground outside is at the third number of `from` in what `open_model` says, which is often a little below the floor (-0.1 in the sample room).
+- `grass` covers level ground between two corners: `[{"from": [-10, -10, 0], "to": [15, 12, 0], "thick": 1, "tall": 1, "plants": 0.1}]`. It leaves out where the model stands.
 - `backdrop` (`"clear"`, `"#rrggbb"` or a picture) is what shows where the sky would be, and `passes: true` saves the passes beside the picture ("<name> passes.exr", "<name> depth.png", ...).
 - Files these name are read only if they're ordinary files on this computer, of a sensible size. Passes never write over a file that wasn't made in the same run, as with `save_to`.
 

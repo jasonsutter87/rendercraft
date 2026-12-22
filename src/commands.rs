@@ -3,6 +3,7 @@
 //! thin ways of reaching it, so what one can do, all can.
 
 use crate::film::{self, Film, MOVES};
+use crate::props::{Lawn, Prop, Props, SIZES};
 use crate::setup::Setup;
 use crate::studio::{self, Stage, Take};
 use crate::trace::{Camera, Card, Dial, Dials, Own, Scene, MOST_OWN};
@@ -67,6 +68,44 @@ fn surface_near(s: &Scene, at: Vec3) -> Option<(Vec3, Vec3)> {
     axes.into_iter().filter_map(near).min_by(|a, b| a.0.total_cmp(&b.0)).map(|h| (h.1, h.2))
 }
 
+/// Something from the library (people, plants, furniture), placed.
+#[derive(Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+struct PropArg {
+    kind: String,
+    at: [f32; 3],
+    turn: Option<f32>,
+    scale: Option<f32>,
+}
+
+/// Grass over an area, from one corner to the one across from it.
+#[derive(Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+struct GrassArg {
+    from: [f32; 3],
+    to: [f32; 3],
+    thick: Option<f32>,
+    tall: Option<f32>,
+    plants: Option<f32>,
+}
+
+fn props(set: &[PropArg], grass: &[GrassArg]) -> Result<Props> {
+    ensure!(set.len() <= crate::props::MOST_PROPS, "not more than {} props", crate::props::MOST_PROPS);
+    ensure!(grass.len() <= crate::props::MOST_LAWNS, "not more than {} areas of grass", crate::props::MOST_LAWNS);
+    let mut out = Props::default();
+    for p in set {
+        ensure!(p.at.iter().chain(&p.turn).chain(&p.scale).all(|v| v.is_finite()), "a prop's numbers have to be numbers");
+        ensure!(crate::shapes::LIBRARY.iter().any(|e| e.id == p.kind), "there is no prop called \"{}\"; there is: {}", p.kind, names(crate::shapes::LIBRARY.iter().map(|e| e.id)));
+        out.set.push(Prop { turn: p.turn.unwrap_or(0.0).rem_euclid(360.0), scale: p.scale.unwrap_or(1.0).clamp(*SIZES.start(), *SIZES.end()), ..Prop::new(&p.kind, p.at.into()) });
+    }
+    for g in grass {
+        ensure!(g.from.iter().chain(&g.to).chain(&g.thick).chain(&g.tall).chain(&g.plants).all(|v| v.is_finite()), "the grass's numbers have to be numbers");
+        out.lawns.push(Lawn { thick: g.thick.unwrap_or(1.0).clamp(0.0, 1.0), tall: g.tall.unwrap_or(1.0).clamp(0.1, 10.0), plants: g.plants.unwrap_or(0.0).clamp(0.0, 1.0), ..Lawn::new(g.from.into(), g.to.into()) });
+    }
+    ensure!(out.sane(), "a prop or an area of grass is too far away");
+    Ok(out)
+}
+
 /// Lights set together, by their names.
 #[derive(Deserialize, Clone, Default)]
 struct GroupArg {
@@ -125,6 +164,8 @@ struct LightArgs {
     add_lights: Vec<AddArg>,
     light_groups: Vec<GroupArg>,
     decals: Vec<DecalArg>,
+    props: Vec<PropArg>,
+    grass: Vec<GrassArg>,
     /// what's behind the model where the sky would be: "sky", "clear", "#rrggbb" or a picture's file
     backdrop: Option<String>,
     /// a saved picture has its passes saved beside it
@@ -346,7 +387,7 @@ fn setup(stage: &Stage, camera: &Camera, ceiling: bool, a: &LightArgs, real: Opt
         });
     }
     ensure!(a.decals.len() <= crate::trace::MOST_DECALS, "not more than {} decals", crate::trace::MOST_DECALS);
-    let mut coats = crate::trace::Coats::default();
+    let mut coats = crate::trace::Coats { props: props(&a.props, &a.grass)?, ..Default::default() };
     for d in &a.decals {
         let (at, facing) = match d.facing {
             Some(f) => (Vec3::from(d.at), Vec3::from(f).try_normalize().context("a decal's facing is which way it faces, not nothing")?),
@@ -822,6 +863,19 @@ pub fn catalog() -> Value {
             "facing": place("which way it faces, with at right on the surface; if not said, as the nearest surface does"),
             "width": number("metres across (1 if not said); it's as tall as its picture makes it"),
             "turn": number("degrees, anticlockwise as one faces it"),
+        } } },
+        "props": { "type": "array", "description": "things placed beside the model: people, plants, furniture", "items": { "type": "object", "required": ["kind", "at"], "properties": {
+            "kind": { "type": "string", "enum": crate::shapes::LIBRARY.iter().map(|e| e.id).collect::<Vec<_>>() },
+            "at": place("where it stands: on the floor, or on the ground outside, whose height is the last number of `from` in what open_model says"),
+            "turn": number("degrees, anticlockwise from above; at 0 its front is to the south (-y)"),
+            "scale": number("1 is life size (0.1 to 10)"),
+        } } },
+        "grass": { "type": "array", "description": "grass over level pieces of ground; it doesn't come up through floors", "items": { "type": "object", "required": ["from", "to"], "properties": {
+            "from": place("one corner"),
+            "to": place("the corner across from it"),
+            "thick": number("0 (hardly any) to 1 (a full lawn, if not said)"),
+            "tall": number("how long it is: 1 is an ordinary lawn's"),
+            "plants": number("small plants among it, 0 (none, if not said) to 1 (a meadow)"),
         } } },
         "light_groups": { "type": "array", "description": "lights set together (a light mix): each group dials all its lights up, down, or to one colour, on top of how each is set", "items": { "type": "object", "required": ["name", "lights"], "properties": {
             "name": { "type": "string" },

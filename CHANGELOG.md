@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### New
+- **Props**: people, trees, plants and furniture to put in the picture beside the model. On the new **Props** page, pick one and click where it goes; drag it in the picture to move it, turn it, or make it bigger or smaller. They're lit, reflected and shadowed like the rest, kept per model on your computer, and the model's file is left alone. In the commands, `props`. (#16)
+- **Grass** over the ground, on the same page: how thick, how long, how far it goes, and small plants among it. It doesn't come up through floors. In the commands, `grass`. (#17)
+
 ## 0.3.1
 
 ### New

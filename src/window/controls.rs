@@ -49,7 +49,7 @@ impl App {
                     self.turn_film(film == 1);
                 }
                 ui.horizontal(|ui| {
-                    style::tabs(ui, &mut self.tab, &["Scene", "Lights", "Materials"]);
+                    style::tabs(ui, &mut self.tab, &["Scene", "Lights", "Materials", "Props"]);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.panel_menu(ui, CONTROLS));
                 });
             });
@@ -59,6 +59,7 @@ impl App {
                 egui::Frame::NONE.inner_margin(pad(EDGE, 4.0)).show(ui, |ui| match tab {
                     1 => self.lights_page(ui),
                     2 => self.materials_page(ui),
+                    3 => self.props_page(ui),
                     _ => self.controls(ui),
                 });
             });
