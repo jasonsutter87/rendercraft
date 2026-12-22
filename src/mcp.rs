@@ -29,7 +29,7 @@ impl Server {
 
     fn call(&self, name: &str, args: Value) -> Result<Vec<Value>> {
         match name {
-            "open_model" | "render_picture" | "make_film" | "film_status" | "stop_film" => {
+            "open_model" | "render_picture" | "make_film" | "make_walkthrough" | "film_status" | "stop_film" => {
                 let mut args = args;
                 if name == "render_picture" {
                     // (an assistant is shown the picture, unless it says not)
@@ -44,7 +44,7 @@ impl Server {
                         let image = said.as_object_mut().and_then(|o| o.remove("image"));
                         std::iter::once(text(said["message"].as_str().unwrap_or_default())).chain(image).collect()
                     }
-                    "make_film" => vec![text(said["message"].as_str().unwrap_or_default())],
+                    "make_film" | "make_walkthrough" => vec![text(said["message"].as_str().unwrap_or_default())],
                     _ => vec![text(&status(said)?)],
                 })
             }
@@ -182,7 +182,7 @@ mod tests {
         assert!(ask(&s, "ping", json!({}))["result"] == json!({}));
         let list = ask(&s, "tools/list", json!({}));
         let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(names, ["open_model", "render_picture", "make_film", "film_status", "stop_film", "run"]);
+        assert_eq!(names, ["open_model", "render_picture", "make_film", "make_walkthrough", "film_status", "stop_film", "run"]);
         assert!(call(&s, "nothing", json!({})).0 && !call(&s, "film_status", json!({})).0);
         assert_eq!([base64(b"M"), base64(b"Ma"), base64(b"Man")], ["TQ==", "TWE=", "TWFu"]);
     }

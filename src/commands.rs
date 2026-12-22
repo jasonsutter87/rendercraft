@@ -181,6 +181,38 @@ pub struct FilmArgs {
     av1: bool,
 }
 
+/// A walkthrough: 360 panoramas from several places, linked in one web page.
+#[derive(Deserialize)]
+pub struct WalkArgs {
+    /// (the model that's open, if it isn't said)
+    model: Option<PathBuf>,
+    /// the places, as views of the model or saved in the window, by name; "all" is every one (what is used if no place is said)
+    #[serde(default)]
+    views: Vec<String>,
+    /// and places of your own: where the eye is, and what to call it
+    #[serde(default)]
+    places: Vec<StandArg>,
+    #[serde(flatten)]
+    light: LightArgs,
+    ceiling: Option<bool>,
+    date: Option<String>,
+    clock: Option<String>,
+    samples: Option<u32>,
+    quality: Option<String>,
+    /// how tall each panorama is, 512, 1024 (if not said) or 2048
+    height: Option<u32>,
+    save_to: Option<PathBuf>,
+    #[serde(default)]
+    replace: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StandArg {
+    name: Option<String>,
+    eye: [f32; 3],
+}
+
 #[derive(Deserialize)]
 struct CameraPoint {
     at: f32,
@@ -406,6 +438,7 @@ pub enum Command {
     OpenModel(OpenArgs),
     RenderPicture(PictureArgs),
     MakeFilm(FilmArgs),
+    MakeWalkthrough(WalkArgs),
     FilmStatus,
     StopFilm,
     WaitFilm,
@@ -541,6 +574,7 @@ impl Session {
             Command::OpenModel(a) => self.open_model(a),
             Command::RenderPicture(a) => self.render_picture(a),
             Command::MakeFilm(a) => self.make_film(a),
+            Command::MakeWalkthrough(a) => self.make_walkthrough(a),
             Command::FilmStatus => self.film_status(false),
             Command::StopFilm => self.film_status(true),
             Command::WaitFilm => {
@@ -646,6 +680,31 @@ impl Session {
             r["image"] = picture(&p)?;
         }
         Ok(r)
+    }
+
+    /// Draws a panorama of each place and links them in one web page. It answers when it's done.
+    fn make_walkthrough(&self, a: WalkArgs) -> Result<Value> {
+        let to = a.save_to.clone().context("a walkthrough needs save_to: where to put it, ending in .html")?;
+        may_write(&to, &["html"], a.replace, &held(&self.made))?;
+        let samples = a.samples.or(a.quality.as_deref().map(output::quality).transpose()?).unwrap_or(16).clamp(1, 1024);
+        let made = self.made.clone();
+        let size = a.height.unwrap_or(crate::walk::USUAL_HEIGHT);
+        let place = self.with(move |s| {
+            s.stage_or_open(a.model.as_deref())?;
+            let (stage, ceiling, mine) = (s.now()?, a.ceiling.unwrap_or(true), s.mine());
+            let stands: Vec<_> = a.places.iter().map(|p| crate::walkthrough::Stand { name: p.name.clone(), eye: Vec3::from(p.eye) }).collect();
+            let places = crate::walkthrough::choose(&stage.views, &mine, &a.views, &stands)?;
+            let setup = setup(stage, &places.first().context("a walkthrough needs places")?.1, ceiling, &a.light, real_sun(stage, &a.date, &a.clock)?)?;
+            let name = s.open.as_ref().and_then(|o| o.0.file_stem().map(|n| n.to_string_lossy().into_owned())).unwrap_or_default();
+            let walk = crate::walkthrough::Walk { name, places, setup, ceiling, height: size, samples, to: a.save_to.clone().unwrap_or_default(), replace: a.replace };
+            walk.check()?;
+            ensure!(walk.work() <= 4096, "that would take far too long: fewer places, or fewer samples");
+            crate::walkthrough::make(&s.card, stage, &walk, |_| true)?;
+            held(&made).insert(plain(&walk.to));
+            Ok((walk.places.iter().map(|p| p.0.clone()).collect::<Vec<_>>(), walk.to))
+        })?;
+        let bytes = std::fs::metadata(&place.1).map_or(0, |m| m.len());
+        Ok(json!({ "message": format!("Saved {} ({:.1} MB): {} places, {}. Open it in a browser, on a phone, or in a headset's browser.", place.1.display(), bytes as f64 / 1e6, place.0.len(), place.0.join(", ")), "saved": place.1, "places": place.0, "bytes": bytes }))
     }
 
     /// Checks the film, says yes, and works on by itself.
@@ -859,12 +918,23 @@ pub fn catalog() -> Value {
         "camera_points": { "type": "array", "description": "or where the camera is at some moments; it moves smoothly between them", "items": { "type": "object", "required": ["at"], "properties": join(&[&json!({ "at": number("seconds from the start") }), &camera]) } },
         "light_points": { "type": "array", "description": "or how it's lit at some moments", "items": { "type": "object", "required": ["at"], "properties": join(&[&json!({ "at": number("seconds from the start") }), &light]) } },
     });
+    let walk = json!({
+        "views": { "type": "array", "items": { "type": "string" }, "description": "the places, as views of the model or saved in the window, by name; \"all\" is every one, and is what's used if no place is said. Up to 12 places (8 at height 2048)" },
+        "places": { "type": "array", "description": "and places of your own, each looking north to begin with", "items": { "type": "object", "required": ["eye"], "properties": { "eye": place("where the eye is, in metres"), "name": { "type": "string", "description": "what to call it (Place 2, Place 3... if not said)" } } } },
+        "height": { "type": "integer", "enum": crate::walk::HEIGHTS, "description": "how tall each panorama is in pixels, and twice that wide: 512 (a small file), 1024 (if not said; about 0.3 MB a place) or 2048 (sharper in a headset; about 1 MB a place, and up to 8 places)" },
+    });
     let tool = |name: &str, what: &str, props: Value, needs: &[&str], reads: bool| json!({ "name": name, "description": what, "inputSchema": { "type": "object", "properties": props, "required": needs }, "annotations": { "readOnlyHint": reads, "openWorldHint": false } });
     let save = |what: &str| json!({ "save_to": { "type": "string", "description": what } });
     json!([
         tool("open_model", "Opens a model, and says which views and lights it has, how big it is, where the sun would be good, and where on Earth it says it is (location), if it does.", model.clone(), &["model"], true),
         tool("render_picture", "Draws a picture of a model and shows it. It's only kept if save_to says where.", join(&[&model_or_open, &camera, &light, &real, &out, &save("where to keep it, ending in .png or .jpg")]), &[], false),
         tool("make_film", "Makes a film of a model: the camera moves, the sun goes round, lights change. It works on after it answers.", join(&[&model_or_open, &camera, &light, &real, &out, &film, &save("where to put it, ending in .mp4 or .gif")]), &["save_to"], false),
+        tool("make_walkthrough", "Makes a walkthrough of a model: a web page of 360 panoramas from several places (views of the model, saved ones, or places to stand), with rings to go from one to the next. It works offline on a computer, a phone and in a headset's browser (not live: each place is a picture). It answers when it's done, which takes a while.", join(&[&model_or_open, &walk, &light, &real, &json!({
+            "ceiling": { "type": "boolean", "description": "false leaves a room open that was drawn without a ceiling" },
+            "samples": { "type": "integer", "description": "for each place: more is slower and cleaner, 16 if not said" },
+            "quality": { "type": "string", "enum": output::QUALITIES.map(|q| q.0.to_lowercase()), "description": "in place of samples; samples wins if both are said" },
+            "replace": { "type": "boolean", "description": "write over a file that was made here before" },
+        }), &save("where to put it, ending in .html")]), &["save_to"], false),
         tool("film_status", "How far the film is.", json!({}), &[], true),
         tool("stop_film", "Stops the film that's being made. Nothing of it is kept.", json!({}), &[], false),
         tool("wait_film", "For scripts: waits until the film being made is done (or stopped), then says how it went.", json!({}), &[], true),
@@ -920,6 +990,7 @@ mod tests {
             json!({ "cmd": "open_model", "model": "scene/room.sketchcraft" }),
             json!({ "cmd": "render_picture", "model": "m.sketchcraft", "view": "Sofa", "eye": [1, 2, 3], "blur": 40, "focus": 2.5, "size": [64, 36], "samples": 1, "time": "dusk", "lights": [{ "name": "Lamp", "on": false }], "date": "2026-06-21", "clock": "15:30", "image": true }),
             json!({ "cmd": "make_film", "model": "m.sketchcraft", "save_to": "f.mp4", "seconds": 2, "move": "push-in", "ease": "soft", "fps": 30, "camera_points": [{ "at": 0 }] }),
+            json!({ "cmd": "make_walkthrough", "model": "m.sketchcraft", "save_to": "w.html", "views": ["all", "Sofa"], "places": [{ "eye": [1, 2, 1.6], "name": "Hall" }], "height": 512, "samples": 4, "time": "dusk" }),
             json!({ "cmd": "film_status" }),
             json!({ "cmd": "stop_film" }),
             json!({ "cmd": "wait_film" }),
@@ -939,6 +1010,7 @@ mod tests {
                 Command::OpenModel(_) => "open_model",
                 Command::RenderPicture(_) => "render_picture",
                 Command::MakeFilm(_) => "make_film",
+                Command::MakeWalkthrough(_) => "make_walkthrough",
                 Command::FilmStatus => "film_status",
                 Command::StopFilm => "stop_film",
                 Command::WaitFilm => "wait_film",
@@ -1025,6 +1097,38 @@ mod tests {
         let e = script(text.as_bytes(), &s, &mut out).unwrap_err().to_string();
         assert!(e.starts_with("line 4:") && e.contains("replace: true"), "{e}");
         assert_eq!(out.iter().filter(|b| **b == b'\n').count(), 2);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_walkthrough_is_made_by_command_and_only_over_what_was_made_here() {
+        let Ok(_card) = Card::open() else { return println!("no graphics card here: not tested") };
+        let dir = std::env::temp_dir().join(format!("rendercraft-walk-{}", safe::fresh()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let at = |n: &str| dir.join(n).to_string_lossy().into_owned();
+        let s = Session::new();
+        let walk = |save: String, extra: Value| {
+            let mut c = json!({ "cmd": "make_walkthrough", "model": "scene/room.sketchcraft", "height": 512, "samples": 1, "save_to": save, "views": ["Sofa"], "places": [{ "eye": [1.0, 1.0, 1.5], "name": "Back" }] });
+            c.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            c
+        };
+        // (only a web page, and two places at least)
+        assert!(s.run_json(walk(at("w.png"), json!({}))).unwrap_err().to_string().contains("save_to has to end in .html"));
+        let e = s.run_json(walk(at("w.html"), json!({ "places": [] }))).unwrap_err().to_string();
+        assert!(e.contains("at least two"), "{e}");
+        let e = s.run_json(walk(at("w.html"), json!({ "views": ["Kitchen"] }))).unwrap_err().to_string();
+        assert!(e.contains("no view called \"Kitchen\"") && e.contains("Sofa"), "{e}");
+        assert!(!Path::new(&at("w.html")).exists());
+        let said = s.run_json(walk(at("w.html"), json!({}))).unwrap();
+        assert_eq!(said["places"], json!(["Sofa", "Back"]));
+        let page = std::fs::read_to_string(at("w.html")).unwrap();
+        assert!(page.contains("data:image/jpeg;base64,") && page.contains("Back") && said["message"].as_str().unwrap().starts_with("Saved"), "{said}");
+        // a second time needs replace, and a page that was there before isn't written over at all
+        assert!(s.run_json(walk(at("w.html"), json!({}))).unwrap_err().to_string().contains("replace: true"));
+        s.run_json(walk(at("w.html"), json!({ "replace": true }))).unwrap();
+        std::fs::write(at("old.html"), "mine").unwrap();
+        assert!(s.run_json(walk(at("old.html"), json!({ "replace": true }))).unwrap_err().to_string().contains("wasn't made here"));
+        assert_eq!(std::fs::read_to_string(at("old.html")).unwrap(), "mine");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

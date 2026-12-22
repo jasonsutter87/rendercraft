@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### New
+- **Save walkthrough**, beside the 360° panorama: one web page that walks between several places. Tick the views you want under **Save several views** (the model's, and ones you saved), press the button, and open the file in any browser, on a phone, or in a headset's browser. It has a 360° picture from each place and a ring toward every other place, in the direction it really lies and with north the same way in all of them; look at a ring and wait (or click, tap, press the trigger or Enter) and the picture dips to dark and comes back there. It never slides, which is what makes people ill. A place with a wall in the way has no ring, but every place is in the list (button **Places**, or the key P). It works from the keyboard, says where you are to a screen reader, keeps names as plain text, works offline (nothing is fetched) and holds one picture at a time in memory. Up to 12 places. It is not live: each place is a picture, and drawing as you look around in a headset isn't there. On the command line, `--walkthrough` with `--view` (said again for each) or `--view all`, `--stand X,Y,Z` for a spot of your own and `--pano-height`; in the commands, `make_walkthrough`. (#25)
+
 ### Fixed
 - The 360° panorama's web page showed the world the wrong way round (left was right): the picture is drawn with its left side to the right of where the camera looks, and the page read it the other way. A panorama page saved before this needs saving again.
 

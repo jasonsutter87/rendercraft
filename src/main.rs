@@ -30,6 +30,8 @@ mod trace;
 mod update;
 mod views;
 mod video;
+mod walk;
+mod walkthrough;
 mod weather;
 mod window;
 
@@ -54,6 +56,11 @@ rendercraft <model> [options]       draws a picture without one (.sketchcraft, .
   --view all            a picture of every view, into the folder -o names (a folder beside the model if
                         you don't say), each called after its view
   --eye X,Y,Z --target X,Y,Z --fov DEGREES    or your own (metres)
+  --walkthrough         makes a walkthrough instead: one web page of 360 panoramas from several places, with
+                        rings to go from one to the next, for a computer, a phone or a headset's browser
+                        (-o walk.html). The places are every view, or each --view NAME you give (--view can be
+                        said again and again), and each --stand X,Y,Z (the eye, in metres; again and again)
+  --pano-height 1024    how tall each panorama is: 512, 1024 or 2048 (a walkthrough has up to 12 places, or 8 at 2048)
   --cut-above 1.5       a section: everything above that height (metres) is cut away, to look in from above
   --shape upright       walls stay upright however the camera tips; flat: no perspective (plans,
                         elevations); usual is as the eye sees
@@ -92,6 +99,11 @@ struct Args {
     model: PathBuf,
     out: Option<PathBuf>,
     view: Option<String>,
+    /// every --view said, for a walkthrough
+    views: Vec<String>,
+    walkthrough: bool,
+    stand: Vec<[f32; 3]>,
+    pano_height: u32,
     eye: Option<[f64; 3]>,
     target: Option<[f64; 3]>,
     fov: Option<f32>,
@@ -132,13 +144,20 @@ fn numbers<T: std::str::FromStr + Copy + Default, const N: usize>(flag: &str, te
 }
 
 fn args() -> Result<Args> {
-    let mut a = Args { model: PathBuf::new(), out: None, view: None, eye: None, target: None, fov: None, backdrop: Default::default(), passes: false, shape: None, cut_above: None, size: studio::DEFAULT_SIZE, print: None, landscape: None, dpi: None, samples: 32, sun: None, date: None, time: None, exposure: 1.0, how: None, day: false, seconds: 5.0, ease: 1.0, fps: film::FRAME_RATES[0], dark: false, bare: false, window: false, follow: false, replace: false, codec: codec::Codec::H264 };
+    let mut a = Args { model: PathBuf::new(), out: None, view: None, views: vec![], walkthrough: false, stand: vec![], pano_height: walk::USUAL_HEIGHT, eye: None, target: None, fov: None, backdrop: Default::default(), passes: false, shape: None, cut_above: None, size: studio::DEFAULT_SIZE, print: None, landscape: None, dpi: None, samples: 32, sun: None, date: None, time: None, exposure: 1.0, how: None, day: false, seconds: 5.0, ease: 1.0, fps: film::FRAME_RATES[0], dark: false, bare: false, window: false, follow: false, replace: false, codec: codec::Codec::H264 };
     let mut given = std::env::args().skip(1);
     while let Some(arg) = given.next() {
         let mut value = || given.next().with_context(|| format!("{arg} needs a value"));
         match arg.as_str() {
             "-o" | "--out" => a.out = Some(value()?.into()),
-            "--view" => a.view = Some(value()?),
+            "--view" => {
+                let name = value()?;
+                a.views.push(name.clone());
+                a.view = Some(name);
+            }
+            "--walkthrough" => a.walkthrough = true,
+            "--stand" => a.stand.push(numbers(&arg, &value()?)?),
+            "--pano-height" => a.pano_height = numbers::<_, 1>(&arg, &value()?)?[0],
             "--eye" => a.eye = Some(numbers(&arg, &value()?)?),
             "--target" => a.target = Some(numbers(&arg, &value()?)?),
             "--fov" => a.fov = Some(numbers::<_, 1>(&arg, &value()?)?[0]),
@@ -265,7 +284,35 @@ fn every_view(card: &Card, stage: &Stage, a: &Args) -> Result<()> {
     Ok(())
 }
 
+/// `--walkthrough`: a web page of panoramas from each place, linked.
+fn walk_through(mut a: Args) -> Result<()> {
+    ensure!(a.how.is_none() && !a.day, "a walkthrough is made of pictures, not a film");
+    ensure!(a.eye.is_none() && a.target.is_none(), "--walkthrough takes its places from --view and --stand; --eye and --target are for one picture");
+    let out = a.out.clone().unwrap_or_else(|| a.model.with_file_name(format!("{}-walkthrough.html", a.model.file_stem().unwrap_or_default().to_string_lossy())));
+    may_write(&out, &["html"], a.replace)?;
+    let t = Instant::now();
+    let card = Card::open()?;
+    let stage = Stage::open(&card, &a.model, None)?;
+    println!("{} triangles on {}, ready in {:.1} s", stage.scene.bvh.tris.len(), card.name, t.elapsed().as_secs_f32());
+    a.sun = a.sun.or(real_sun(&a, stage.location)?);
+    let stands: Vec<_> = a.stand.iter().map(|e| walkthrough::Stand { name: None, eye: glam::Vec3::from(*e) }).collect();
+    let places = walkthrough::choose(&stage.views, &views::load(&a.model), &a.views, &stands)?;
+    let first = places.first().map(|p| p.1.clone()).context("a walkthrough needs places")?;
+    let [direction, height] = sun_for(&a, stage.seen(&first, !a.bare).0, &first);
+    let setup = setup::Setup { sun: [direction, height], brighter: a.exposure.log2(), lamps: !a.dark, ..Default::default() };
+    let walk = walkthrough::Walk { name: a.model.file_stem().unwrap_or_default().to_string_lossy().into_owned(), places, setup, ceiling: !a.bare, height: a.pano_height, samples: a.samples.max(1), to: out, replace: a.replace };
+    walk.check()?;
+    println!("{} places: {}", walk.places.len(), walk.places.iter().map(|p| p.0.as_str()).collect::<Vec<_>>().join(", "));
+    let t = Instant::now();
+    walkthrough::make(&card, &stage, &walk, |_| true)?;
+    println!("{}: {:.1} MB, in {:.0} s", walk.to.display(), std::fs::metadata(&walk.to).map_or(0, |m| m.len()) as f64 / 1e6, t.elapsed().as_secs_f32());
+    Ok(())
+}
+
 fn draw(mut a: Args) -> Result<()> {
+    if a.walkthrough {
+        return walk_through(a);
+    }
     let filmed = a.how.is_some() || a.day;
     let every = a.view.as_deref() == Some("all");
     sized(&mut a, filmed)?;
