@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- The 360° panorama's web page showed the world the wrong way round (left was right): the picture is drawn with its left side to the right of where the camera looks, and the page read it the other way. A panorama page saved before this needs saving again.
+
 ## 0.3.1
 
 ### New
