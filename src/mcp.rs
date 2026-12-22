@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use std::io::{BufRead, Read, Write};
 
 const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
-const ABOUT: &str = "RenderCraft draws realistic pictures and films of 3D models (.sketchcraft, .skp, .fbx, .obj). Start with open_model: it says which views and lights there are. Then render_picture, with few samples until it looks right. Lengths are metres, z is up, y is north. make_film comes back at once and works on; ask film_status how far it is. A minute of film can take hours.";
+const ABOUT: &str = "RenderCraft draws realistic pictures and films of 3D models (.sketchcraft, .skp, .fbx, .obj). Start with open_model: it says which views and lights there are (scene_info says more: its materials, which render_picture can change). Then render_picture, with few samples until it looks right. Lengths are metres, z is up, y is north. make_film comes back at once and works on; ask film_status how far it is. A minute of film can take hours. plugins and run_plugin list and run the user's installed plugins.";
 
 fn wrong(id: Value, code: i32, what: &str) -> Option<Value> {
     Some(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": what } }))
@@ -29,7 +29,7 @@ impl Server {
 
     fn call(&self, name: &str, args: Value) -> Result<Vec<Value>> {
         match name {
-            "open_model" | "render_picture" | "make_film" | "film_status" | "stop_film" => {
+            "open_model" | "scene_info" | "plugins" | "run_plugin" | "render_picture" | "make_film" | "film_status" | "stop_film" => {
                 let mut args = args;
                 if name == "render_picture" {
                     // (an assistant is shown the picture, unless it says not)
@@ -39,12 +39,13 @@ impl Server {
                 }
                 let mut said = self.session.run(commands::named(name, args)?)?;
                 Ok(match name {
-                    "open_model" => vec![text(&serde_json::to_string_pretty(&said)?)],
+                    "open_model" | "scene_info" | "plugins" => vec![text(&serde_json::to_string_pretty(&said)?)],
                     "render_picture" => {
                         let image = said.as_object_mut().and_then(|o| o.remove("image"));
                         std::iter::once(text(said["message"].as_str().unwrap_or_default())).chain(image).collect()
                     }
                     "make_film" => vec![text(said["message"].as_str().unwrap_or_default())],
+                    "run_plugin" => vec![text(&serde_json::to_string_pretty(&said)?)],
                     _ => vec![text(&status(said)?)],
                 })
             }
@@ -122,7 +123,7 @@ fn tools() -> Value {
 const LONGEST_LINE: u64 = 4 << 20;
 
 /// The next message; Some(None) for one that's too long, which is passed over without being kept.
-fn line(from: &mut impl BufRead) -> Result<Option<Option<String>>> {
+pub fn line(from: &mut impl BufRead) -> Result<Option<Option<String>>> {
     let mut l = Vec::new();
     if from.by_ref().take(LONGEST_LINE).read_until(b'\n', &mut l)? == 0 {
         return Ok(None);
@@ -182,7 +183,7 @@ mod tests {
         assert!(ask(&s, "ping", json!({}))["result"] == json!({}));
         let list = ask(&s, "tools/list", json!({}));
         let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(names, ["open_model", "render_picture", "make_film", "film_status", "stop_film", "run"]);
+        assert_eq!(names, ["open_model", "scene_info", "render_picture", "make_film", "film_status", "stop_film", "plugins", "run_plugin", "run"]);
         assert!(call(&s, "nothing", json!({})).0 && !call(&s, "film_status", json!({})).0);
         assert_eq!([base64(b"M"), base64(b"Ma"), base64(b"Man")], ["TQ==", "TWE=", "TWFu"]);
     }

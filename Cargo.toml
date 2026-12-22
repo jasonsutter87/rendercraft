@@ -25,6 +25,9 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 sha2 = "0.10"
 minisign-verify = "0.2"
 gif = "0.14"
+# runs plugins' JavaScript (QuickJS: MIT, a C library built by cargo, with ready-made bindings for macOS, Windows and Linux). Nothing
+# beyond the language is switched on: no module loader, so a script has no files, network or processes to reach.
+rquickjs = { version = "0.15", default-features = false, features = ["disable-assertions"] }
 # The .mp4 encoders (AV1 built in, H.264 the OS's own way). A separate crate on purpose: rav1e's
 # generated code crashes rustc on windows-msvc when it shares this crate's codegen units.
 rendercraft-codec = { path = "codec" }
