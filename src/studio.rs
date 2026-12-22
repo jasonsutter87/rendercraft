@@ -331,7 +331,8 @@ impl Take {
 
     fn at(&self, t: f32, all: &[u64]) -> Frame {
         // (a coat isn't part of a film's keyframes; the model keeps the one it's wearing all the way through)
-        let coats = self.setup.coats.clone();
+        let mut coats = self.setup.coats.clone();
+        coats.props = coats.props.at_time(t);
         let setup = Setup { coats: coats.clone(), ..self.film.light_at(t, all).unwrap_or_else(|| self.setup.clone()) };
         let plain = Setup { coats, ..self.film.plain_at(t, all).unwrap_or_else(|| Setup { dials: Dials::default(), haze: 0.0, ..self.setup.clone() }) };
         Frame { camera: self.film.camera_at(t).unwrap_or_else(|| self.camera.clone()), setup, plain }

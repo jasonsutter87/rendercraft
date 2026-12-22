@@ -31,7 +31,23 @@ pub struct Prop {
     /// 1 is as big as it is
     #[serde(default = "one")]
     pub scale: f32,
+    /// where it walks in a film, one place after the other, from where it stands (only those that can: `Entry::walks`)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub walk: Vec<Vec3>,
+    /// how fast (metres a second)
+    #[serde(default = "pace")]
+    pub pace: f32,
 }
+
+/// An easy walk, and how slow and how fast one can be.
+fn pace() -> f32 {
+    1.3
+}
+pub const PACES: std::ops::RangeInclusive<f32> = 0.3..=3.0;
+/// The most places one can walk to.
+pub const MOST_STEPS: usize = 100;
+/// How many poses there are in a whole loop of a walk (two steps).
+const POSES: f32 = 24.0;
 
 fn one() -> f32 {
     1.0
@@ -59,6 +75,11 @@ pub struct Lawn {
 pub struct Props {
     pub set: Vec<Prop>,
     pub lawns: Vec<Lawn>,
+    /// how much the plants move in a film, 0 (not at all) to 1
+    pub breeze: f32,
+    /// in a film: how far into it this is (seconds). Not kept.
+    #[serde(skip)]
+    pub now: Option<f32>,
 }
 
 /// Lawns, and what grew in them.
@@ -71,9 +92,9 @@ fn place(v: Vec3) -> bool {
 impl Props {
     /// Could a person have meant all of it? (A kind that isn't known is kept, not drawn: a later version may have made it.)
     pub fn sane(&self) -> bool {
-        let prop = |p: &Prop| p.kind.len() <= 100 && place(p.at) && usual(p.turn) && SIZES.contains(&p.scale);
+        let prop = |p: &Prop| p.kind.len() <= 100 && place(p.at) && usual(p.turn) && SIZES.contains(&p.scale) && p.walk.len() <= MOST_STEPS && p.walk.iter().all(|w| place(*w)) && PACES.contains(&p.pace);
         let lawn = |l: &Lawn| place(l.from) && place(l.to) && [l.thick, l.plants].iter().all(|v| (0.0..=1.0).contains(v)) && (0.1..=10.0).contains(&l.tall);
-        self.set.len() <= MOST_PROPS && self.lawns.len() <= MOST_LAWNS && self.set.iter().all(prop) && self.lawns.iter().all(lawn)
+        (0.0..=1.0).contains(&self.breeze) && self.set.len() <= MOST_PROPS && self.lawns.len() <= MOST_LAWNS && self.set.iter().all(prop) && self.lawns.iter().all(lawn)
     }
 
     /// Everything there is to draw, in this scene.
@@ -84,12 +105,49 @@ impl Props {
 
     /// The same, each with which it's of: the things in their order, then the lawns (each with all that grows in it).
     pub fn each(&self, s: &Scene) -> Vec<(u32, Copy)> {
-        self.things().into_iter().chain(self.grown(s)).collect()
+        let mut grown = self.grown(s);
+        self.sway(grown.iter_mut().map(|c| &mut c.1));
+        self.things().into_iter().chain(grown).collect()
+    }
+
+    /// Does any of it move in a film?
+    pub fn moves(&self) -> bool {
+        self.set.iter().any(Prop::walks) || self.breeze > 0.0 && (!self.lawns.is_empty() || self.set.iter().any(Prop::grows))
+    }
+
+    /// The same, as it is this far into a film.
+    pub fn at_time(&self, t: f32) -> Props {
+        Props { now: self.moves().then_some(t), ..self.clone() }
+    }
+
+    /// Leans what grows in a lawn with the breeze, which goes over it in waves.
+    fn sway<'a>(&self, all: impl Iterator<Item = &'a mut Copy>) {
+        if let Some(t) = self.now.filter(|_| self.breeze > 0.0) {
+            all.for_each(|c| c.at = leant(c.at, self.breeze, t, 0.35, 5.5));
+        }
     }
 
     fn things(&self) -> Vec<(u32, Copy)> {
-        let one = |(i, p): (usize, &Prop)| Some((i as u32, Copy { shape: shape(&p.kind)?, at: p.stands(), tint: Vec3::ONE }));
+        let one = |(i, p): (usize, &Prop)| self.thing(p).map(|c| (i as u32, c));
         self.set.iter().enumerate().filter_map(one).collect()
+    }
+
+    /// One of the things, as it is now.
+    fn thing(&self, p: &Prop) -> Option<Copy> {
+        let mut c = Copy { shape: shape(&p.kind)?, at: p.stands(), tint: Vec3::ONE };
+        let Some(t) = self.now else { return Some(c) };
+        if p.walks() {
+            let (at, pose) = p.walked(t);
+            c.at = at;
+            if let Some(n) = pose {
+                c.shape = made(&format!("{} walking {n}", p.kind), || shapes::walking(&p.kind, n as f32 / POSES))?.whole.clone();
+            }
+        } else if p.grows() && self.breeze > 0.0 {
+            // (a big one gives less, and slower)
+            let tall = c.extent().1.z - p.at.z;
+            c.at = leant(c.at, self.breeze, t, 0.1 / tall.max(1.0).sqrt() * 0.6, 4.0 / tall.max(1.0).sqrt());
+        }
+        Some(c)
     }
 
     fn grown(&self, s: &Scene) -> Vec<(u32, Copy)> {
@@ -103,14 +161,16 @@ impl Props {
         if last.0 != self.lawns {
             *last = (self.lawns.clone(), self.grown(s).into_iter().map(|c| c.1).collect());
         }
-        self.things().into_iter().map(|c| c.1).chain(last.1.iter().cloned()).collect()
+        let mut grown = last.1.clone();
+        self.sway(grown.iter_mut());
+        self.things().into_iter().map(|c| c.1).chain(grown).collect()
     }
 }
 
 impl Props {
     /// The nearest of the things (not the grass) a ray meets: how far, and which.
     pub fn hit(&self, o: Vec3, d: Vec3) -> Option<(f32, usize)> {
-        let (which, all): (Vec<usize>, Vec<Copy>) = self.set.iter().enumerate().filter_map(|(i, p)| Some((i, Copy { shape: shape(&p.kind)?, at: p.stands(), tint: Vec3::ONE }))).unzip();
+        let (which, all): (Vec<usize>, Vec<Copy>) = self.set.iter().enumerate().filter_map(|(i, p)| Some((i, self.thing(p)?))).unzip();
         placed::hit(&all, o, d).map(|h| (h.0, which[h.2]))
     }
 
@@ -122,7 +182,7 @@ impl Props {
                 break;
             }
             let Some(m) = made(&p.kind, || shapes::make(&p.kind)) else { continue };
-            let at = p.stands();
+            let at = self.now.filter(|_| p.walks()).map_or_else(|| p.stands(), |t| p.walked(t).0);
             out.extend(m.rough.iter().map(|(t, c)| (t.map(|v| at.transform_point3(v)), *c)));
         }
         for l in &self.lawns {
@@ -141,13 +201,68 @@ const MOST_STAND_INS: usize = 600_000;
 
 impl Prop {
     pub fn new(kind: &str, at: Vec3) -> Prop {
-        Prop { kind: kind.into(), at, turn: 0.0, scale: 1.0 }
+        Prop { kind: kind.into(), at, turn: 0.0, scale: 1.0, walk: vec![], pace: pace() }
+    }
+
+    fn entry(&self) -> Option<&'static shapes::Entry> {
+        shapes::LIBRARY.iter().find(|e| e.id == self.kind)
+    }
+
+    /// Can it walk?
+    pub fn can_walk(&self) -> bool {
+        self.entry().is_some_and(|e| e.walks)
+    }
+
+    /// Has it somewhere to walk to?
+    pub fn walks(&self) -> bool {
+        !self.walk.is_empty() && self.can_walk()
+    }
+
+    pub fn grows(&self) -> bool {
+        self.entry().is_some_and(|e| e.group == shapes::Group::Plants)
+    }
+
+    /// Where it is this long into its walk, and which of the poses it's in (None: it's there, and stands).
+    fn walked(&self, t: f32) -> (Affine3A, Option<u32>) {
+        let way: Vec<Vec3> = std::iter::once(self.at).chain(self.walk.iter().copied()).collect();
+        let all: f32 = way.windows(2).map(|w| w[0].distance(w[1])).sum();
+        let along = |mut d: f32| {
+            for w in way.windows(2) {
+                let len = w[0].distance(w[1]);
+                if d <= len {
+                    return w[0].lerp(w[1], (d / len.max(1e-6)).max(0.0));
+                }
+                d -= len;
+            }
+            way[way.len() - 1]
+        };
+        let gone = self.pace * t.max(0.0);
+        let d = gone.min(all);
+        // (facing from a little behind to a little ahead, so that it comes round a corner and doesn't snap)
+        let round = 0.35_f32.min(all * 0.5);
+        let to = (along((d + round).min(all)) - along((d - round).max(0.0))).truncate();
+        let turn = if to.length() > 1e-4 { to.x.atan2(-to.y) } else { self.turn.to_radians() };
+        let at = Affine3A::from_scale_rotation_translation(Vec3::splat(self.scale), Quat::from_rotation_z(turn), along(d));
+        // (a small one takes smaller steps)
+        let pose = (d / (shapes::STRIDE * self.scale)).fract() * POSES;
+        (at, (gone < all).then_some(pose.round() as u32 % POSES as u32))
     }
 
     /// From its own space to the world.
     pub fn stands(&self) -> Affine3A {
         Affine3A::from_scale_rotation_translation(Vec3::splat(self.scale), Quat::from_rotation_z(self.turn.to_radians()), self.at)
     }
+}
+
+/// Pushed over by a breeze, by up to `most` of its height, `speed` how fast it comes and goes (radians a second): its foot
+/// stays where it is.
+fn leant(at: Affine3A, breeze: f32, t: f32, most: f32, speed: f32) -> Affine3A {
+    let foot = Vec3::from(at.translation);
+    let phase = speed * t - (foot.x + 0.4 * foot.y) * 0.8;
+    // (two waves that don't keep step, so it isn't a pendulum)
+    let by = breeze * most * (0.35 + 0.45 * phase.sin() + 0.2 * (phase * 1.73 + foot.y).sin());
+    let lean = glam::Mat3::from_cols(Vec3::X, Vec3::Y, Vec3::new(by, by * 0.4, 1.0));
+    Affine3A { matrix3: glam::Mat3A::from(lean) * at.matrix3, translation: at.translation }
 }
 
 /// A number from 0 to 1 that is always the same for the same place in a lawn.
@@ -276,7 +391,7 @@ mod tests {
         // the same every time, and sound
         assert!(all.iter().zip(l.copies(&s)).all(|(a, b)| a.at == b.at && a.tint == b.tint && a.sound()));
         // kept from one time to the next, and grown anew when the lawn is another
-        let (mut props, mut kept) = (Props { set: vec![Prop::new("rug", Vec3::ZERO)], lawns: vec![l.clone()] }, Grown::default());
+        let (mut props, mut kept) = (Props { set: vec![Prop::new("rug", Vec3::ZERO)], lawns: vec![l.clone()], ..Default::default() }, Grown::default());
         assert!(props.copies_after(&s, &mut kept).len() == all.len() + 1);
         props.set.clear();
         assert!(props.copies_after(&s, &mut kept).len() == all.len());
@@ -319,5 +434,35 @@ mod tests {
         assert!(i == 1 && (3.5..5.5).contains(&t), "{t}");
         assert_eq!(props.copies(&room()).len(), 1);
         assert!(!props.stand_ins().is_empty());
+    }
+
+    #[test]
+    fn a_person_walks_along_and_then_stands() {
+        let walker = Prop { walk: vec![Vec3::new(4.0, 0.0, 0.0), Vec3::new(4.0, 3.0, 0.0)], pace: 1.0, ..Prop::new("person-man", Vec3::ZERO) };
+        let at = |t: f32| Vec3::from(walker.walked(t).0.translation);
+        assert!(at(0.0).length() < 1e-5 && at(2.0).distance(Vec3::X * 2.0) < 1e-4 && at(5.0).distance(Vec3::new(4.0, 1.0, 0.0)) < 1e-4);
+        assert!(at(60.0).distance(Vec3::new(4.0, 3.0, 0.0)) < 1e-4 && walker.walked(60.0).1.is_none() && walker.walked(3.0).1.is_some());
+        // its front is where it's going, and it doesn't snap round the corner
+        let front = |t: f32| walker.walked(t).0.transform_vector3(-Vec3::Y);
+        assert!(front(1.0).distance(Vec3::X) < 1e-4 && front(6.0).distance(Vec3::Y) < 1e-4);
+        assert!((0..70).all(|i| front(i as f32 * 0.1).dot(front(i as f32 * 0.1 + 0.05)) > 0.95));
+        // a picture shows it standing; a film, walking
+        let still = Props { set: vec![walker], ..Default::default() };
+        assert!(still.moves() && still.now.is_none());
+        let walking = still.at_time(1.0);
+        assert!(!Arc::ptr_eq(&still.things()[0].1.shape, &walking.things()[0].1.shape) && walking != still);
+        // a sofa doesn't walk, whatever a file says
+        assert!(!Props { set: vec![Prop { walk: vec![Vec3::ONE], ..Prop::new("sofa", Vec3::ZERO) }], ..Default::default() }.moves());
+    }
+
+    #[test]
+    fn plants_lean_in_a_breeze_and_keep_their_feet() {
+        let p = Props { set: vec![Prop::new("shrub", Vec3::new(2.0, 1.0, 0.5)), Prop::new("sofa", Vec3::ZERO)], breeze: 1.0, ..Default::default() };
+        let (a, b, still) = (p.at_time(0.0).things(), p.at_time(0.7).things(), p.things());
+        assert!(a[0].1.at.matrix3 != b[0].1.at.matrix3 && a[1].1.at == still[1].1.at && b[0].1.sound());
+        assert!(a[0].1.at.translation == still[0].1.at.translation);
+        let top = Vec3::Z;
+        assert!((0..100).all(|i| p.at_time(i as f32 * 0.1).things()[0].1.at.transform_vector3(top).distance(top) < 0.2));
+        assert!(!Props { breeze: 0.0, ..p.clone() }.moves() && !Props { breeze: 2.0, ..p }.sane());
     }
 }
