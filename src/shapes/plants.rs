@@ -37,6 +37,8 @@ struct Level {
 
 struct Species {
     seed: u64,
+    /// how much longer the first three levels are than the table says
+    size: f32,
     levels: &'static [Level],
     /// the levels that carry leaves, and a leaf for each so many metres of them
     leaves_from: usize,
@@ -58,18 +60,18 @@ struct Species {
 }
 
 const BROADLEAF: Species = Species {
+    size: 1.5,
     seed: 1,
     levels: &[
-        Level { len: 3.2, radius: 0.24, kids: (4, 5), first: 0.85, angle: (28.0, 42.0), up: 0.3, wander: 0.10, sides: 12 },
-        Level { len: 3.6, radius: 0.12, kids: (4, 5), first: 0.2, angle: (30.0, 52.0), up: 0.18, wander: 0.14, sides: 8 },
-        Level { len: 2.1, radius: 0.055, kids: (4, 5), first: 0.2, angle: (35.0, 58.0), up: 0.08, wander: 0.16, sides: 6 },
-        Level { len: 1.2, radius: 0.024, kids: (3, 4), first: 0.15, angle: (35.0, 60.0), up: 0.0, wander: 0.2, sides: 4 },
-        Level { len: 0.65, radius: 0.010, kids: (3, 4), first: 0.15, angle: (35.0, 62.0), up: -0.05, wander: 0.22, sides: 3 },
-        Level { len: 0.38, radius: 0.0045, kids: (0, 0), first: 0.2, angle: (35.0, 60.0), up: -0.1, wander: 0.25, sides: 3 },
+        Level { len: 2.9, radius: 0.26, kids: (5, 6), first: 0.9, angle: (16.0, 34.0), up: 0.3, wander: 0.08, sides: 12 },
+        Level { len: 5.6, radius: 0.13, kids: (6, 7), first: 0.2, angle: (36.0, 58.0), up: 0.2, wander: 0.12, sides: 8 },
+        Level { len: 3.4, radius: 0.06, kids: (5, 6), first: 0.15, angle: (36.0, 60.0), up: 0.12, wander: 0.15, sides: 5 },
+        Level { len: 2.0, radius: 0.026, kids: (6, 7), first: 0.1, angle: (38.0, 65.0), up: 0.05, wander: 0.2, sides: 4 },
+        Level { len: 1.5, radius: 0.011, kids: (0, 0), first: 0.12, angle: (38.0, 65.0), up: -0.02, wander: 0.24, sides: 3 },
     ],
-    leaves_from: 4,
-    spacing: 0.052,
-    leaf: Kind { len: 0.115, wide: 0.62, stations: 2, droop: 0.28, widest: 0.38 },
+    leaves_from: 3,
+    spacing: 0.017,
+    leaf: Kind { len: 0.2, wide: 0.7, stations: 1, droop: 0.28, widest: 0.38 },
     gloss: (0.5, 0.35),
     veins: 0.9,
     greens: [Vec3::new(0.035, 0.115, 0.018), Vec3::new(0.05, 0.14, 0.02), Vec3::new(0.075, 0.15, 0.022)],
@@ -81,16 +83,17 @@ const BROADLEAF: Species = Species {
 };
 
 const BIRCH: Species = Species {
+    size: 1.2,
     seed: 2,
     levels: &[
-        Level { len: 5.5, radius: 0.105, kids: (7, 9), first: 0.35, angle: (25.0, 40.0), up: 0.22, wander: 0.05, sides: 10 },
-        Level { len: 2.6, radius: 0.034, kids: (4, 5), first: 0.2, angle: (30.0, 48.0), up: 0.1, wander: 0.12, sides: 6 },
-        Level { len: 1.7, radius: 0.014, kids: (3, 4), first: 0.15, angle: (30.0, 55.0), up: -0.12, wander: 0.15, sides: 4 },
-        Level { len: 1.1, radius: 0.006, kids: (3, 4), first: 0.15, angle: (30.0, 60.0), up: -0.35, wander: 0.2, sides: 3 },
-        Level { len: 0.75, radius: 0.0032, kids: (0, 0), first: 0.2, angle: (30.0, 60.0), up: -0.6, wander: 0.2, sides: 3 },
+        Level { len: 5.5, radius: 0.105, kids: (9, 11), first: 0.3, angle: (25.0, 40.0), up: 0.22, wander: 0.05, sides: 10 },
+        Level { len: 2.8, radius: 0.034, kids: (5, 6), first: 0.2, angle: (30.0, 48.0), up: 0.1, wander: 0.12, sides: 6 },
+        Level { len: 1.9, radius: 0.014, kids: (4, 5), first: 0.15, angle: (30.0, 55.0), up: -0.12, wander: 0.15, sides: 4 },
+        Level { len: 1.3, radius: 0.006, kids: (4, 5), first: 0.15, angle: (30.0, 60.0), up: -0.35, wander: 0.2, sides: 3 },
+        Level { len: 0.9, radius: 0.0032, kids: (0, 0), first: 0.2, angle: (30.0, 60.0), up: -0.6, wander: 0.2, sides: 3 },
     ],
     leaves_from: 2,
-    spacing: 0.06,
+    spacing: 0.055,
     leaf: Kind { len: 0.062, wide: 0.7, stations: 1, droop: 0.2, widest: 0.3 },
     gloss: (0.55, 0.3),
     veins: 0.6,
@@ -103,6 +106,7 @@ const BIRCH: Species = Species {
 };
 
 const OLIVE: Species = Species {
+    size: 1.7,
     seed: 3,
     levels: &[
         Level { len: 1.5, radius: 0.2, kids: (3, 4), first: 0.55, angle: (22.0, 40.0), up: 0.25, wander: 0.3, sides: 12 },
@@ -126,6 +130,7 @@ const OLIVE: Species = Species {
 };
 
 const SHRUB: Species = Species {
+    size: 1.25,
     seed: 4,
     levels: &[
         Level { len: 0.75, radius: 0.012, kids: (3, 4), first: 0.25, angle: (25.0, 45.0), up: 0.35, wander: 0.14, sides: 4 },
@@ -134,8 +139,8 @@ const SHRUB: Species = Species {
         Level { len: 0.2, radius: 0.002, kids: (0, 0), first: 0.2, angle: (30.0, 60.0), up: 0.0, wander: 0.2, sides: 3 },
     ],
     leaves_from: 1,
-    spacing: 0.045,
-    leaf: Kind { len: 0.055, wide: 0.55, stations: 2, droop: 0.22, widest: 0.4 },
+    spacing: 0.058,
+    leaf: Kind { len: 0.06, wide: 0.55, stations: 2, droop: 0.22, widest: 0.4 },
     gloss: (0.35, 0.3),
     veins: 0.7,
     greens: [Vec3::new(0.022, 0.085, 0.02), Vec3::new(0.03, 0.105, 0.024), Vec3::new(0.045, 0.12, 0.03)],
@@ -154,15 +159,16 @@ struct Grower<'a> {
     leaves: Vec<(Vec3, u32)>,
     /// how many triangles the trunk and big limbs took
     wood: usize,
+    wood_total: usize,
 }
 
 const LEAF_COLOURS: u32 = 6;
 
 fn grow(sp: &'static Species, seed: u64) -> Shape {
-    let mut g = Grower { sp, b: Builder::default(), rng: Rng::new(seed * 7919 + sp.seed), leaves: vec![], wood: 0 };
+    let mut g = Grower { sp, b: Builder::default(), rng: Rng::new(seed * 7919 + sp.seed), leaves: vec![], wood: 0, wood_total: 0 };
     if sp.levels[0].radius < 0.02 {
         // a shrub: many stems from one root
-        for i in 0..22 {
+        for i in 0..18 {
             let a = i as f32 * 2.399963 + g.rng.range(-0.3, 0.3);
             let tilt = g.rng.range(0.12, 0.65);
             let dir = Vec3::new(a.cos() * tilt.sin(), a.sin() * tilt.sin(), tilt.cos());
@@ -184,9 +190,9 @@ impl Grower<'_> {
     /// than the branch it grows from.
     fn branch(&mut self, at: Vec3, dir: Vec3, depth: usize, scale: f32, thickest: f32) {
         let lv = &self.sp.levels[depth];
-        let len = lv.len * scale * self.rng.range(0.82, 1.15);
+        let len = lv.len * if depth < 3 { self.sp.size } else { 1.0 } * scale * self.rng.range(0.82, 1.15);
         let r0 = (lv.radius * scale.sqrt()).min(thickest);
-        let n = ((len / (0.28 + 0.5 * lv.radius.sqrt())).ceil() as usize).clamp(3, 14);
+        let n = if depth >= 4 { 2 } else { ((len / (0.45 + 0.9 * lv.radius.sqrt())).ceil() as usize).clamp(3, 12) };
         let mut pts = vec![at];
         let mut d = dir;
         let mut axis_twist = self.rng.range(0.0, std::f32::consts::TAU);
@@ -199,7 +205,8 @@ impl Grower<'_> {
             d = (d + w + Vec3::Z * lv.up * 0.5).normalize();
             // (a trunk's rings are closer at its foot, where it flares)
             let at = |i: usize| if depth == 0 { (i as f32 / n as f32).powf(1.4) } else { i as f32 / n as f32 };
-            pts.push(pts[i] + d * len * (at(i + 1) - at(i)));
+            let next = pts[i] + d * len * (at(i + 1) - at(i));
+            pts.push(next.max(Vec3::new(f32::MIN, f32::MIN, 0.0)));
         }
         let taper = |t: f32| 1.0 - 0.62 * t;
         let flare = |p: Vec3| if depth == 0 { 1.0 + self.sp.flare * (-p.z / 0.35).exp() } else { 1.0 };
@@ -207,10 +214,11 @@ impl Grower<'_> {
         let (bark, twig) = (0u32, 1u32);
         let across = ((std::f32::consts::TAU * r0 / 0.5).round()).max(1.0);
         let before = self.b.len();
-        self.b.tube(&pts, &radii, lv.sides, if depth <= 1 { bark } else { twig }, (across, 1.0 / 0.9), true);
+        self.b.tube(&pts, &radii, lv.sides, if depth <= 1 { bark } else { twig }, (across, 1.0 / 0.9), depth < 4);
         if depth <= 1 {
             self.wood += self.b.len() - before;
         }
+        self.wood_total += self.b.len() - before;
         let mut golden = self.rng.range(0.0, std::f32::consts::TAU);
         // children
         let kids = if lv.kids.1 > 0 { lv.kids.0 + self.rng.below(lv.kids.1 - lv.kids.0 + 1) } else { 0 };
@@ -272,7 +280,10 @@ impl Grower<'_> {
         self.leaves.push((p + along * sp.leaf.len * 0.5, m));
     }
 
-    fn finish(self) -> Shape {
+    fn finish(mut self) -> Shape {
+        if std::env::var("SHAPES_DEBUG").is_ok() {
+            eprintln!("{}: wood {} leaves {} tris {}", self.sp.seed, self.wood_total, self.leaves.len(), self.b.len());
+        }
         let sp = self.sp;
         let mut pictures: Vec<Picture> = vec![if sp.pale { textures::birch() } else { textures::bark() }, textures::leaf(sp.veins)];
         let avg = |p: &Picture| p.px.iter().map(|c| c.x).sum::<f32>() / p.px.len() as f32;
@@ -293,13 +304,18 @@ impl Grower<'_> {
         // the stand-in: trunk and big limbs, and the crown as a few soft lumps
         let wood = &self.b.tris[..self.wood.min(self.b.tris.len())];
         let mut rough = cluster(wood, &vec![sp.bark; wood.len()], 140);
-        crown(&mut rough, &self.leaves, &mats, &pictures);
+        let seen: Vec<Vec3> = mats.iter().map(|m| seen_colour(m, &pictures)).collect();
+        crown(&mut rough, &self.leaves, &seen);
+        // (a flared trunk's rings are tipped, and the lowest dips into the ground)
+        for p in self.b.tris.iter_mut().flatten() {
+            p.z = p.z.max(0.0);
+        }
         self.b.into_shape(mats, pictures, rough)
     }
 }
 
 /// The crown as ellipsoids: leaves are gathered into cells of a grid, each cell drawn as a lump the size of its leaves.
-fn crown(into: &mut Vec<([Vec3; 3], Vec3)>, leaves: &[(Vec3, u32)], mats: &[Mat], pictures: &[Picture]) {
+fn crown(into: &mut Vec<([Vec3; 3], Vec3)>, leaves: &[(Vec3, u32)], seen: &[Vec3]) {
     if leaves.is_empty() {
         return;
     }
@@ -312,7 +328,7 @@ fn crown(into: &mut Vec<([Vec3; 3], Vec3)>, leaves: &[(Vec3, u32)], mats: &[Mat]
         c.0 += *p;
         c.1 += *p * *p;
         c.3 += 1.0;
-        c.4 += seen_colour(&mats[*m as usize], pictures);
+        c.4 += seen[*m as usize];
     }
     let mut lumps: Vec<(Vec3, Vec3, Vec3, f32)> = cells.into_values().filter(|c| c.3 >= 6.0).map(|c| {
         let mean = c.0 / c.3;

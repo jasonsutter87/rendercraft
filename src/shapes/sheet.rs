@@ -97,7 +97,7 @@ pub fn portrait(card: &Card, s: &Shape, size: u32, samples: u32, ground: Vec3) -
     let scene = scene_of(&[(s, Vec3::ZERO, 0.0)], ground);
     let view = |yaw: f32, rise: f32, light: &Light| {
         let d = Vec3::new(yaw.sin(), -yaw.cos(), rise).normalize();
-        let cam = camera(mid + d * r * 3.0, mid, 30.0);
+        let cam = camera(mid + d * r * 4.2, mid, 30.0);
         draw(card, &scene, &cam, light, [size, size], samples)
     };
     join(&[view(0.6, 0.25, &sun()), view(2.2, 0.25, &sun()), view(-0.9, 0.2, &overcast()), view(0.0, 0.05, &sun())])

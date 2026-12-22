@@ -102,6 +102,8 @@ struct Pose {
     /// lean of the top half, and how the shoulders are turned (radians)
     lean: f32,
     turn: f32,
+    /// how much shorter the trunk is than standing (sat down it folds a little)
+    squash: f32,
     sitting: bool,
 }
 
@@ -118,7 +120,7 @@ impl Frame {
     fn of(b: &Build) -> Frame {
         let ankle = 0.085;
         let hip_z = ankle + 0.845 * b.leg;
-        let top = hip_z + 0.57 + 0.145 * b.head + 0.118 * b.head;
+        let top = hip_z + 0.6 + 0.145 * b.head + 0.118 * b.head;
         let k = b.height / top;
         let leg = hip_z - ankle;
         Frame { k, ankle: ankle * k, hip_z: hip_z * k, thigh: leg * 0.515 * k, shin: leg * 0.485 * k }
@@ -128,17 +130,22 @@ impl Frame {
 fn standing(b: &Build, f: &Frame) -> Pose {
     let k = f.k;
     let arm = |s: f32| {
-        let shoulder = Vec3::new(s * b.shoulder * k, 0.0, f.hip_z + 0.52 * k);
-        let elbow = shoulder + Vec3::new(s * 0.02 * k, 0.015 * k, -0.30 * k);
-        let wrist = elbow + Vec3::new(s * 0.015 * k, -0.03 * k, -0.26 * k);
+        let shoulder = Vec3::new(s * b.shoulder * 0.85 * k, 0.0, f.hip_z + 0.47 * k);
+        // (the elbow a little bent, the hand coming forward in front of the thigh)
+        let elbow = shoulder + Vec3::new(s * 0.025 * k, 0.02 * k, -0.285 * k);
+        let wrist = elbow + Vec3::new(s * 0.0 * k, -0.1 * k, -0.235 * k);
         (shoulder, elbow, wrist)
     };
     let (l, r) = (arm(1.0), arm(-1.0));
     let hx = b.hips.0 * 0.5 * k;
     let leg = |s: f32| (Vec3::new(s * hx, 0.0, f.hip_z), Vec3::new(s * hx * 1.04, -0.01 * k, f.ankle + f.shin), Vec3::new(s * hx * 1.08, 0.0, f.ankle));
-    let (hl, hr) = (leg(1.0), leg(-1.0));
+    let (hl, mut hr) = (leg(1.0), leg(-1.0));
+    // a little weight on the left leg: the right knee eases forward and its foot steps out
+    hr.0.z -= 0.008 * k;
+    hr.1.y -= 0.03 * k;
+    hr.2 += Vec3::new(-0.03 * k, -0.025 * k, 0.0);
     let out = |s: f32| Vec3::new(s * 0.14, -1.0, 0.0).normalize();
-    Pose { pelvis: Vec3::new(0.0, 0.0, f.hip_z), hip: [hl.0, hr.0], knee: [hl.1, hr.1], ankle: [hl.2, hr.2], toe: [out(1.0), out(-1.0)], pitch: [0.0; 2], shoulder: [l.0, r.0], elbow: [l.1, r.1], wrist: [l.2, r.2], lean: 0.0, turn: 0.0, sitting: false }
+    Pose { pelvis: Vec3::new(0.0, 0.0, f.hip_z), hip: [hl.0, hr.0], knee: [hl.1, hr.1], ankle: [hl.2, hr.2], toe: [out(1.0), out(-1.0)], pitch: [0.0; 2], shoulder: [l.0, r.0], elbow: [l.1, r.1], wrist: [l.2, r.2], lean: 0.0, turn: 0.0, squash: 1.0, sitting: false }
 }
 
 /// On a seat 0.45 m high, the middle of the hips over the origin.
@@ -158,12 +165,13 @@ fn sitting(b: &Build, f: &Frame) -> Pose {
         let fwd = (f.shin * f.shin - down * down).max(0.0).sqrt();
         p.ankle[i] = Vec3::new(s * hx * 1.16, p.knee[i].y - fwd * 0.6, f.ankle);
         p.toe[i] = Vec3::new(s * 0.1, -1.0, 0.0).normalize();
-        p.shoulder[i] -= Vec3::Z * drop;
-        p.elbow[i] = p.shoulder[i] + Vec3::new(s * 0.03 * k, -0.04 * k, -0.27 * k);
+        p.shoulder[i] -= Vec3::Z * (drop + 0.03 * k);
+        p.elbow[i] = p.shoulder[i] + Vec3::new(s * 0.03 * k, -0.04 * k, -0.25 * k);
         // hands rest on the thighs
         p.wrist[i] = Vec3::new(s * hx * 1.5, -0.24 * k, p.knee[i].z + 0.1 * k);
     }
     p.pelvis.z = hip_z;
+    p.squash = 0.94;
     p.sitting = true;
     p
 }
@@ -253,17 +261,18 @@ fn parts_of(b: &Build, f: &Frame, p: &Pose) -> Vec<Blend> {
     let limb = b.limb;
     let lean = Mat3::from_rotation_x(-p.lean);
     let twist = Mat3::from_rotation_z(p.turn);
-    let up = |h: f32| p.pelvis + lean * Vec3::new(0.0, 0.0, h * k);
+    let up = |h: f32| p.pelvis + lean * Vec3::new(0.0, 0.0, h * k * p.squash);
     // the trunk
     add(egg(p.pelvis + Vec3::Z * 0.02 * k, Mat3::IDENTITY, Vec3::new(b.hips.0, b.hips.1, 0.1) * k), BOTTOM, 0.05);
     add(egg(up(0.15), lean, Vec3::new(b.belly.0, b.belly.1, 0.17) * k), TOP, 0.06);
-    add(egg(up(0.37), lean * twist, Vec3::new(b.chest.0, b.chest.1, 0.2) * k), TOP, 0.07);
+    add(egg(up(0.33), lean * twist, Vec3::new(b.chest.0 * 0.95, b.chest.1, 0.17) * k), TOP, 0.07);
     let shoulders = up(0.5);
     for i in 0..2 {
         let side = if i == 0 { 1.0 } else { -1.0 };
         let (sh, el, wr) = (p.shoulder[i], p.elbow[i], p.wrist[i]);
-        add(rod(shoulders.lerp(sh, 0.4), sh, 0.06 * k * limb.max(0.9), 0.05 * k * limb), TOP, 0.05);
-        add(rod(sh, el, 0.05 * k * limb, 0.04 * k * limb), TOP, 0.04);
+        // (the shoulder slopes down from the neck)
+        add(rod(shoulders + Vec3::new(side * 0.035 * k, 0.0, 0.0), sh, 0.035 * k, 0.047 * k * limb), TOP, 0.05);
+        add(rod(sh, el, 0.047 * k * limb, 0.04 * k * limb), TOP, 0.04);
         add(rod(el, wr, 0.04 * k * limb, 0.027 * k * limb), if b.short_sleeves { SKIN } else { TOP }, 0.03);
         // the hand: a flat mitten, with a thumb
         let along = (wr - el).normalize();
@@ -273,7 +282,8 @@ fn parts_of(b: &Build, f: &Frame, p: &Pose) -> Vec<Blend> {
         // the leg
         let (hp, kn, an) = (p.hip[i], p.knee[i], p.ankle[i]);
         let dress = b.dress == Dress::Skirt;
-        add(rod(hp, kn, 0.09 * k * limb.max(0.95), 0.057 * k * limb), if dress { SKIN } else { BOTTOM }, 0.05);
+        let thick = if p.sitting { 1.12 } else { 1.0 };
+        add(rod(hp, kn, 0.09 * k * limb.max(0.95) * thick, 0.057 * k * limb * thick), if dress { SKIN } else { BOTTOM }, 0.05);
         add(rod(kn, an, 0.055 * k * limb, 0.034 * k * limb), if dress { SKIN } else { BOTTOM }, 0.04);
         // the shoe: heel, ball and toe, in the foot's own frame
         let fwd = (p.toe[i] * p.pitch[i].cos() + Vec3::Z * p.pitch[i].sin()).normalize();
@@ -293,9 +303,9 @@ fn parts_of(b: &Build, f: &Frame, p: &Pose) -> Vec<Blend> {
     }
     // the neck and head, the face without features, and hair
     let hs = b.head;
-    let head_c = up(0.57 + 0.145 * hs) + Vec3::new(0.0, -0.012 * k, 0.0);
+    let head_c = up(0.6 + 0.145 * hs) + Vec3::new(0.0, -0.012 * k, 0.0);
     let hz = 0.118 * hs * k;
-    add(rod(up(0.5), head_c - Vec3::Z * hz * 0.4, 0.052 * k * limb.max(0.9), 0.045 * k * limb.max(0.9)), SKIN, 0.04);
+    add(rod(up(0.49), head_c - Vec3::Z * hz * 0.5, 0.054 * k * limb.max(0.9), 0.046 * k * limb.max(0.9)), SKIN, 0.03);
     add(egg(head_c, lean, Vec3::new(0.078 * hs, 0.095 * hs, 0.118 * hs) * k), SKIN, 0.03);
     add(egg(head_c + lean * Vec3::new(0.0, -0.032, -0.062) * k * hs, Mat3::IDENTITY, Vec3::new(0.052, 0.06, 0.06) * k * hs), SKIN, 0.03);
     match b.hair {
@@ -322,7 +332,7 @@ fn colour_mats(b: &Build) -> Vec<Mat> {
 
 fn mesh_of(b: &Build, pose: &Pose, f: &Frame) -> Shape {
     let parts = parts_of(b, f, pose);
-    let h = (0.0165 * f.k).max(0.0095);
+    let h = (0.0172 * f.k).max(0.0098);
     let wide = f.k.max(0.8);
     let m = sdf::surface(&parts, Vec3::new(-0.55 * wide, -0.6 * wide, 0.0), Vec3::new(0.55 * wide, 0.45 * wide, b.height + 0.1), h);
     let mut out = Builder::default();

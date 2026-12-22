@@ -69,7 +69,8 @@ pub fn potted() -> Shape {
         mats.push(Mat { color: c / avg, rough: 0.3, through: 0.25, sheen: 0.05, picture: Some(0), ..Default::default() });
     }
     let pictures = vec![leaf_pic];
-    let colours: Vec<Vec3> = b.mat.iter().map(|m| seen_colour(&mats[*m as usize], &pictures)).collect();
+    let seen: Vec<Vec3> = mats.iter().map(|m| seen_colour(m, &pictures)).collect();
+    let colours: Vec<Vec3> = b.mat.iter().map(|m| seen[*m as usize]).collect();
     let mut rough = cluster(&b.tris, &colours, MOST_ROUGH);
     rough.truncate(MOST_ROUGH);
     b.into_shape(mats, pictures, rough)

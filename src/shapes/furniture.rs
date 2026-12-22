@@ -48,7 +48,8 @@ fn open(text: &str, name: &str, turns: u32) -> Option<Shape> {
     for n in &mut normals {
         *n = n.map(|n| n.normalize_or(Vec3::Z));
     }
-    let colours: Vec<Vec3> = mat.iter().map(|m| seen_colour(&scene.mats[*m as usize], &scene.pictures)).collect();
+    let seen: Vec<Vec3> = scene.mats.iter().map(|m| seen_colour(m, &scene.pictures)).collect();
+    let colours: Vec<Vec3> = mat.iter().map(|m| seen[*m as usize]).collect();
     let rough = cluster(&tris, &colours, MOST_ROUGH);
     Some(Shape { tris, normals, uv, mat, mats: scene.mats, pictures: scene.pictures, rough })
 }
