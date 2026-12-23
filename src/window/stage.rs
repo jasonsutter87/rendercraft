@@ -69,8 +69,10 @@ impl App {
         let look = Look { eye: lens.eye, fwd: lens.fwd, right: lens.right, up: lens.up, flat: lens.flat, cut: self.camera.cut.map_or([0.0, 0.0, 0.0, 1.0], |c| [c.toward.x, c.toward.y, c.toward.z, c.at]), day, lamps, lit: lit.take(sketch::LIT).collect() };
         let beside = {
             let mut kept = self.stand_ins.borrow_mut();
-            if kept.0 != self.coats.props {
-                *kept = (self.coats.props.clone(), Arc::new(sketch::plain(&self.coats.props.stand_ins())));
+            let now = self.coats_now().props;
+            if kept.0 != now {
+                let drawn = Arc::new(sketch::plain(&now.stand_ins()));
+                *kept = (now, drawn);
             }
             kept.1.clone()
         };
@@ -303,7 +305,7 @@ impl App {
         if !(about && (!settled || self.sketch)) {
             let size = if settled { full } else { full.map(|s| s.div_ceil(QUICK_SHRINK)) };
             let plain = if self.reel.on { self.reel.film.plain_at(self.reel.at, &self.fixtures()).map(|s| s.dials) } else { None }.unwrap_or_default();
-            let w = Wish { camera: camera.clone(), light: self.light(), lamps: self.dials.clone(), plain, coats: self.coats.clone(), post: self.post.clone(), ceiling: self.ceiling, gain: self.brighter.exp2(), size, dpi: None, samples: if settled { self.desk.live_samples } else { SAMPLES_ON_THE_MOVE }, seconds: self.live_seconds().filter(|_| settled), moving: !settled, save: None };
+            let w = Wish { camera: camera.clone(), light: self.light(), lamps: self.dials.clone(), plain, coats: self.coats_now(), post: self.post.clone(), ceiling: self.ceiling, gain: self.brighter.exp2(), size, dpi: None, samples: if settled { self.desk.live_samples } else { SAMPLES_ON_THE_MOVE }, seconds: self.live_seconds().filter(|_| settled), moving: !settled, save: None };
             let _ = self.ask.send(Ask::Draw(Box::new(w)));
             (self.asked, self.refining) = (Some(camera), settled.then_some(0.0));
         }

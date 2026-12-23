@@ -284,7 +284,15 @@ fn parts_of(b: &Build, f: &Frame, p: &Pose) -> Vec<Blend> {
         let (hp, kn, an) = (p.hip[i], p.knee[i], p.ankle[i]);
         let dress = b.dress == Dress::Skirt;
         let thick = if p.sitting { 1.12 } else { 1.0 };
-        add(rod(hp, kn, 0.09 * k * limb.max(0.95) * thick, 0.057 * k * limb * thick), if dress { SKIN } else { BOTTOM }, 0.05);
+        let (top, knee) = (0.09 * k * limb.max(0.95) * thick, 0.057 * k * limb * thick);
+        if dress && !p.sitting {
+            // (a stride pushes the skirt out in front: down to its hem the leg is under cloth)
+            let hem = hp.lerp(kn, 0.86);
+            add(rod(hp, hem, top, knee * 1.12), TOP, 0.05);
+            add(rod(hem, kn, knee, knee), SKIN, 0.02);
+        } else {
+            add(rod(hp, kn, top, knee), if dress { SKIN } else { BOTTOM }, 0.05);
+        }
         add(rod(kn, an, 0.055 * k * limb, 0.034 * k * limb), if dress { SKIN } else { BOTTOM }, 0.04);
         // the shoe: heel, ball and toe, in the foot's own frame
         let fwd = (p.toe[i] * p.pitch[i].cos() + Vec3::Z * p.pitch[i].sin()).normalize();

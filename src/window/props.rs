@@ -1,7 +1,7 @@
 //! The page of props: people, plants, furniture and grass, to put in the picture beside the model. Pick one here, click where
 //! it goes, and drag it about in the picture after that.
 
-use crate::props::{Lawn, Prop, MOST_LAWNS, MOST_PROPS, SIZES};
+use crate::props::{Lawn, Prop, MOST_LAWNS, MOST_PROPS, MOST_STEPS, PACES, SIZES};
 use crate::shapes::{self, Group};
 use crate::style::{self, button, hint, strong, WIDE};
 use crate::trace::Scene;
@@ -21,6 +21,8 @@ pub(super) enum PropClick {
     New(&'static str),
     /// moves this one there
     Move(usize),
+    /// the next place this one walks to
+    Walk(usize),
     /// this one is being dragged
     Drag(usize),
 }
@@ -39,6 +41,15 @@ pub(super) fn standing(s: &Scene, o: Vec3, d: Vec3) -> Option<Vec3> {
 }
 
 impl App {
+    /// The coats as they are now: at a moment of a video, people are on their way and plants lean.
+    pub(super) fn coats_now(&self) -> crate::trace::Coats {
+        let mut coats = self.coats.clone();
+        if self.reel.on {
+            coats.props = coats.props.at_time(self.reel.at);
+        }
+        coats
+    }
+
     fn props(&mut self) -> &mut crate::props::Props {
         &mut self.coats.props
     }
@@ -47,7 +58,7 @@ impl App {
     fn prop_at(&self, lens: &Lens, p: egui::Pos2) -> Option<usize> {
         let (o, d) = lens.ray_from(p);
         let wall = self.seen()?.bvh.hit(o, d).map_or(f32::MAX, |h| h.0);
-        self.coats.props.hit(o, d).filter(|h| h.0 < wall).map(|h| h.1)
+        self.coats_now().props.hit(o, d).filter(|h| h.0 < wall).map(|h| h.1)
     }
 
     /// Over the picture, on the Props page: puts one down, picks one, or drags one about. True if the pointer is busy with that,
@@ -60,7 +71,7 @@ impl App {
         let at = r.interact_pointer_pos().or(r.hover_pos());
         let to = |app: &App, p: egui::Pos2| { let (o, d) = lens.ray_from(p); standing(app.seen()?, o, d) };
         match self.prop_click.clone() {
-            PropClick::New(_) | PropClick::Move(_) => {
+            PropClick::New(_) | PropClick::Move(_) | PropClick::Walk(_) => {
                 if let Some(p) = r.hover_pos() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
                     if let Some(q) = to(self, p).and_then(|w| lens.shows(w)) {
@@ -81,6 +92,14 @@ impl App {
                             if let Some(p) = self.props().set.get_mut(i) {
                                 p.at = w;
                             }
+                        }
+                        PropClick::Walk(i) => {
+                            if let Some(p) = self.props().set.get_mut(i).filter(|p| p.walk.len() < MOST_STEPS) {
+                                p.walk.push(w);
+                            }
+                            // (and on to the next, until it's stopped)
+                            self.touch(false);
+                            return true;
                         }
                         _ => {}
                     }
@@ -131,6 +150,14 @@ impl App {
         let lens = Lens::of(&self.camera, space, self.taller(space));
         let wide = (0.35 * p.scale).max(0.15);
         let ring: Option<Vec<_>> = (0..32).map(|i| lens.shows(p.at + crate::sun::toward(i as f32 * 11.25, 0.0) * wide)).collect();
+        // and the way it walks
+        let way: Vec<_> = std::iter::once(p.at).chain(p.walk.iter().copied()).map(|w| lens.shows(w)).collect();
+        for w in way.windows(2) {
+            if let [Some(a), Some(b)] = w {
+                ui.painter().line_segment([*a, *b], Stroke::new(2.0, style::SUN));
+                ui.painter().circle_filled(*b, 4.5, style::SUN);
+            }
+        }
         if let Some(ring) = ring {
             ui.painter().add(egui::Shape::closed_line(ring, Stroke::new(2.5, style::SUN)));
         }
@@ -140,6 +167,7 @@ impl App {
         ui.set_width(WIDE);
         ui.add_space(6.0);
         match self.prop_click {
+            PropClick::Walk(_) => hint(ui, "Click in the picture where to walk, one place after the other. Esc when done."),
             PropClick::New(_) | PropClick::Move(_) => hint(ui, "Click in the picture where it goes. Esc stops."),
             _ => hint(ui, "Pick something, then click where it goes. Drag it in the picture to move it."),
         }
@@ -162,6 +190,12 @@ impl App {
         }
         self.placed_list(ui);
         self.lawn_list(ui);
+        if !self.coats.props.lawns.is_empty() || self.coats.props.set.iter().any(Prop::grows) {
+            ui.add_space(12.0);
+            if slider(ui, "Breeze in the video", &mut self.coats.props.breeze, 0.0..=1.0, 0.05, |v| if v == 0.0 { "None".into() } else { format!("{:.0}%", v * 100.0) }) {
+                self.touch(true);
+            }
+        }
     }
 
     /// Those that were put down, and how the one that's picked is set.
@@ -201,10 +235,33 @@ impl App {
             }
             if button(ui, None, "Remove", false, None).clicked() {
                 self.props().set.remove(i);
-                self.prop = None;
+                (self.prop, self.prop_click) = (None, PropClick::Pick);
                 self.touch(false);
             }
         });
+        if self.coats.props.set.get(i).is_some_and(Prop::can_walk) {
+            self.walk_of(ui, i);
+        }
+    }
+
+    /// Where a person walks in a video, and how fast.
+    fn walk_of(&mut self, ui: &mut egui::Ui, i: usize) {
+        let (at_it, some) = (self.prop_click == PropClick::Walk(i), !self.coats.props.set[i].walk.is_empty());
+        ui.add_space(4.0);
+        let name = if at_it { "Done" } else if some { "Walk further" } else { "Walk in the video" };
+        if style::says(button(ui, None, name, false, Some(WIDE)), "Click the places to walk to. A picture shows them standing where they start.").clicked() {
+            self.prop_click = if at_it { PropClick::Pick } else { PropClick::Walk(i) };
+        }
+        if some {
+            if slider(ui, "Pace", &mut self.coats.props.set[i].pace, PACES, 0.1, |v| format!("{v:.1} m/s")) {
+                self.touch(true);
+            }
+            if button(ui, None, "Don't walk", false, Some(WIDE)).clicked() {
+                self.coats.props.set[i].walk.clear();
+                self.prop_click = PropClick::Pick;
+                self.touch(false);
+            }
+        }
     }
 
     fn lawn_list(&mut self, ui: &mut egui::Ui) {
@@ -250,6 +307,7 @@ impl App {
     /// What the picture says on this page.
     pub(super) fn props_say(&self) -> &'static str {
         match self.prop_click {
+            PropClick::Walk(_) => "Click where to walk next, and press Esc when done",
             PropClick::New(_) | PropClick::Move(_) => "Click where it goes",
             _ if self.coats.props.set.is_empty() => "Pick something on the right to put in the picture",
             _ => "Drag a thing to move it, click it to change it",
