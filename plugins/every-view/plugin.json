@@ -1,0 +1,12 @@
+{
+  "name": "every-view",
+  "version": "1.0",
+  "description": "A picture of every view a model has, by day, at dusk and at night.",
+  "inputs": [
+    { "name": "model", "kind": "text", "label": "Model", "help": "the model's file (.sketchcraft, .skp, .fbx or .obj)", "required": true },
+    { "name": "folder", "kind": "text", "label": "Folder", "help": "a folder that is there already, to put the pictures in", "default": "." },
+    { "name": "quality", "kind": "choice", "label": "Quality", "choices": ["draft", "good", "better", "best"], "default": "draft", "help": "draft is quick, to look at; best takes long" },
+    { "name": "size", "kind": "number", "label": "Width in pixels", "min": 160, "max": 4096, "default": 1280, "help": "the height follows from a 16:9 picture" },
+    { "name": "replace", "kind": "yes_no", "label": "Write over pictures made by this before", "default": "no" }
+  ]
+}

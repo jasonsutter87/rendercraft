@@ -16,6 +16,7 @@ mod output;
 mod pano;
 mod passes;
 mod place;
+mod plugin;
 mod props;
 mod rooms;
 mod safe;
@@ -46,7 +47,12 @@ const HELP: &str = "rendercraft                         opens the window
 rendercraft <model> --window        with a model in it; with --follow, it's taken in again when the file changes
 rendercraft mcp                     for an assistant to work with, over MCP
 rendercraft run script.jsonl        does the commands in a file, one a line (- for what's typed in)
+rendercraft serve                   takes commands as they're typed or piped in, a line of JSON each, and answers each with a line
+                                    (one that goes wrong is answered too, and it carries on; nothing listens on the network)
 rendercraft commands                lists the commands and what they take (docs/COMMANDS.md)
+rendercraft plugins [PATH...]       lists the plugins (JavaScript that runs sandboxed and can only do commands) in RenderCraft's
+                                    plugins folder, and those you name
+rendercraft plugin NAME|PATH [--input key=value ...]    runs one, by its name there or by the path of its folder or .js file
 rendercraft gpus                    lists the graphics cards here, to choose one with --gpu
 rendercraft <model> [options]       draws a picture without one (.sketchcraft, .skp, .fbx, .obj)
 
@@ -318,6 +324,61 @@ fn draw(mut a: Args) -> Result<()> {
     still(&card, &stage, &a, &camera, [direction, height], &out)
 }
 
+/// `rendercraft serve`: commands from standard input, one a line, each answered; what goes wrong is answered too.
+fn serve() -> Result<()> {
+    let session = commands::Session::new();
+    let done = commands::serve(std::io::stdin().lock(), &session, std::io::stdout().lock());
+    // (a film still being made when the input ends is waited for, as `run` does)
+    session.finish(done.is_ok());
+    done
+}
+
+/// `rendercraft plugins [PATH...]`: what plugins there are, and what is wrong with any that can't be used.
+fn list_plugins(named: &[String]) -> Result<()> {
+    let (found, trouble) = plugin::all(&named.iter().map(PathBuf::from).collect::<Vec<_>>());
+    println!("plugins are kept in {}", plugin::folder().map_or("(nowhere here)".into(), |f| f.display().to_string()));
+    for p in &found {
+        println!("\n{} {}: {}", p.manifest.name, p.manifest.version, p.manifest.description);
+        for i in &p.manifest.inputs {
+            let kind = match i.kind {
+                plugin::Kind::Choice => i.choices.join(" | "),
+                plugin::Kind::YesNo => "yes | no".into(),
+                plugin::Kind::Number => "a number".into(),
+                plugin::Kind::Text => "text".into(),
+            };
+            let (needed, usual) = (if i.required && i.default.is_none() { ", needed" } else { "" }, i.default.as_ref().map_or(String::new(), |d| format!(", usually {d}")));
+            println!("    --input {}=...  ({kind}{needed}{usual}){}", i.name, if i.help.is_empty() { String::new() } else { format!(": {}", i.help) });
+        }
+    }
+    if found.is_empty() {
+        println!("\nthere are none: put a folder (with plugin.json and main.js) or a .js file there, or name one: rendercraft plugins PATH");
+    }
+    for t in &trouble {
+        eprintln!("\nnot usable: {t}");
+    }
+    Ok(())
+}
+
+/// `rendercraft plugin NAME [--input key=value ...]`: the plugin's commands are done, and what it gave back is printed.
+fn run_plugin(what: &str, words: &[String]) -> Result<()> {
+    let (mut inputs, mut given) = (vec![], words.iter());
+    while let Some(w) = given.next() {
+        match w.as_str() {
+            "--input" => inputs.push(given.next().context("--input needs key=value")?.clone()),
+            other => bail!("there is no {other} for a plugin: it is --input key=value"),
+        }
+    }
+    let (plugin, session) = (plugin::find(what)?, commands::Session::new());
+    let said = session.run_plugin(&plugin, &plugin::said(&inputs)?);
+    session.finish(said.is_ok());
+    let said = said?;
+    for line in said["log"].as_array().into_iter().flatten().filter_map(|l| l.as_str()) {
+        eprintln!("{line}");
+    }
+    println!("{said}");
+    Ok(())
+}
+
 /// `rendercraft run FILE`: the commands in it, one a line, each answered with a line of JSON.
 fn run_script(from: &str) -> Result<()> {
     use std::io::BufReader;
@@ -348,6 +409,10 @@ fn run() -> Result<()> {
             println!("{}", if all.is_empty() { "no graphics card was found".to_string() } else { all.join("\n") });
             return Ok(());
         }
+        (Some("serve"), _) => return serve(),
+        (Some("plugins"), _) => return list_plugins(&std::env::args().skip(2).collect::<Vec<_>>()),
+        (Some("plugin"), Some(what)) => return run_plugin(&what, &std::env::args().skip(3).collect::<Vec<_>>()),
+        (Some("plugin"), None) => bail!("plugin needs the name of one (rendercraft plugins lists them), or the path of its folder or file: rendercraft plugin every-view --input folder=views"),
         (Some("run"), Some(from)) => return run_script(&from),
         (Some("run"), None) => bail!("run needs a file of commands, one a line (or - for what's typed in): rendercraft run script.jsonl"),
         _ => {}
