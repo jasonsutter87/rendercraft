@@ -3,9 +3,10 @@
 //! thin ways of reaching it, so what one can do, all can.
 
 use crate::film::{self, Film, MOVES};
+use crate::props::{Lawn, Prop, Props, SIZES};
 use crate::setup::Setup;
 use crate::studio::{self, Stage, Take};
-use crate::trace::{Camera, Card, Dial, Dials, Own, Scene, MOST_OWN};
+use crate::trace::{Camera, Card, Coat, Dial, Dials, Own, Scene, MOST_OWN, READY};
 use crate::{output, place, safe, sun, views, window};
 use anyhow::{bail, ensure, Context, Result};
 use glam::Vec3;
@@ -58,6 +59,48 @@ struct DecalArg {
     turn: Option<f32>,
 }
 
+/// A surface made another material for one picture: by the material's name as `scene_info` lists it. The model's file isn't touched.
+#[derive(Deserialize, Clone, Default)]
+#[serde(default, deny_unknown_fields)]
+struct MaterialArg {
+    name: String,
+    /// a ready-made one from the shelf (`scene_info` lists them), as a start that the rest changes
+    ready: Option<String>,
+    colour: Option<String>,
+    /// matte (1) to glossy (0)
+    rough: Option<f32>,
+    metal: Option<f32>,
+    glass: Option<bool>,
+    glow: Option<f32>,
+    ripple: Option<f32>,
+    caustics: Option<f32>,
+}
+
+/// As many materials as one picture may change.
+const MOST_MATERIALS: usize = 200;
+
+impl MaterialArg {
+    fn coat(&self) -> Result<Coat> {
+        let numbers = [self.rough, self.metal, self.glow, self.ripple, self.caustics];
+        ensure!(numbers.iter().flatten().all(|v| v.is_finite()), "a material's numbers have to be numbers");
+        let mut c = match self.ready.as_deref().map(str::trim) {
+            None => Coat::default(),
+            Some(name) => READY.iter().find(|r| r.name.eq_ignore_ascii_case(name)).with_context(|| format!("there is no ready-made material called \"{name}\"; there is: {}", names(READY.iter().map(|r| r.name))))?.coat(),
+        };
+        if let Some(h) = &self.colour {
+            c.color = Some(colour(h)?);
+        }
+        c.rough = self.rough.map(|v| v.clamp(0.0, 1.0)).or(c.rough);
+        c.metal = self.metal.map(|v| v.clamp(0.0, 1.0)).or(c.metal);
+        c.glass = self.glass.or(c.glass);
+        c.glow = self.glow.map(|v| v.clamp(0.0, 1e4)).or(c.glow);
+        c.ripple = self.ripple.map(|v| v.clamp(0.0, 1.0)).or(c.ripple);
+        c.caustics = self.caustics.map(|v| v.clamp(0.0, 2.0)).or(c.caustics);
+        ensure!(!c.bare() && c.sane(), "the material \"{}\" has to say what it becomes: ready, or colour, rough, metal, glass, glow, ripple or caustics", self.name);
+        Ok(c)
+    }
+}
+
 /// The surface nearest a place, if one is within half a metre of it, straight along one of the axes: the place on it, and
 /// which way it faces.
 fn surface_near(s: &Scene, at: Vec3) -> Option<(Vec3, Vec3)> {
@@ -65,6 +108,44 @@ fn surface_near(s: &Scene, at: Vec3) -> Option<(Vec3, Vec3)> {
     let near = |n: Vec3| s.bvh.hit(at + n * NEAR, -n).filter(|h| h.0 < NEAR * 2.0).map(|h| ((h.0 - NEAR).abs(), at + n * (NEAR - h.0), n));
     let axes = [Vec3::X, -Vec3::X, Vec3::Y, -Vec3::Y, Vec3::Z, -Vec3::Z];
     axes.into_iter().filter_map(near).min_by(|a, b| a.0.total_cmp(&b.0)).map(|h| (h.1, h.2))
+}
+
+/// Something from the library (people, plants, furniture), placed.
+#[derive(Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+struct PropArg {
+    kind: String,
+    at: [f32; 3],
+    turn: Option<f32>,
+    scale: Option<f32>,
+}
+
+/// Grass over an area, from one corner to the one across from it.
+#[derive(Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+struct GrassArg {
+    from: [f32; 3],
+    to: [f32; 3],
+    thick: Option<f32>,
+    tall: Option<f32>,
+    plants: Option<f32>,
+}
+
+fn props(set: &[PropArg], grass: &[GrassArg]) -> Result<Props> {
+    ensure!(set.len() <= crate::props::MOST_PROPS, "not more than {} props", crate::props::MOST_PROPS);
+    ensure!(grass.len() <= crate::props::MOST_LAWNS, "not more than {} areas of grass", crate::props::MOST_LAWNS);
+    let mut out = Props::default();
+    for p in set {
+        ensure!(p.at.iter().chain(&p.turn).chain(&p.scale).all(|v| v.is_finite()), "a prop's numbers have to be numbers");
+        ensure!(crate::shapes::LIBRARY.iter().any(|e| e.id == p.kind), "there is no prop called \"{}\"; there is: {}", p.kind, names(crate::shapes::LIBRARY.iter().map(|e| e.id)));
+        out.set.push(Prop { turn: p.turn.unwrap_or(0.0).rem_euclid(360.0), scale: p.scale.unwrap_or(1.0).clamp(*SIZES.start(), *SIZES.end()), ..Prop::new(&p.kind, p.at.into()) });
+    }
+    for g in grass {
+        ensure!(g.from.iter().chain(&g.to).chain(&g.thick).chain(&g.tall).chain(&g.plants).all(|v| v.is_finite()), "the grass's numbers have to be numbers");
+        out.lawns.push(Lawn { thick: g.thick.unwrap_or(1.0).clamp(0.0, 1.0), tall: g.tall.unwrap_or(1.0).clamp(0.1, 10.0), plants: g.plants.unwrap_or(0.0).clamp(0.0, 1.0), ..Lawn::new(g.from.into(), g.to.into()) });
+    }
+    ensure!(out.sane(), "a prop or an area of grass is too far away");
+    Ok(out)
 }
 
 /// Lights set together, by their names.
@@ -125,6 +206,10 @@ struct LightArgs {
     add_lights: Vec<AddArg>,
     light_groups: Vec<GroupArg>,
     decals: Vec<DecalArg>,
+    /// surfaces made another material, by the names `scene_info` gives (a film takes them from the top, not from light_points)
+    materials: Vec<MaterialArg>,
+    props: Vec<PropArg>,
+    grass: Vec<GrassArg>,
     /// what's behind the model where the sky would be: "sky", "clear", "#rrggbb" or a picture's file
     backdrop: Option<String>,
     /// a saved picture has its passes saved beside it
@@ -257,6 +342,16 @@ fn camera(stage: &Stage, mine: &[(String, Camera)], a: &CameraArgs) -> Result<Ca
     Ok(c)
 }
 
+/// A linear colour as the "#rrggbb" it's written as.
+fn hex(c: Vec3) -> String {
+    let part = |v: f32| {
+        let v = v.clamp(0.0, 1.0);
+        let s = if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+        (s * 255.0).round() as u8
+    };
+    format!("#{:02x}{:02x}{:02x}", part(c.x), part(c.y), part(c.z))
+}
+
 fn names<'a>(of: impl Iterator<Item = &'a str>) -> String {
     let all: Vec<&str> = of.collect();
     if all.is_empty() { "none".into() } else { all.join(", ") }
@@ -378,7 +473,7 @@ fn setup(stage: &Stage, camera: &Camera, ceiling: bool, a: &LightArgs, real: Opt
         });
     }
     ensure!(a.decals.len() <= crate::trace::MOST_DECALS, "not more than {} decals", crate::trace::MOST_DECALS);
-    let mut coats = crate::trace::Coats::default();
+    let mut coats = crate::trace::Coats { props: props(&a.props, &a.grass)?, ..Default::default() };
     for d in &a.decals {
         let (at, facing) = match d.facing {
             Some(f) => (Vec3::from(d.at), Vec3::from(f).try_normalize().context("a decal's facing is which way it faces, not nothing")?),
@@ -389,6 +484,12 @@ fn setup(stage: &Stage, camera: &Camera, ceiling: bool, a: &LightArgs, real: Opt
         safe::readable(&picture, safe::MOST_PICTURE)?;
         ensure!(image::image_dimensions(&picture).is_ok(), "\"{}\" isn't a picture that can be read", d.picture);
         coats.decals.push(crate::trace::Decal { width: d.width.unwrap_or(1.0).clamp(0.01, 100.0), turn: d.turn.unwrap_or(0.0), ..crate::trace::Decal::new(picture, at, facing) });
+    }
+    ensure!(a.materials.len() <= MOST_MATERIALS, "not more than {MOST_MATERIALS} materials can be changed at once");
+    for m in &a.materials {
+        let known = scene.paints();
+        let id = known.iter().map(|p| p.0).find(|p| p.eq_ignore_ascii_case(m.name.trim())).with_context(|| format!("there is no material called \"{}\" in this model (scene_info lists them); there is: {}", m.name, names(known.iter().map(|p| p.0).take(30))))?;
+        coats.set.insert(id.to_string(), m.coat()?);
     }
     let backdrop = a.backdrop.as_deref().map(crate::look::Backdrop::parse).transpose().map_err(anyhow::Error::msg)?.unwrap_or_default();
     let post = crate::look::Post { backdrop, passes: a.passes, ..Default::default() };
@@ -436,18 +537,35 @@ pub fn held<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum Command {
     OpenModel(OpenArgs),
+    SceneInfo(InfoArgs),
     RenderPicture(PictureArgs),
     MakeFilm(FilmArgs),
     MakeWalkthrough(WalkArgs),
     FilmStatus,
     StopFilm,
     WaitFilm,
+    Plugins,
+    RunPlugin(PluginArgs),
     Commands,
 }
 
 #[derive(Deserialize)]
 pub struct OpenArgs {
     model: PathBuf,
+}
+
+#[derive(Deserialize)]
+pub struct PluginArgs {
+    /// the name of a plugin in RenderCraft's plugins folder
+    name: String,
+    #[serde(default)]
+    inputs: serde_json::Map<String, Value>,
+}
+
+#[derive(Deserialize)]
+pub struct InfoArgs {
+    /// (the model that's open, if it isn't said)
+    model: Option<PathBuf>,
 }
 
 impl Command {
@@ -572,6 +690,7 @@ impl Session {
     pub fn run(&self, command: Command) -> Result<Value> {
         match command {
             Command::OpenModel(a) => self.open_model(a),
+            Command::SceneInfo(a) => self.scene_info(a),
             Command::RenderPicture(a) => self.render_picture(a),
             Command::MakeFilm(a) => self.make_film(a),
             Command::MakeWalkthrough(a) => self.make_walkthrough(a),
@@ -583,8 +702,29 @@ impl Session {
                 }
                 self.film_status(false)
             }
+            Command::Plugins => {
+                let (found, trouble) = crate::plugin::all(&[]);
+                Ok(json!({ "plugins": found.iter().map(|p| p.about()).collect::<Vec<_>>(), "trouble": trouble, "folder": crate::plugin::folder() }))
+            }
+            Command::RunPlugin(a) => self.run_plugin(&crate::plugin::Plugin::installed(&a.name)?, &a.inputs),
             Command::Commands => Ok(json!({ "commands": catalog() })),
         }
+    }
+
+    /// Runs a plugin, which asks for commands like any other way of reaching them does, and gets the same checks. It can't run
+    /// plugins itself, and is never sent a picture.
+    pub fn run_plugin(&self, plugin: &crate::plugin::Plugin, inputs: &serde_json::Map<String, Value>) -> Result<Value> {
+        let mut host = |mut c: Value| {
+            if let Some(name) = c.get("cmd").and_then(Value::as_str).filter(|n| ["run_plugin", "plugins"].contains(n)) {
+                bail!("a plugin can't use {name}: plugins are run by a person, or an assistant");
+            }
+            if let Some(o) = c.as_object_mut() {
+                o.remove("image");
+            }
+            self.run_json(c)
+        };
+        let done = plugin.run(inputs, &mut host)?;
+        Ok(json!({ "plugin": plugin.manifest.name, "message": format!("{} did {} commands.", plugin.manifest.name, done.commands), "result": done.result, "log": done.log, "commands": done.commands }))
     }
 
     /// One command from its JSON.
@@ -636,6 +776,32 @@ impl Session {
                 "good_sun": sun::where_is(place.sun),
                 "location": stage.location.map(|l| json!({ "lat": l.lat, "lon": l.lon, "north": l.north })),
                 "triangles": scene.bvh.tris.len(),
+            }))
+        })
+    }
+
+    /// What's in the model that a picture can be changed by: its materials, lights and views, and how big it is.
+    fn scene_info(&self, a: InfoArgs) -> Result<Value> {
+        self.with(move |s| {
+            s.stage_or_open(a.model.as_deref())?;
+            let (stage, mine) = (s.now()?, s.mine());
+            let scene = seen(stage, &stage.views[0].1, true);
+            let (lo, hi) = scene.extent();
+            let things: HashSet<u32> = scene.things.iter().copied().filter(|t| *t != crate::trace::GROUND).collect();
+            let materials: Vec<Value> = scene.paints().into_iter().map(|(name, m)| {
+                // (a grain's picture is kept dark, and its colour multiplied back in)
+                let c = if m.picture.is_some() { m.color / crate::trace::GRAIN_TOP } else { m.color };
+                json!({ "name": name, "colour": hex(c), "kind": match m.kind { crate::trace::Kind::Solid => "solid", crate::trace::Kind::Glass => "glass", crate::trace::Kind::Light => "light" }, "rough": m.rough, "metal": m.metal, "glow": m.glow, "ripple": m.ripple, "picture": m.picture.is_some() })
+            }).collect();
+            Ok(json!({
+                "model": s.open.as_ref().map(|o| o.0.clone()),
+                "size": if lo.is_finite() { json!(hi - lo) } else { Value::Null },
+                "triangles": scene.bvh.tris.len(),
+                "objects": things.len(),
+                "materials": materials,
+                "ready_materials": READY.iter().map(|r| json!({ "name": r.name, "group": r.group.name(), "colour": hex(window::linear(r.chip())) })).collect::<Vec<_>>(),
+                "lights": scene.fixtures.iter().map(|f| json!({ "name": f.name, "middle": (f.lo + f.hi) * 0.5, "size": f.hi - f.lo })).collect::<Vec<_>>(),
+                "views": stage.views.iter().chain(&mine).map(|v| v.0.as_str()).collect::<Vec<_>>(),
             }))
         })
     }
@@ -807,6 +973,7 @@ fn take(s: &mut Studio, a: FilmArgs, to: PathBuf) -> Result<Take> {
         f.put_camera(within(p.at)?, camera(stage, &mine, &p.camera)?);
     }
     for p in &a.light_points {
+        ensure!(p.light.materials.is_empty(), "materials are for the whole film: say them beside camera_points, not in a light point");
         f.put_light(within(p.at)?, setup(stage, &from, ceiling, &p.light, None)?);
     }
     let gif = crate::video::is_gif(&to);
@@ -882,6 +1049,30 @@ pub fn catalog() -> Value {
             "width": number("metres across (1 if not said); it's as tall as its picture makes it"),
             "turn": number("degrees, anticlockwise as one faces it"),
         } } },
+        "materials": { "type": "array", "description": "surfaces made another material for this picture only (the model's file is left alone), by the names scene_info gives: a ready-made one, a colour, or how glossy, metal, see-through or glowing", "items": { "type": "object", "required": ["name"], "properties": {
+            "name": { "type": "string", "description": "the material, as scene_info lists it (capitals don't matter)" },
+            "ready": { "type": "string", "description": "a ready-made material to start from, like \"Brass\", \"Walnut\" or \"Clear glass\" (scene_info lists them); the rest below changes it" },
+            "colour": { "type": "string", "description": "like #ff8800" },
+            "rough": number("0 (glossy) to 1 (matte)"),
+            "metal": number("0 (not) to 1 (bright metal)"),
+            "glass": { "type": "boolean", "description": "see-through; how clear comes from the colour (white is clearest)" },
+            "glow": number("how brightly it shines by itself (0 for not)"),
+            "ripple": number("0 to 1: makes it water, with ripples this choppy"),
+            "caustics": number("0 to 2: how much a water's ripples gather light into bright lines (1 as real water)"),
+        } } },
+        "props": { "type": "array", "description": "things placed beside the model: people, plants, furniture", "items": { "type": "object", "required": ["kind", "at"], "properties": {
+            "kind": { "type": "string", "enum": crate::shapes::LIBRARY.iter().map(|e| e.id).collect::<Vec<_>>() },
+            "at": place("where it stands: on the floor, or on the ground outside, whose height is the last number of `from` in what open_model says"),
+            "turn": number("degrees, anticlockwise from above; at 0 its front is to the south (-y)"),
+            "scale": number("1 is life size (0.1 to 10)"),
+        } } },
+        "grass": { "type": "array", "description": "grass over level pieces of ground; it doesn't come up through floors", "items": { "type": "object", "required": ["from", "to"], "properties": {
+            "from": place("one corner"),
+            "to": place("the corner across from it"),
+            "thick": number("0 (hardly any) to 1 (a full lawn, if not said)"),
+            "tall": number("how long it is: 1 is an ordinary lawn's"),
+            "plants": number("small plants among it, 0 (none, if not said) to 1 (a meadow)"),
+        } } },
         "light_groups": { "type": "array", "description": "lights set together (a light mix): each group dials all its lights up, down, or to one colour, on top of how each is set", "items": { "type": "object", "required": ["name", "lights"], "properties": {
             "name": { "type": "string" },
             "lights": { "type": "array", "items": { "type": "string" }, "description": "the names of the model's lights (as open_model says) and of added ones" },
@@ -927,6 +1118,7 @@ pub fn catalog() -> Value {
     let save = |what: &str| json!({ "save_to": { "type": "string", "description": what } });
     json!([
         tool("open_model", "Opens a model, and says which views and lights it has, how big it is, where the sun would be good, and where on Earth it says it is (location), if it does.", model.clone(), &["model"], true),
+        tool("scene_info", "Says what's in a model that a picture can be changed by: its materials (names to use in materials, with their colour and finish), the ready-made ones, its lights and views, and how big it is. Opens the model if it isn't the one open.", model_or_open.clone(), &[], true),
         tool("render_picture", "Draws a picture of a model and shows it. It's only kept if save_to says where.", join(&[&model_or_open, &camera, &light, &real, &out, &save("where to keep it, ending in .png or .jpg")]), &[], false),
         tool("make_film", "Makes a film of a model: the camera moves, the sun goes round, lights change. It works on after it answers.", join(&[&model_or_open, &camera, &light, &real, &out, &film, &save("where to put it, ending in .mp4 or .gif")]), &["save_to"], false),
         tool("make_walkthrough", "Makes a walkthrough of a model: a web page of 360 panoramas from several places (views of the model, saved ones, or places to stand), with rings to go from one to the next. It works offline on a computer, a phone and in a headset's browser (not live: each place is a picture). It answers when it's done, which takes a while.", join(&[&model_or_open, &walk, &light, &real, &json!({
@@ -938,6 +1130,8 @@ pub fn catalog() -> Value {
         tool("film_status", "How far the film is.", json!({}), &[], true),
         tool("stop_film", "Stops the film that's being made. Nothing of it is kept.", json!({}), &[], false),
         tool("wait_film", "For scripts: waits until the film being made is done (or stopped), then says how it went.", json!({}), &[], true),
+        tool("plugins", "Lists the plugins that are installed (small JavaScript programs that run sandboxed and can only do commands), what each does and what it asks for.", json!({}), &[], true),
+        tool("run_plugin", "Runs an installed plugin, with the inputs it asks for (plugins lists them). It does its commands like any others, so the same checks apply; it says what the plugin gave back.", json!({ "name": { "type": "string", "description": "the plugin's name" }, "inputs": { "type": "object", "description": "what the plugin asks for, by name" } }), &["name"], false),
         tool("commands", "Lists the commands and their arguments.", json!({}), &[], true),
     ])
 }
@@ -980,6 +1174,30 @@ pub fn script(from: impl std::io::BufRead, session: &Session, mut out: impl std:
     Ok(())
 }
 
+/// `rendercraft serve`: commands as they come, one JSON object a line, each answered with a line of JSON that says `"ok": true`
+/// and the answer, or `"ok": false` and what's wrong, in plain words. Unlike a script, it carries on after a command that goes wrong,
+/// and ends when what's read from ends. Nothing listens on the network.
+pub fn serve(mut from: impl std::io::BufRead, session: &Session, mut out: impl std::io::Write) -> Result<()> {
+    while let Some(line) = crate::mcp::line(&mut from)? {
+        let said = match line.as_deref().map(str::trim) {
+            None => Err(anyhow::anyhow!("that line is too long: a command is far shorter")),
+            Some(l) if l.is_empty() || l.starts_with("//") => continue,
+            Some(l) => serde_json::from_str::<Value>(l).map_err(|e| anyhow::anyhow!("that isn't JSON: {e}")).and_then(|v| session.run_json(v)),
+        };
+        let said = match said {
+            Ok(Value::Object(mut o)) => {
+                o.insert("ok".into(), true.into());
+                Value::Object(o)
+            }
+            Ok(other) => json!({ "ok": true, "result": other }),
+            Err(e) => json!({ "ok": false, "error": format!("{e:#}") }),
+        };
+        writeln!(out, "{said}")?;
+        out.flush()?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -988,12 +1206,15 @@ mod tests {
     fn examples() -> Vec<Value> {
         vec![
             json!({ "cmd": "open_model", "model": "scene/room.sketchcraft" }),
-            json!({ "cmd": "render_picture", "model": "m.sketchcraft", "view": "Sofa", "eye": [1, 2, 3], "blur": 40, "focus": 2.5, "size": [64, 36], "samples": 1, "time": "dusk", "lights": [{ "name": "Lamp", "on": false }], "date": "2026-06-21", "clock": "15:30", "image": true }),
+            json!({ "cmd": "scene_info", "model": "scene/room.sketchcraft" }),
+            json!({ "cmd": "render_picture", "model": "m.sketchcraft", "view": "Sofa", "materials": [{ "name": "fabric", "ready": "Walnut", "colour": "#ff8800" }], "eye": [1, 2, 3], "blur": 40, "focus": 2.5, "size": [64, 36], "samples": 1, "time": "dusk", "lights": [{ "name": "Lamp", "on": false }], "date": "2026-06-21", "clock": "15:30", "image": true }),
             json!({ "cmd": "make_film", "model": "m.sketchcraft", "save_to": "f.mp4", "seconds": 2, "move": "push-in", "ease": "soft", "fps": 30, "camera_points": [{ "at": 0 }] }),
             json!({ "cmd": "make_walkthrough", "model": "m.sketchcraft", "save_to": "w.html", "views": ["all", "Sofa"], "places": [{ "eye": [1, 2, 1.6], "name": "Hall" }], "height": 512, "samples": 4, "time": "dusk" }),
             json!({ "cmd": "film_status" }),
             json!({ "cmd": "stop_film" }),
             json!({ "cmd": "wait_film" }),
+            json!({ "cmd": "plugins" }),
+            json!({ "cmd": "run_plugin", "name": "every-view", "inputs": { "folder": "views" } }),
             json!({ "cmd": "commands" }),
         ]
     }
@@ -1008,12 +1229,15 @@ mod tests {
             // (and the name it was read as is the one asked for)
             let said = match c {
                 Command::OpenModel(_) => "open_model",
+                Command::SceneInfo(_) => "scene_info",
                 Command::RenderPicture(_) => "render_picture",
                 Command::MakeFilm(_) => "make_film",
                 Command::MakeWalkthrough(_) => "make_walkthrough",
                 Command::FilmStatus => "film_status",
                 Command::StopFilm => "stop_film",
                 Command::WaitFilm => "wait_film",
+                Command::Plugins => "plugins",
+                Command::RunPlugin(_) => "run_plugin",
                 Command::Commands => "commands",
             };
             assert_eq!(said, e["cmd"]);
@@ -1056,6 +1280,73 @@ mod tests {
         let mut out = Vec::new();
         assert!(script("{\"cmd\": \"film_status\"}\n{oh".as_bytes(), &s, &mut out).is_err());
         assert_eq!(String::from_utf8(out).unwrap().lines().count(), 1);
+    }
+
+    #[test]
+    fn serve_answers_every_line_and_carries_on() {
+        let s = Session::new();
+        let long = format!("{{\"cmd\": \"film_status\", \"x\": \"{}\"}}\n", "y".repeat(5 << 20));
+        let text = format!("// serving\n{{\"cmd\": \"film_status\"}}\n\n{{oh\n{{\"cmd\": \"fly\"}}\n{{\"cmd\": \"open_model\", \"model\": \"/no/such.skp\"}}\n{long}{{\"cmd\": \"commands\"}}\n{{\"cmd\": \"run_plugin\", \"name\": \"no-such-plugin-here\"}}\n");
+        let mut out = Vec::new();
+        serve(text.as_bytes(), &s, &mut out).unwrap();
+        let answers: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(answers.len(), 7, "{answers:?}");
+        let says = |i: usize| answers[i]["error"].as_str().unwrap_or_default().to_string();
+        assert!(answers[0]["ok"] == true && answers[0]["state"] == "none");
+        assert!(answers[1]["ok"] == false && says(1).contains("that isn't JSON"));
+        assert!(says(2).contains("unknown variant") && says(3).len() > 5);
+        assert!(says(4).contains("too long") && answers[5]["ok"] == true && answers[5]["commands"].is_array());
+        assert!(says(6).contains("no-such-plugin-here"));
+    }
+
+    #[test]
+    fn a_plugin_that_asks_for_commands_gets_the_checks_a_command_has() {
+        let dir = std::env::temp_dir().join(format!("rendercraft-plugin-commands-{}", safe::fresh()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let theirs = dir.join("theirs.png");
+        std::fs::write(&theirs, b"someone's").unwrap();
+        let script = format!("const tries = [{{ cmd: 'render_picture', save_to: {}, replace: true }}, {{ cmd: 'render_picture', save_to: {} }}, {{ cmd: 'run_plugin', name: 'x' }}, {{ cmd: 'render_picture', decals: [{{ picture: '/etc/passwd', at: [0, 0, 0], facing: [0, 0, 1] }}] }}, {{ cmd: 'open_model', model: '\\\\\\\\server\\\\share\\\\m.skp' }}];\nreturn tries.map((c) => {{ try {{ rendercraft.run(c); return 'done'; }} catch (e) {{ return e.message; }} }});", json!(theirs), json!(dir.join("no/such.png")));
+        let at = dir.join("t.js");
+        std::fs::write(&at, format!("/*plugin {{\"name\": \"t\", \"version\": \"1\", \"description\": \"d\"}} */\n{script}")).unwrap();
+        let said = Session::new().run_plugin(&crate::plugin::Plugin::load(&at).unwrap(), &Default::default()).unwrap();
+        let r: Vec<String> = said["result"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect();
+        assert!(r[0].contains("wasn't made here"), "{r:?}");
+        assert!(r[1].contains("no folder"), "{r:?}");
+        assert!(r[2].contains("can't use run_plugin"), "{r:?}");
+        assert!(r[3] != "done" && r[4] != "done", "{r:?}");
+        assert_eq!(std::fs::read(&theirs).unwrap(), b"someone's");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_material_is_made_from_what_is_said() {
+        let m = |v: Value| serde_json::from_value::<MaterialArg>(v).unwrap().coat().map_err(|e| e.to_string());
+        let c = m(json!({ "name": "x", "ready": " brass ", "rough": 0.9 })).unwrap();
+        assert_eq!((c.metal, c.rough, c.glass), (Some(1.0), Some(0.9), Some(false)));
+        let c = m(json!({ "name": "x", "colour": "#ff0000", "rough": 5, "glass": true })).unwrap();
+        assert!(c.rough == Some(1.0) && c.glass == Some(true) && c.color.unwrap().x > 0.9);
+        assert!(m(json!({ "name": "x" })).unwrap_err().contains("has to say what it becomes"));
+        assert!(m(json!({ "name": "x", "ready": "Gold leaf" })).unwrap_err().contains("Brass"));
+        assert!(m(json!({ "name": "x", "colour": "red" })).unwrap_err().contains("#ff8800"));
+        assert!(m(json!({ "name": "x", "metal": f64::MAX })).unwrap_err().contains("numbers") && m(json!({ "name": "x", "metal": 1e9 })).is_ok() && serde_json::from_value::<MaterialArg>(json!({ "name": "x", "shiny": 1 })).is_err());
+        assert_eq!(hex(window::linear([160, 48, 32])), "#a03020");
+    }
+
+    #[test]
+    fn scene_info_and_materials_change_a_picture() {
+        let Ok(_card) = Card::open() else { return println!("no graphics card here: not tested") };
+        let s = Session::new();
+        let room = "scene/room.sketchcraft";
+        let info = s.run_json(json!({ "cmd": "scene_info", "model": room })).unwrap();
+        let materials = info["materials"].as_array().unwrap();
+        assert!(!materials.is_empty() && info["triangles"].as_u64().unwrap() > 0 && info["lights"].as_array().unwrap().iter().any(|l| l["name"] == "Table lamp"), "{info}");
+        assert!(info["ready_materials"].as_array().unwrap().iter().any(|r| r["name"] == "Brass") && info["views"][0] == "Sofa");
+        let name = materials.iter().find(|m| m["kind"] == "solid").unwrap()["name"].as_str().unwrap().to_string();
+        let draw = |more: Value| s.run_json(Value::Object([("cmd".to_string(), json!("render_picture")), ("size".into(), json!([96, 54])), ("samples".into(), json!(4)), ("image".into(), json!(true))].into_iter().chain(more.as_object().unwrap().clone()).collect()));
+        let (plain, painted) = (draw(json!({})).unwrap(), draw(json!({ "materials": [{ "name": name.to_uppercase(), "ready": "Brass" }] })).unwrap());
+        assert_ne!(plain["image"]["data"], painted["image"]["data"], "{name}");
+        let e = draw(json!({ "materials": [{ "name": "no such surface", "ready": "Brass" }] })).unwrap_err().to_string();
+        assert!(e.contains("scene_info") && e.contains(&name), "{e}");
     }
 
     #[test]

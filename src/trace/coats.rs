@@ -83,6 +83,9 @@ pub struct Coats {
     /// pictures laid on surfaces
     #[serde(default)]
     pub decals: Vec<Decal>,
+    /// things placed beside the model: people, plants, furniture, grass
+    #[serde(default)]
+    pub props: crate::props::Props,
 }
 
 /// As many decals as a picture can have.

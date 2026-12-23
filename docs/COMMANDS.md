@@ -6,7 +6,7 @@ Everything RenderCraft can do without a window is a **command**: a small piece o
 {"cmd": "render_picture", "model": "scene/room.sketchcraft", "view": "Sofa", "save_to": "sofa.png"}
 ```
 
-The assistant's tools (`rendercraft mcp`), scripts (`rendercraft run`) and, later, plugins all go through the same commands, so what one can do, all can. The names and arguments are the ones the assistant's tools have always had. Lengths are metres, z is up, y is north.
+The assistant's tools (`rendercraft mcp`), scripts (`rendercraft run`), `rendercraft serve` and plugins all go through the same commands, so what one can do, all can. The names and arguments are the ones the assistant's tools have always had. Lengths are metres, z is up, y is north.
 
 ## The list
 
@@ -17,11 +17,13 @@ rendercraft commands
 prints each command with its arguments, what they are for and which are needed. From a script or a plugin, `{"cmd": "commands"}` gives the same as JSON. The commands today:
 
 - `open_model`: opens a model and says its views (the model's, and the ones saved in the window: `"saved": true`), lights, size, a good sun and where it says it is.
+- `scene_info`: what the model has that a picture can be changed by: its materials (by the names `materials` takes, with colour, kind and finish), the ready-made materials, its lights and views, how many things and triangles it has, and how big it is. Opens `"model"` if it's given, else says it of the one open.
 - `render_picture`: draws a picture, of the model said in `"model"` or else the one opened last. It is kept if `save_to` says where (.png or .jpg); add `"image": true` to have a small copy sent back in the answer.
 - `make_film`: starts a film (.mp4 or .gif) and answers at once while it works on.
 - `make_walkthrough`: a web page of 360° panoramas from several places, linked by rings, to walk through on a computer, a phone or in a headset's browser (see below). It answers when it's done.
 - `film_status`, `stop_film`: how far the film is, or give it up (nothing is kept).
 - `wait_film`: for scripts: waits until the film is done.
+- `plugins`, `run_plugin`: list the installed plugins, or run one by its `"name"` with its `"inputs"` (see [PLUGINS.md](PLUGINS.md)).
 - `commands`: the list.
 
 ## Walkthroughs
@@ -53,6 +55,9 @@ Which graphics card is used is not a command: set `RENDERCRAFT_GPU` to its name 
 - A light in `lights` or `add_lights` can take `profile`, a real fitting's shape of light: `"downlight"`, `"spot"`, `"wall_wash"`, the path of an IES file, or `"none"`. It points along `aim`, or straight down.
 - `light_groups` sets lights together: `[{"name": "Reading", "lights": ["Floor lamp", "Table lamp"], "brightness": 1, "colour": "#ffd2a0"}]`. Also `on` and `kelvin`. A group's setting goes on top of each light's own.
 - `decals` lays pictures on surfaces: `[{"picture": "sign.png", "at": [3, 4.5, 1.9], "width": 1.2, "turn": 8}]`. It goes onto the surface nearest `at` (within half a metre), unless `facing` says which way it faces.
+- `materials` makes a surface another material, for that picture only: `[{"name": "oak floor", "ready": "Walnut"}]`, or `[{"name": "#bfd1d4", "colour": "#a03020", "rough": 0.2, "metal": 0}]`. `name` is one of those `scene_info` lists (capitals don't matter). `ready` starts from a ready-made material on the shelf (`scene_info` lists them: "Brass", "Light oak", "Clear glass", "Still water", ...), and `colour`, `rough` (0 glossy to 1 matte), `metal` (0 to 1), `glass`, `glow`, `ripple` (0 to 1: water) and `caustics` change it from there. What's not said is as the model has it. In a film, say `materials` beside `camera_points`, not inside a `light_points` entry.
+- `props` places things from the library beside the model: `[{"kind": "armchair", "at": [3, 2, 0], "turn": 30, "scale": 1}]`. `at` is where it stands. At `turn` 0 its front is to the south (-y). `commands` lists the kinds. The ground outside is at the third number of `from` in what `open_model` says, which is often a little below the floor (-0.1 in the sample room).
+- `grass` covers level ground between two corners: `[{"from": [-10, -10, 0], "to": [15, 12, 0], "thick": 1, "tall": 1, "plants": 0.1}]`. It leaves out where the model stands.
 - `backdrop` (`"clear"`, `"#rrggbb"` or a picture) is what shows where the sky would be, and `passes: true` saves the passes beside the picture ("<name> passes.exr", "<name> depth.png", ...).
 - Files these name are read only if they're ordinary files on this computer, of a sensible size. Passes never write over a file that wasn't made in the same run, as with `save_to`.
 
@@ -82,6 +87,24 @@ An example, that opens a model and saves two pictures:
 {"cmd": "render_picture", "view": "Sofa", "time": "night", "samples": 64, "save_to": "room-night.png"}
 ```
 
+## Serving
+
+```
+rendercraft serve
+```
+
+takes commands as they're typed or piped in, one JSON object a line (blank lines and lines that start with `//` are skipped), and answers every one with a line of JSON: the command's answer with `"ok": true` added, or `{"ok": false, "error": "..."}` saying in plain words what to put right. Unlike `run -`, it carries on after a command that goes wrong, so another program can keep one RenderCraft going (the model stays open) and send it commands for as long as it likes. It ends when its input does, and waits for a film still being made. It works over standard input and output only: nothing listens on the network.
+
+```
+{"cmd": "open_model", "model": "scene/room.sketchcraft"}
+{"cmd": "render_picture", "view": "Attic"}
+{"ok": false, "error": "there is no view called \"Attic\"; there is: Sofa, ..."}
+```
+
+## Plugins
+
+`plugins` lists the plugins that are installed; `run_plugin` runs one: `{"cmd": "run_plugin", "name": "every-view", "inputs": {"model": "scene/room.sketchcraft", "folder": "views"}}` answers with what the plugin returned (`result`), what it logged (`log`) and how many commands it did. A plugin can't use `plugins` or `run_plugin` itself. From a terminal: `rendercraft plugins`, `rendercraft plugin every-view --input model=scene/room.sketchcraft`. How they work and are written: [PLUGINS.md](PLUGINS.md).
+
 ## From an assistant
 
-The MCP tools are the commands (`open_model`, `render_picture`, `make_film`, `make_walkthrough`, `film_status`, `stop_film`) and one more, `run`, which takes `{"commands": [ {"cmd": ...}, ... ]}`, does them in order, and answers with the list of answers. It stops at the first one that goes wrong, and says which (`command 2 (make_film) went wrong, after 1 done: ...`). Pictures come back only for a command that says `"image": true`. `wait_film` isn't for it: an assistant asks `film_status`.
+The MCP tools are the commands (`open_model`, `scene_info`, `render_picture`, `make_film`, `make_walkthrough`, `film_status`, `stop_film`, `plugins`, `run_plugin`) and one more, `run`, which takes `{"commands": [ {"cmd": ...}, ... ]}`, does them in order, and answers with the list of answers. It stops at the first one that goes wrong, and says which (`command 2 (make_film) went wrong, after 1 done: ...`). Pictures come back only for a command that says `"image": true`. `wait_film` isn't for it: an assistant asks `film_status`.
