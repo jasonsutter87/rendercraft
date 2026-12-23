@@ -1,6 +1,6 @@
 [package]
 name = "rendercraft"
-version = "0.3.1"
+version = "0.3.2"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/jasonsutter87/rendercraft"
@@ -25,6 +25,9 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 sha2 = "0.10"
 minisign-verify = "0.2"
 gif = "0.14"
+# runs plugins' JavaScript (QuickJS: MIT, a C library built by cargo, with ready-made bindings for macOS, Windows and Linux). Nothing
+# beyond the language is switched on: no module loader, so a script has no files, network or processes to reach.
+rquickjs = { version = "0.15", default-features = false, features = ["disable-assertions"] }
 # The .mp4 encoders (AV1 built in, H.264 the OS's own way). A separate crate on purpose: rav1e's
 # generated code crashes rustc on windows-msvc when it shares this crate's codegen units.
 rendercraft-codec = { path = "codec" }
@@ -53,13 +56,14 @@ winresource = "0.1"
 [profile.dev]
 opt-level = 1
 
-# CI tests only. A windows-msvc rustc codegen crash (exit 0xc000001d, STATUS_ILLEGAL_INSTRUCTION)
-# hits the optimised *test* binary at opt-level 3 — the same family of windows-msvc codegen crash
-# noted on rendercraft-codec above. The shipped app (profile.release, opt-level 3) is unaffected and
-# builds fine on Windows; only the test binary, which also compiles the #[test] code, tips it over.
-# Tests don't need opt-level 3, so build them a notch down, which steps around the crash. Inherits
-# release otherwise, so tests keep running with the same assertions as a release build.
+# CI tests only. On windows-msvc the compiler itself crashes (exit 0xc000001d, STATUS_ILLEGAL_INSTRUCTION) while it
+# optimises the *test* binary, the same family of crash as the one noted on rendercraft-codec above. No level is safe by
+# itself: which one it happens at moves with the code (3 at first, then 1 or 2, from one branch to the next). In 256 small
+# units, level 1 built for all four branches it was tried on (PRs 77 to 80). If it comes back: level 0 for this crate alone
+# built for all four too, but the tests then take about twice as long. The app as shipped (profile.release) isn't built this way.
+# Inherits release otherwise, so tests keep running with the same assertions as a release build.
 [profile.citest]
 inherits = "release"
 opt-level = 1
+codegen-units = 256
 

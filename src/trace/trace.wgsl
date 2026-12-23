@@ -25,7 +25,10 @@ struct Params {
 @group(0) @binding(6) var<storage, read_write> sums: array<vec4f>; // 3 each: light + saw the sky, albedo, normal
 
 @group(0) @binding(7) var<storage, read> environment: array<vec4f>; // radiance + cumulative probability
-@group(0) @binding(8) var<storage, read> decals: array<vec4u>;       // how many; four rows each; their texels (sRGB + alpha)
+@group(0) @binding(8) var<storage, read> decals: array<vec4u>;       // how many, and where the placed things start; four rows each; their texels (sRGB + alpha)
+// Placed things (props) share that buffer, since a shader may only count on eight. From `decals[0].y` on (0: there are none):
+// a tree of boxes, 2 rows each as in `nodes`, whose leaves hold copies; then from `decals[0].z`, 4 rows for each copy: three
+// that take a place in the world to where it is in the thing's own space, and where in `nodes` its tree starts, and a tint.
 
 const PI = 3.14159265358979;
 const TAU = 6.28318530717959;
@@ -49,7 +52,8 @@ fn rnd() -> f32 {
 }
 
 // ---- what a ray meets
-struct Hit { t: f32, tri: u32, u: f32, v: f32 }
+// `copy`: which placed thing it's on (NONE: the model itself)
+struct Hit { t: f32, tri: u32, u: f32, v: f32, copy: u32 }
 
 fn slab(i: u32, o: vec3f, inv: vec3f, tmax: f32) -> f32 {
   let a = (nodes[2u * i].xyz - o) * inv;
@@ -64,18 +68,80 @@ fn away(v: f32) -> f32 { return select(v, select(1e-9, -1e-9, v < 0.0), abs(v) <
 fn mat_of(tri: u32) -> u32 { return bitcast<u32>(tris[3u * tri].w) * MAT; }
 fn kind_of(tri: u32) -> u32 { return bitcast<u32>(mats[mat_of(tri) + 1u].y); }
 
+fn prop_slab(at: u32, o: vec3f, inv: vec3f, tmax: f32) -> f32 {
+  let a = (bitcast<vec3f>(decals[at].xyz) - o) * inv;
+  let b = (bitcast<vec3f>(decals[at + 1u].xyz) - o) * inv;
+  let lo = min(a, b);
+  let hi = max(a, b);
+  let tn = max(lo.x, max(lo.y, lo.z));
+  let tf = min(hi.x, min(hi.y, hi.z));
+  return select(FAR * 4.0, tn, tf >= max(tn, 0.0) && tn < tmax);
+}
+
 /// The nearest hit within `far`. With `shadow` it stops at the first thing that is not glass (t = -1), and otherwise gives
 /// some pane of glass, or nothing.
+/// The model's tree and then the placed things' are gone through by the same few lines, with the ray put into each thing's own
+/// space (lengths along it stay the world's). Not a function for one tree, called for each: a shader's functions are copied to
+/// where they're called, this one is called in many places, and Windows' software card then took over a minute to get it ready.
 fn closest(o: vec3f, d: vec3f, far: f32, shadow: bool) -> Hit {
-  var best = Hit(FAR, NONE, 0.0, 0.0);
-  var tmax = far;
-  if (bitcast<u32>(P.lens.w) == 0u) { return best; }
+  // how far past the section the ray starts, and how fast it goes there
+  let cut_o = dot(P.cut.xyz, o) - P.cut.w;
+  let cut_d = dot(P.cut.xyz, d);
   let inv = 1.0 / vec3f(away(d.x), away(d.y), away(d.z));
+  let props = decals[0].y;
+  let copies = decals[0].z;
+  var best = Hit(FAR, NONE, 0.0, 0.0, NONE);
+  var tmax = far;
+  // the tree it's in now, and the ray as that has it
+  var copy = NONE;
+  var ro = o;
+  var rd = d;
+  var rinv = inv;
   var stack: array<u32, 64>;
   var sp = 0u;
-  var node = 0u;
-  if (slab(0u, o, inv, far) > FAR) { return best; }
+  var node = select(NONE, 0u, bitcast<u32>(P.lens.w) > 0u && slab(0u, o, inv, far) <= FAR);
+  // the tree of placed things: boxes to look in yet, and the copies of the leaf it's at
+  var above: array<u32, 32>;
+  var up = select(0u, 1u, props > 0u);
+  above[0] = 0u;
+  var one = 0u;
+  var end = 0u;
   loop {
+    if (node == NONE) {
+      if (one < end) {
+        // into the next copy
+        let r = copies + 4u * one;
+        let r0 = bitcast<vec4f>(decals[r]);
+        let r1 = bitcast<vec4f>(decals[r + 1u]);
+        let r2 = bitcast<vec4f>(decals[r + 2u]);
+        let root = decals[r + 3u].x;
+        copy = one;
+        one++;
+        ro = vec3f(dot(r0.xyz, o) + r0.w, dot(r1.xyz, o) + r1.w, dot(r2.xyz, o) + r2.w);
+        rd = vec3f(dot(r0.xyz, d), dot(r1.xyz, d), dot(r2.xyz, d));
+        rinv = 1.0 / vec3f(away(rd.x), away(rd.y), away(rd.z));
+        if (slab(root, ro, rinv, tmax) <= FAR) { node = root; }
+        continue;
+      }
+      if (up == 0u) { break; }
+      up--;
+      let at = props + 2u * above[up];
+      if (prop_slab(at, o, inv, tmax) > FAR) { continue; }
+      let first = decals[at].w;
+      let count = decals[at + 1u].w;
+      if (count > 0u) {
+        one = first;
+        end = first + count;
+        continue;
+      }
+      // the nearer one last, so that it's looked in first
+      let dl = prop_slab(props + 2u * first, o, inv, tmax);
+      let dr = prop_slab(props + 2u * first + 2u, o, inv, tmax);
+      let near = select(1u, 0u, dl < dr);
+      if (max(dl, dr) <= FAR && up < 32u) { above[up] = first + 1u - near; up++; }
+      if (min(dl, dr) <= FAR && up < 32u) { above[up] = first + near; up++; }
+      continue;
+    }
     let first = bitcast<u32>(nodes[2u * node].w);
     let count = bitcast<u32>(nodes[2u * node + 1u].w);
     var next = NONE;
@@ -84,25 +150,25 @@ fn closest(o: vec3f, d: vec3f, far: f32, shadow: bool) -> Hit {
         let a = tris[3u * i].xyz;
         let e1 = tris[3u * i + 1u].xyz;
         let e2 = tris[3u * i + 2u].xyz;
-        let p = cross(d, e2);
+        let p = cross(rd, e2);
         let det = dot(e1, p);
         if (abs(det) < 1e-12) { continue; }
         let k = 1.0 / det;
-        let s = o - a;
+        let s = ro - a;
         let u = dot(s, p) * k;
         if (u < 0.0 || u > 1.0) { continue; }
         let q = cross(s, e1);
-        let v = dot(d, q) * k;
+        let v = dot(rd, q) * k;
         if (v < 0.0 || u + v > 1.0) { continue; }
         let t = dot(e2, q) * k;
-        if (t > 1e-4 && t < tmax && dot(P.cut.xyz, o + d * t) <= P.cut.w) {
-          best = Hit(t, i, u, v);
-          if (!shadow) { tmax = t; } else if (kind_of(i) != GLASS) { return Hit(-1.0, i, u, v); }
+        if (t > 1e-4 && t < tmax && cut_o + cut_d * t <= 0.0) {
+          best = Hit(t, i, u, v, copy);
+          if (!shadow) { tmax = t; } else if (kind_of(i) != GLASS) { return Hit(-1.0, i, u, v, copy); }
         }
       }
     } else {
-      let dl = slab(first, o, inv, tmax);
-      let dr = slab(first + 1u, o, inv, tmax);
+      let dl = slab(first, ro, rinv, tmax);
+      let dr = slab(first + 1u, ro, rinv, tmax);
       let l = dl <= FAR;
       let r = dr <= FAR;
       if (l && r) {
@@ -117,13 +183,22 @@ fn closest(o: vec3f, d: vec3f, far: f32, shadow: bool) -> Hit {
     // a box put aside may lie behind what was hit since
     while (next == NONE && sp > 0u) {
       sp--;
-      if (slab(stack[sp], o, inv, tmax) <= FAR) { next = stack[sp]; }
+      if (slab(stack[sp], ro, rinv, tmax) <= FAR) { next = stack[sp]; }
     }
-    if (next == NONE) { break; }
     node = next;
   }
   return best;
 }
+
+/// A direction square to a face of a placed thing (or along it, near enough: they're turned and scaled, hardly ever slanted),
+/// from its own space to the world's. Not of length 1.
+fn out_of(copy: u32, v: vec3f) -> vec3f {
+  if (copy == NONE) { return v; }
+  let r = decals[0].z + 4u * copy;
+  return bitcast<vec3f>(decals[r].xyz) * v.x + bitcast<vec3f>(decals[r + 1u].xyz) * v.y + bitcast<vec3f>(decals[r + 2u].xyz) * v.z;
+}
+/// Which way the triangle that was hit faces.
+fn square_to(h: Hit) -> vec3f { return normalize(out_of(h.copy, cross(tris[3u * h.tri + 1u].xyz, tris[3u * h.tri + 2u].xyz))); }
 
 /// what a pane lets through, of the light that isn't mirrored
 fn pane(color: vec3f) -> vec3f { return pow(max(color, vec3f(0.002)), vec3f(0.1)); }
@@ -146,7 +221,7 @@ fn visible(p: vec3f, to: vec3f, far: f32) -> vec3f {
     let h = closest(o, to, left, false);
     if (h.tri == NONE) { return through; }
     if (kind_of(h.tri) != GLASS) { return vec3f(0.0); }
-    let n = normalize(cross(tris[3u * h.tri + 1u].xyz, tris[3u * h.tri + 2u].xyz));
+    let n = square_to(h);
     let m = mat_of(h.tri);
     through *= pane(mats[m].xyz) * (1.0 - mirrored(abs(dot(n, to))));
     // through ripples, light is gathered into some places and spread from others: caustics, as strong as the water says
@@ -248,21 +323,22 @@ fn gathered(at: vec2f, choppy: f32, depth: f32) -> f32 {
 const GROWS = array<f32, 13>(1.0, 1.079, 1.512, 1.832, 1.813, 1.719, 1.597, 1.479, 1.378, 1.283, 1.205, 1.135, 1.064);
 
 fn surface(h: Hit, d: vec3f) -> Surf {
-  let e1 = tris[3u * h.tri + 1u].xyz;
-  let e2 = tris[3u * h.tri + 2u].xyz;
+  let e1 = out_of(h.copy, tris[3u * h.tri + 1u].xyz);
+  let e2 = out_of(h.copy, tris[3u * h.tri + 2u].xyz);
   let m = mat_of(h.tri);
   var s: Surf;
-  s.n = normalize(cross(e1, e2));
+  s.n = square_to(h);
   s.kind = bitcast<u32>(mats[m + 1u].y);
   let c0 = corners[4u * h.tri];
   let c1 = corners[4u * h.tri + 1u];
   let c2 = corners[4u * h.tri + 2u];
   let c3 = corners[4u * h.tri + 3u];
-  s.ns = normalize(c0.xyz * (1.0 - h.u - h.v) + c1.xyz * h.u + c2.xyz * h.v);
+  s.ns = normalize(out_of(h.copy, c0.xyz * (1.0 - h.u - h.v) + c1.xyz * h.u + c2.xyz * h.v));
   // shade the side we see
   if (dot(s.n, d) > 0.0) { s.n = -s.n; }
   if (dot(s.ns, s.n) < 0.0) { s.ns = -s.ns; }
   s.albedo = mats[m].xyz;
+  if (h.copy != NONE) { s.albedo *= unpack4x8unorm(decals[decals[0].z + 4u * h.copy + 3u].y).xyz; }
   s.rough = mats[m].w;
   s.metal = mats[m + 1u].x;
   s.glow = mats[m + 3u].y;
@@ -613,7 +689,7 @@ fn trace(o0: vec3f, d0: vec3f) -> Path {
       // a section through something solid: the ray crossed the cut and then met the inside of a face, so it is in the
       // thing; what it sees is the cut face, filled in, where it crossed
       let cross_at = (P.cut.w - dot(P.cut.xyz, o)) / dot(P.cut.xyz, d);
-      if (dot(P.cut.xyz, P.cut.xyz) > 0.5 && cross_at > 0.0 && cross_at < t && dot(normalize(cross(tris[3u * hit.tri + 1u].xyz, tris[3u * hit.tri + 2u].xyz)), d) > 0.0) {
+      if (dot(P.cut.xyz, P.cut.xyz) > 0.5 && cross_at > 0.0 && cross_at < t && dot(square_to(hit), d) > 0.0) {
         s.n = select(P.cut.xyz, -P.cut.xyz, dot(P.cut.xyz, d) > 0.0);
         s.ns = s.n;
         s.kind = 0u;

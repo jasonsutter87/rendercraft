@@ -442,6 +442,15 @@ fn add_ground(lo: DVec3, hi: DVec3, pics: &mut Pictures, mats: &mut Vec<Mat>, pa
 }
 
 pub fn scene(from: &model::Scene) -> Scene {
+    scene_with(from, true)
+}
+
+/// The same, without the ground under it: for a prop that is put into other scenes (see `shapes`).
+pub fn scene_without_ground(from: &model::Scene) -> Scene {
+    scene_with(from, false)
+}
+
+fn scene_with(from: &model::Scene, ground: bool) -> Scene {
     let mut pics = Pictures::default();
     let mut mats = Vec::new();
     let mut paint: Vec<Option<String>> = Vec::new();
@@ -494,7 +503,7 @@ pub fn scene(from: &model::Scene) -> Scene {
         }
     }
     let (lo, hi) = span(from.surfaces.iter().flat_map(|s| &s.outer));
-    if lo.is_finite() {
+    if lo.is_finite() && ground {
         add_ground(lo, hi, &mut pics, &mut mats, &mut paint, &mut out);
     }
     let (mut lamps, mut lamp_of): (Vec<Lamp>, Vec<u32>) = bulbs(from, &parts, &mouths).into_iter().unzip();

@@ -5,6 +5,7 @@ mod coats;
 mod library;
 mod gpu;
 mod lights;
+pub mod placed;
 mod profile;
 
 pub use bvh::{Bvh, Tri};
