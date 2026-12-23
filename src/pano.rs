@@ -20,7 +20,7 @@ pub fn save(img: &RgbImage, to: &Path) -> Result<()> {
 }
 
 /// Standard base64, no line breaks: for a data URL.
-fn base64(bytes: &[u8]) -> String {
+pub(crate) fn base64(bytes: &[u8]) -> String {
     const SET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for c in bytes.chunks(3) {
@@ -88,7 +88,8 @@ shader(gl.FRAGMENT_SHADER, `
   const float PI = 3.14159265359;
   void main(){
     vec3 n = normalize(d);
-    float u = atan(n.x, -n.z) / (2.0*PI) + 0.5;
+    // (the picture's left side is the right of where the camera looks, so east, on the right of the view, is on the left of it)
+    float u = 0.5 - atan(n.x, -n.z) / (2.0*PI);
     float v = 0.5 - asin(clamp(n.y, -1.0, 1.0)) / PI;
     gl_FragColor = texture2D(tex, vec2(u, v));
   }`);
@@ -217,5 +218,7 @@ mod tests {
         assert!(!html.contains("http://") && !html.contains("https://") && !html.contains("src=\"http"));
         // and it really is a web page
         assert!(html.starts_with("<!DOCTYPE html>") && html.contains("immersive-vr"));
+        // the picture is drawn with its left side to the right of where the camera looks, so it is read the other way round
+        assert!(html.contains("0.5 - atan(n.x, -n.z)"));
     }
 }

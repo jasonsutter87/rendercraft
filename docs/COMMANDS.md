@@ -20,10 +20,19 @@ prints each command with its arguments, what they are for and which are needed. 
 - `scene_info`: what the model has that a picture can be changed by: its materials (by the names `materials` takes, with colour, kind and finish), the ready-made materials, its lights and views, how many things and triangles it has, and how big it is. Opens `"model"` if it's given, else says it of the one open.
 - `render_picture`: draws a picture, of the model said in `"model"` or else the one opened last. It is kept if `save_to` says where (.png or .jpg); add `"image": true` to have a small copy sent back in the answer.
 - `make_film`: starts a film (.mp4 or .gif) and answers at once while it works on.
+- `make_walkthrough`: a web page of 360° panoramas from several places, linked by rings, to walk through on a computer, a phone or in a headset's browser (see below). It answers when it's done.
 - `film_status`, `stop_film`: how far the film is, or give it up (nothing is kept).
 - `wait_film`: for scripts: waits until the film is done.
 - `plugins`, `run_plugin`: list the installed plugins, or run one by its `"name"` with its `"inputs"` (see [PLUGINS.md](PLUGINS.md)).
 - `commands`: the list.
+
+## Walkthroughs
+
+`make_walkthrough` takes the places as `views` (names of the model's views or of ones saved in the window; `"all"` is every one, and is what's used if you name none), and `places`: `[{ "eye": [x, y, z], "name": "Hall" }]`, a spot to stand looking north (a model with a single view needs one of these). `save_to` ends in .html. It takes the lights and the real sun like `render_picture`, and `samples` or `quality` (16 samples if not said) for each place, and `height`: 512, 1024 (if not said) or 2048, the pixels tall of each panorama. From 2 to 12 places, or 8 at 2048.
+
+From the command line: `rendercraft room.sketchcraft --walkthrough --view all -o walk.html`, or `--view Sofa --view Door --stand 3,2,1.6 --pano-height 2048`.
+
+The page is one file with the pictures inside, and fetches nothing. A ring stands where the other place really is, seen from here, and north is the same way in every picture; a place with a wall in the way has no ring but is always in the list of places. You go by looking at a ring and waiting (a headset without a controller), the trigger, a click or a tap, or Enter on the keyboard; the picture dips to dark and comes back, it never slides. It is not live: each place is a picture, so there's nothing to draw while you look around. Eyes stay where the view was saved.
 
 ## Size, print and quality
 
@@ -98,4 +107,4 @@ takes commands as they're typed or piped in, one JSON object a line (blank lines
 
 ## From an assistant
 
-The MCP tools are the commands (`open_model`, `scene_info`, `render_picture`, `make_film`, `film_status`, `stop_film`, `plugins`, `run_plugin`) and one more, `run`, which takes `{"commands": [ {"cmd": ...}, ... ]}`, does them in order, and answers with the list of answers. It stops at the first one that goes wrong, and says which (`command 2 (make_film) went wrong, after 1 done: ...`). Pictures come back only for a command that says `"image": true`. `wait_film` isn't for it: an assistant asks `film_status`.
+The MCP tools are the commands (`open_model`, `scene_info`, `render_picture`, `make_film`, `make_walkthrough`, `film_status`, `stop_film`, `plugins`, `run_plugin`) and one more, `run`, which takes `{"commands": [ {"cmd": ...}, ... ]}`, does them in order, and answers with the list of answers. It stops at the first one that goes wrong, and says which (`command 2 (make_film) went wrong, after 1 done: ...`). Pictures come back only for a command that says `"image": true`. `wait_film` isn't for it: an assistant asks `film_status`.

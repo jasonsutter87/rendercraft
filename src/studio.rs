@@ -268,30 +268,35 @@ pub fn panorama(card: &Card, stage: &Stage, camera: &Camera, setup: &Setup, heig
 }
 
 /// Renders a panorama a few samples at a time, saying how far it's come, and writes the web page. `on(done)` returns false to stop.
-fn save_pano(card: &Card, stage: &Stage, pan: &Pan, mut on: impl FnMut(u32) -> bool) -> Result<bool> {
-    let (scene, up) = stage.seen(&pan.camera, pan.ceiling);
-    let light = Light { behind: false, ..pan.setup.light() };
-    card.recoat(up, scene, &pan.setup.coats)?;
+fn save_pano(card: &Card, stage: &Stage, pan: &Pan, on: impl FnMut(u32) -> bool) -> Result<bool> {
+    let Some(img) = pano_picture(card, stage, &pan.camera, &pan.setup, pan.ceiling, pan.height, pan.samples, on)? else { return Ok(false) };
+    crate::pano::save(&img, &pan.to)?;
+    Ok(true)
+}
+
+/// The picture of a panorama, drawn a few samples at a time; nothing if `on(done)` said to stop.
+pub fn pano_picture(card: &Card, stage: &Stage, camera: &Camera, setup: &Setup, ceiling: bool, height: u32, samples: u32, mut on: impl FnMut(u32) -> bool) -> Result<Option<RgbImage>> {
+    let (scene, up) = stage.seen(camera, ceiling);
+    let light = Light { behind: false, ..setup.light() };
+    card.recoat(up, scene, &setup.coats)?;
     card.relight(up, scene, &Dials::default())?;
     let pano = |w: u32, h: u32, cap: f32| Shot { width: w, height: h, bounces: BOUNCES, cap, seed: 1, time: 0.0, pano: true };
-    let mut quick = card.start(up, &pan.camera, &Light { haze: 0.0, ..light.clone() }, &pano(256, 128, f32::MAX))?;
+    let mut quick = card.start(up, camera, &Light { haze: 0.0, ..light.clone() }, &pano(256, 128, f32::MAX))?;
     quick.add(48)?;
     let qsums = quick.sums()?;
     let by = look_at(&qsums.clean(), &qsums, light.dark);
-    card.relight(up, scene, &pan.setup.dials)?;
-    let mut job = card.start(up, &pan.camera, &light, &pano(pan.height * 2, pan.height, 12.0 / (by.exposure / pan.setup.dials.loudest())))?;
+    card.relight(up, scene, &setup.dials)?;
+    let mut job = card.start(up, camera, &light, &pano(height * 2, height, 12.0 / (by.exposure / setup.dials.loudest())))?;
     let mut done = 0;
-    while done < pan.samples {
-        let n = (done / 2).clamp(2, 32).min(pan.samples - done);
+    while done < samples {
+        let n = (done / 2).clamp(2, 32).min(samples - done);
         job.add(n)?;
         done += n;
         if !on(done) {
-            return Ok(false);
+            return Ok(None);
         }
     }
-    let img = develop(&job.sums()?, pan.setup.brighter.exp2(), light.dark, Some(by), &look::Post { backdrop: look::Backdrop::Sky, ..pan.setup.post.clone() });
-    crate::pano::save(&img, &pan.to)?;
-    Ok(true)
+    Ok(Some(develop(&job.sums()?, setup.brighter.exp2(), light.dark, Some(by), &look::Post { backdrop: look::Backdrop::Sky, ..setup.post.clone() })))
 }
 
 /// A film to make.
@@ -449,6 +454,8 @@ pub enum Ask {
     Film(Box<Take>),
     /// a 360 panorama to save as a web page
     Pano(Box<Pan>),
+    /// a walkthrough of linked panoramas to save as a web page
+    Walk(Box<crate::walkthrough::Walk>),
     /// several pictures to keep, one after the other (each has somewhere to go)
     Batch(Vec<Wish>),
     /// never mind the picture that's being saved
@@ -611,6 +618,28 @@ fn hear(ask: Ask, card: &Card, stage: &mut Option<Stage>, wish: &mut Option<Wish
             });
             tell(match done {
                 Ok(true) => Tell::Saved(pan.to.clone()),
+                Ok(false) => Tell::Stopped,
+                Err(e) => Tell::Trouble(format!("{e:#}")),
+            });
+            for ask in then {
+                hear(ask, card, stage, wish, seen, asks, tell);
+            }
+        }
+        Ask::Walk(walk) => {
+            let Some(s) = stage else { return };
+            let mut then = vec![];
+            let done = crate::walkthrough::make(card, s, &walk, |done| {
+                loop {
+                    match then_stop(asks, &mut then) {
+                        Some(true) => return false,
+                        Some(false) => continue,
+                        None => break,
+                    }
+                }
+                tell(Tell::Saving { done, of: walk.work() })
+            });
+            tell(match done {
+                Ok(true) => Tell::Saved(walk.to.clone()),
                 Ok(false) => Tell::Stopped,
                 Err(e) => Tell::Trouble(format!("{e:#}")),
             });

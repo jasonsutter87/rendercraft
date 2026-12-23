@@ -1,0 +1,449 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title><!--TITLE--></title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#111;font:15px/1.4 system-ui,sans-serif;color:#fff}
+  canvas{display:block;width:100%;height:100%;touch-action:none;outline-offset:-4px}
+  canvas:focus-visible,button:focus-visible{outline:3px solid #ffc83d}
+  .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+  .top{position:fixed;left:12px;top:12px;display:flex;gap:8px;align-items:center;max-width:calc(100% - 24px)}
+  .here{padding:8px 14px;border-radius:999px;background:rgba(20,20,22,.72);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  nav{position:fixed;left:12px;top:64px;max-height:60%;overflow:auto;min-width:220px;max-width:calc(100% - 24px);background:rgba(20,20,22,.88);border-radius:14px;padding:6px}
+  nav[hidden],button[hidden],.hint[hidden]{display:none}
+  nav ul{list-style:none;margin:0;padding:0}
+  nav button{width:100%;text-align:left;border-radius:10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  nav button[aria-current=true]{background:#ffc83d;color:#111}
+  button{appearance:none;border:0;border-radius:999px;padding:11px 16px;min-height:44px;box-sizing:border-box;background:rgba(20,20,22,.72);color:#fff;font:inherit;font-weight:600;cursor:pointer;backdrop-filter:blur(8px)}
+  button:hover{background:rgba(48,48,54,.88)}
+  nav button[aria-current=true]:hover{background:#ffd869}
+  .bar{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);display:flex;gap:8px}
+  .hint{position:fixed;left:50%;top:70px;transform:translateX(-50%);padding:7px 14px;background:rgba(20,20,22,.6);border-radius:999px;pointer-events:none;transition:opacity .6s;text-align:center;max-width:calc(100% - 24px)}
+    .sorry{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);max-width:30em;padding:16px 20px;background:rgba(20,20,22,.9);border-radius:14px}
+  .flat{position:fixed;inset:0;width:100%;height:100%;object-fit:contain;background:#111}
+</style>
+</head>
+<body>
+<h1 class="sr" id="title"></h1>
+<canvas id="c" role="application" aria-roledescription="360 degree viewer" tabindex="0" aria-label="360 degree picture" aria-describedby="how"></canvas>
+<p class="sr" id="how">Arrow keys look around. Plus and minus zoom. Enter goes to the place in the middle of the picture. The number keys go to a place by its number. P opens the list of places.</p>
+<div class="sr" id="live" role="status" aria-live="polite"></div>
+<div class="top">
+  <button id="open" aria-expanded="false" aria-controls="places">Places</button>
+  <div class="here" id="here"></div>
+</div>
+<nav id="places" aria-label="Places" hidden><ul id="list"></ul></nav>
+<div class="hint" id="hint"></div>
+<div class="bar">
+  <button id="vr" hidden>Enter VR</button>
+  <button id="gyro" hidden>Move your phone</button>
+</div>
+<noscript><div class="sorry"><p>This walkthrough needs JavaScript. The places in it:</p><ol><!--PLACES--></ol></div></noscript>
+<script type="application/json" id="data"><!--DATA--></script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+let go = () => {};
+const D = JSON.parse($("data").textContent);
+$("data").remove();
+const P = D.places, N = P.length, RAD = Math.PI / 180;
+const cv = $("c"), live = $("live"), hint = $("hint"), here = $("here");
+document.title = D.title;
+$("title").textContent = D.title;
+// where a direction is: degrees clockwise from north, and above the horizon. The picture's own axes: x east, y up, -z north.
+const dirOf = (az, el) => [Math.sin(az*RAD)*Math.cos(el*RAD), Math.sin(el*RAD), -Math.cos(az*RAD)*Math.cos(el*RAD)];
+const dot = (a, b) => a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
+const cross = (a, b) => [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];
+const unit = a => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0]/l, a[1]/l, a[2]/l]; };
+const now = () => performance.now();
+
+// ---- the list of places, which works without the picture
+const list = $("list"), openBtn = $("open"), panel = $("places");
+P.forEach((p, i) => {
+  const li = document.createElement("li"), b = document.createElement("button");
+  b.textContent = (i + 1) + ". " + p.name;
+  b.addEventListener("click", () => { go(i); showList(false); cv.focus(); });
+  li.appendChild(b); list.appendChild(li);
+});
+function showList(on){ panel.hidden = !on; openBtn.setAttribute("aria-expanded", String(on)); if (on) (list.querySelector("button[aria-current=true]") || list.querySelector("button")).focus(); }
+openBtn.addEventListener("click", () => showList(panel.hidden));
+if (N < 2) { openBtn.hidden = true; }
+addEventListener("keydown", e => { if (e.key === "Escape" && !panel.hidden) { showList(false); openBtn.focus(); } });
+
+const gl = cv.getContext("webgl", {antialias:true, xrCompatible:true, alpha:false}) || cv.getContext("experimental-webgl");
+if (!gl) {
+  // no 3D here: the flat picture, and the list to change place
+  const img = document.createElement("img");
+  img.className = "flat"; img.alt = ""; cv.replaceWith(img);
+  const say = document.createElement("p"); say.className = "sorry"; say.setAttribute("role", "status");
+  say.textContent = "This browser can't draw in 3D, so here is the flat picture."; document.body.appendChild(say);
+  let at = 0;
+  go = i => { at = i; img.src = P[i].image; img.alt = "Flat 360 degree picture of " + P[i].name; here.textContent = P[i].name; list.querySelectorAll("button").forEach((b, k) => b.setAttribute("aria-current", String(k === i))); };
+  go(0);
+} else start();
+
+function start(){
+// ---- state
+let heading = P[0].look * RAD, pitch = Math.max(-1.2, Math.min(1.2, P[0].pitch * RAD)), fov = 75 * RAD;
+let cur = -1, going = false, shade = 0, tween = null, xr = null, xrTurn = 0, lastGaze = [0,0,-1];
+let tex = null, marks = [], hover = -1, dwellAt = 0, titleLabel = null, arrivedAt = 0, titleDir = [0,0,-1];
+const maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+const coarse = matchMedia("(pointer: coarse)").matches;
+
+// ---- shaders
+const compile = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) console.error(gl.getShaderInfoLog(s)); return s; };
+const program = (vs, fs) => { const p = gl.createProgram(); gl.attachShader(p, compile(gl.VERTEX_SHADER, vs)); gl.attachShader(p, compile(gl.FRAGMENT_SHADER, fs)); gl.linkProgram(p); return p; };
+const PREC = "#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\n";
+const sphereProg = program(`
+  attribute vec3 p; uniform mat4 mvp; varying vec3 d;
+  void main(){ d = p; gl_Position = mvp * vec4(p, 1.0); }`, PREC + `
+  varying vec3 d; uniform sampler2D tex; uniform float shade;
+  const float PI = 3.14159265359;
+  void main(){
+    vec3 n = normalize(d);
+    // north is in the middle of the picture; the picture's right-hand side is the way round that the drawing makes it
+    float u = 0.5 + FLIP * atan(n.x, -n.z) / (2.0*PI);
+    float v = 0.5 - asin(clamp(n.y, -1.0, 1.0)) / PI;
+    gl_FragColor = vec4(texture2D(tex, vec2(u, v)).rgb * shade, 1.0);
+  }`.replace("FLIP", "-1.0"));
+const markProg = program(`
+  attribute vec2 c; uniform mat4 mvp; uniform vec3 mid, rt, up; uniform vec2 hs; varying vec2 v;
+  void main(){ v = c; gl_Position = mvp * vec4(mid + rt * c.x * hs.x + up * c.y * hs.y, 1.0); }`, PREC + `
+  varying vec2 v; uniform float mode, alpha, hot, prog; uniform sampler2D lab;
+  void main(){
+    if (mode > 1.5) { float r = length(v); gl_FragColor = vec4(1.0, 0.9, 0.5, (1.0 - smoothstep(0.6, 0.9, r)) * alpha); return; }
+    if (mode > 0.5) { vec4 t = texture2D(lab, vec2(v.x*0.5+0.5, 0.5-v.y*0.5)); gl_FragColor = vec4(t.rgb, t.a * alpha); return; }
+    float r = length(v);
+    float ring = smoothstep(0.56, 0.64, r) * (1.0 - smoothstep(0.86, 0.94, r));
+    float disc = (1.0 - smoothstep(0.5, 0.58, r)) * 0.3;
+    float dott = 1.0 - smoothstep(0.14, 0.2, r);
+    float frac = fract(atan(v.x, v.y) / 6.2831853);
+    float arc = (prog > 0.0 && frac < prog) ? ring : 0.0;
+    vec3 col = mix(vec3(1.0), vec3(1.0, 0.78, 0.25), max(hot * 0.7, arc));
+    float a = max(max(ring * 0.9, disc), dott * 0.9);
+    gl_FragColor = vec4(col, a * alpha);
+  }`);
+const U = (p, n) => gl.getUniformLocation(p, n);
+const su = {mvp: U(sphereProg, "mvp"), tex: U(sphereProg, "tex"), shade: U(sphereProg, "shade")};
+const mu = {mvp: U(markProg, "mvp"), mid: U(markProg, "mid"), rt: U(markProg, "rt"), up: U(markProg, "up"), hs: U(markProg, "hs"), mode: U(markProg, "mode"), alpha: U(markProg, "alpha"), hot: U(markProg, "hot"), prog: U(markProg, "prog"), lab: U(markProg, "lab")};
+
+// ---- a sphere seen from the inside, and a square to put rings and names on
+function sphere(seg){
+  const pos = [], idx = [];
+  for (let y=0; y<=seg; y++) for (let x=0; x<=seg*2; x++){
+    const u = x/(seg*2), v = y/seg, t = v*Math.PI, p = u*2*Math.PI;
+    pos.push(Math.sin(t)*Math.sin(p), Math.cos(t), Math.sin(t)*Math.cos(p));
+  }
+  const w = seg*2+1;
+  for (let y=0; y<seg; y++) for (let x=0; x<seg*2; x++){ const a=y*w+x, b=a+w; idx.push(a,b,a+1, a+1,b,b+1); }
+  return {pos:new Float32Array(pos), idx:new Uint16Array(idx)};
+}
+const S = sphere(48);
+const sVB = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, sVB); gl.bufferData(gl.ARRAY_BUFFER, S.pos, gl.STATIC_DRAW);
+const sIB = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, sIB); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, S.idx, gl.STATIC_DRAW);
+const qVB = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, qVB); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
+const aP = gl.getAttribLocation(sphereProg, "p"), aC = gl.getAttribLocation(markProg, "c");
+
+// ---- small matrix helpers (column-major)
+function mul(a,b){ const o=new Float32Array(16); for(let i=0;i<4;i++)for(let j=0;j<4;j++){let s=0;for(let k=0;k<4;k++)s+=a[k*4+j]*b[i*4+k];o[i*4+j]=s;} return o; }
+function perspective(f, aspect){ const t=1/Math.tan(f/2), n=.1, fa=100; return new Float32Array([t/aspect,0,0,0, 0,t,0,0, 0,0,(fa+n)/(n-fa),-1, 0,0,2*fa*n/(n-fa),0]); }
+function rotX(a){ const c=Math.cos(a),s=Math.sin(a); return new Float32Array([1,0,0,0, 0,c,s,0, 0,-s,c,0, 0,0,0,1]); }
+function rotY(a){ const c=Math.cos(a),s=Math.sin(a); return new Float32Array([c,0,-s,0, 0,1,0,0, s,0,c,0, 0,0,0,1]); }
+// a direction in the eye's own axes, turned back into the world's (the matrix only turns, so its turn back is its transpose)
+const back = (m, d) => [0,1,2].map(i => m[i*4]*d[0] + m[i*4+1]*d[1] + m[i*4+2]*d[2]);
+const viewFlat = () => mul(rotX(-pitch), rotY(heading));
+const forward = () => dirOf(heading/RAD, pitch/RAD);
+const rightward = () => [Math.cos(heading), 0, Math.sin(heading)];
+
+// ---- a picture on the sphere, one at a time
+function upload(img){
+  let src = img;
+  if (img.width > maxTex) { const c = document.createElement("canvas"); c.width = maxTex; c.height = maxTex/2; c.getContext("2d").drawImage(img, 0, 0, c.width, c.height); src = c; }
+  if (tex) gl.deleteTexture(tex);
+  tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, src);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+}
+
+// ---- names on rings, drawn as text on a canvas (so a name is only ever text)
+function label(text, wide){
+  const c = document.createElement("canvas"); c.width = wide ? 512 : 256; c.height = 48;
+  const x = c.getContext("2d"), w = c.width;
+  x.font = "600 26px system-ui,sans-serif"; x.textAlign = "center"; x.textBaseline = "middle";
+  let t = text; if (x.measureText(t).width > w - 24) { while (t.length > 1 && x.measureText(t + "…").width > w - 24) t = t.slice(0, -1); t = t.trimEnd() + "…"; }
+  x.fillStyle = "rgba(12,12,14,.7)"; x.beginPath(); x.roundRect ? x.roundRect(0, 0, w, 48, 24) : x.rect(0, 0, w, 48); x.fill();
+  x.fillStyle = "#fff"; x.fillText(t, w/2, 25);
+  const tx = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tx);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  return tx;
+}
+function ringsHere(){
+  for (const m of marks) gl.deleteTexture(m.label);
+  if (titleLabel) gl.deleteTexture(titleLabel);
+  // (those behind a wall are not drawn, but they are in the list)
+  marks = P[cur].markers.filter(m => m.clear).map(m => {
+    const r = Math.max(3, Math.min(6, 5.5 * Math.sqrt(3 / Math.max(m.metres, 1.5)))) * RAD;
+    return {to: m.to, dir: dirOf(m.az, m.el), r, label: label((m.to + 1) + ". " + P[m.to].name)};
+  });
+  titleLabel = label(P[cur].name, true);
+  hover = -1; dwellAt = 0;
+}
+
+// ---- fading from one place to the next: through dark, never sliding
+function fade(to, ms){
+  return new Promise(done => { if (ms <= 0) { shade = to; done(); } else tween = {from: shade, to, t0: now(), ms, done}; });
+}
+function tick(t){
+  if (!tween) return;
+  const k = Math.min(1, (t - tween.t0) / tween.ms);
+  shade = tween.from + (tween.to - tween.from) * k;
+  if (k >= 1) { const d = tween.done; tween = null; d(); }
+}
+go = async function(i){
+  if (going || i === cur || i < 0 || i >= N) return;
+  going = true;
+  try {
+    const img = new Image(); img.decoding = "async"; img.src = P[i].image;
+    const ready = img.decode ? img.decode() : new Promise((ok, no) => { img.onload = ok; img.onerror = no; });
+    if (cur >= 0) await fade(0, 220);
+    await ready;
+    upload(img);
+    img.src = "";
+    cur = i; ringsHere(); arrivedAt = now(); titleDir = dirOf(xr ? headingOf(lastGaze) / RAD : heading / RAD, 18);
+    here.textContent = P[i].name;
+    list.querySelectorAll("button").forEach((b, k) => b.setAttribute("aria-current", String(k === i)));
+    cv.setAttribute("aria-label", "360 degree picture from " + P[i].name + ", place " + (i + 1) + " of " + N);
+    const others = P[i].markers.filter(m => m.clear).map(m => P[m.to].name);
+    live.textContent = "You are at " + P[i].name + ". " + (N > 1 ? (others.length ? "Rings lead to " + others.join(", ") + ". " : "") + "All places are in the list." : "");
+    await fade(1, 260);
+  } catch (e) {
+    live.textContent = "The picture of " + P[i].name + " could not be shown here.";
+    console.error(e);
+    shade = tex ? 1 : 0; tween = null;
+  }
+  going = false;
+};
+const headingOf = d => Math.atan2(d[0], -d[2]);
+
+// ---- drawing
+function perMark(m){
+  let rt = unit(cross(m.dir, [0,1,0])); const up = unit(cross(rt, m.dir));
+  return {rt, up};
+}
+function drawMarks(mvp, hot, prog, alpha){
+  gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+  gl.useProgram(markProg);
+  gl.bindBuffer(gl.ARRAY_BUFFER, qVB); gl.enableVertexAttribArray(aC); gl.vertexAttribPointer(aC, 2, gl.FLOAT, false, 0, 0);
+  gl.uniformMatrix4fv(mu.mvp, false, mvp); gl.uniform1i(mu.lab, 0); gl.activeTexture(gl.TEXTURE0);
+  marks.forEach((m, k) => {
+    const {rt, up} = perMark(m), s = Math.tan(m.r) * (k === hot ? 1.18 : 1);
+    gl.uniform3fv(mu.rt, rt); gl.uniform3fv(mu.up, up);
+    gl.uniform3fv(mu.mid, m.dir); gl.uniform2f(mu.hs, s, s);
+    gl.uniform1f(mu.mode, 0); gl.uniform1f(mu.alpha, alpha); gl.uniform1f(mu.hot, k === hot ? 1 : 0); gl.uniform1f(mu.prog, k === hot ? prog : 0);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    // its name, under it
+    const lw = s * 3.0;
+    gl.uniform3f(mu.mid, m.dir[0] - up[0]*s*1.95, m.dir[1] - up[1]*s*1.95, m.dir[2] - up[2]*s*1.95);
+    gl.uniform2f(mu.hs, lw, lw * 48 / 256);
+    gl.uniform1f(mu.mode, 1); gl.bindTexture(gl.TEXTURE_2D, m.label);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  });
+  gl.disable(gl.BLEND);
+}
+function drawTitle(mvp){
+  // (in a headset there is no page to say where you are: the name hangs ahead for a few seconds after you arrive)
+  const age = (now() - arrivedAt) / 1000;
+  if (!xr || age > 4.5 || !titleLabel) return;
+  const a = Math.min(1, (4.5 - age) / 1) * shade;
+  const rt = unit(cross(titleDir, [0,1,0])), up = unit(cross(rt, titleDir)), w = 0.3;
+  gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.useProgram(markProg);
+  gl.bindBuffer(gl.ARRAY_BUFFER, qVB); gl.enableVertexAttribArray(aC); gl.vertexAttribPointer(aC, 2, gl.FLOAT, false, 0, 0);
+  gl.uniformMatrix4fv(mu.mvp, false, mvp); gl.uniform3fv(mu.mid, titleDir); gl.uniform3fv(mu.rt, rt); gl.uniform3fv(mu.up, up);
+  gl.uniform2f(mu.hs, w, w * 48 / 512); gl.uniform1f(mu.mode, 1); gl.uniform1f(mu.alpha, a); gl.uniform1i(mu.lab, 0);
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, titleLabel);
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); gl.disable(gl.BLEND);
+}
+function drawDot(mvp, dir){
+  const rt = unit(cross(dir, [0,1,0])), up = unit(cross(rt, dir)), s = Math.tan(0.9 * RAD);
+  gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.useProgram(markProg);
+  gl.bindBuffer(gl.ARRAY_BUFFER, qVB); gl.enableVertexAttribArray(aC); gl.vertexAttribPointer(aC, 2, gl.FLOAT, false, 0, 0);
+  gl.uniformMatrix4fv(mu.mvp, false, mvp); gl.uniform3fv(mu.mid, dir); gl.uniform3fv(mu.rt, rt); gl.uniform3fv(mu.up, up);
+  gl.uniform2f(mu.hs, s, s); gl.uniform1f(mu.mode, 2); gl.uniform1f(mu.alpha, 0.9 * shade);
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); gl.disable(gl.BLEND);
+}
+function drawWorld(mvp, hot, prog, dots){
+  if (!tex) return;
+  gl.useProgram(sphereProg);
+  gl.bindBuffer(gl.ARRAY_BUFFER, sVB); gl.enableVertexAttribArray(aP); gl.vertexAttribPointer(aP, 3, gl.FLOAT, false, 0, 0);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, sIB);
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tex); gl.uniform1i(su.tex, 0);
+  gl.uniformMatrix4fv(su.mvp, false, mvp); gl.uniform1f(su.shade, shade);
+  gl.drawElements(gl.TRIANGLES, S.idx.length, gl.UNSIGNED_SHORT, 0);
+  drawMarks(mvp, hot, prog, shade);
+  drawTitle(mvp);
+  for (const d of dots) drawDot(mvp, d);
+}
+
+// ---- which ring is pointed at: the nearest to the line of sight, within its own size and a little more
+function pick(ray){
+  let best = -1, most = 0;
+  marks.forEach((m, k) => {
+    const near = Math.acos(Math.max(-1, Math.min(1, dot(ray, m.dir))));
+    const reach = Math.max(m.r * 1.5, 3 * RAD);
+    if (near < reach && (best < 0 || near < most)) { best = k; most = near; }
+  });
+  return best;
+}
+function rayAt(px, py){
+  const w = cv.clientWidth, h = cv.clientHeight, t = Math.tan(fov/2);
+  const f = forward(), r = rightward(), u = cross(r, f);
+  const x = (px / w * 2 - 1) * t * (w / h), y = (1 - py / h * 2) * t;
+  return unit([f[0] + r[0]*x + u[0]*y, f[1] + r[1]*x + u[1]*y, f[2] + r[2]*x + u[2]*y]);
+}
+
+// ---- on a computer or a phone
+let seat = null;
+function resize(){ const d = devicePixelRatio || 1, w = Math.round(cv.clientWidth * d), h = Math.round(cv.clientHeight * d); if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; } }
+function drawFlat(t){
+  tick(t); resize();
+  gl.viewport(0, 0, cv.width, cv.height);
+  gl.clearColor(0.07, 0.07, 0.07, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+  hover = seat && !drag ? pick(rayAt(seat[0], seat[1])) : -1;
+  cv.style.cursor = hover >= 0 ? "pointer" : drag ? "grabbing" : "grab";
+  drawWorld(mul(perspective(fov, cv.width / cv.height), viewFlat()), hover, 0, []);
+}
+function flatLoop(t){ if (xr) return; drawFlat(t); requestAnimationFrame(flatLoop); }
+
+let drag = null, moved = 0;
+const pointers = new Map();
+let pinch = 0;
+cv.addEventListener("pointerdown", e => {
+  cv.setPointerCapture(e.pointerId); pointers.set(e.pointerId, [e.clientX, e.clientY]);
+  if (pointers.size === 1) { drag = [e.clientX, e.clientY]; moved = 0; } else { drag = null; pinch = gap(); }
+  seat = [e.clientX, e.clientY]; quiet();
+});
+cv.addEventListener("pointermove", e => {
+  const r = cv.getBoundingClientRect(); seat = [e.clientX - r.left, e.clientY - r.top];
+  if (!pointers.has(e.pointerId)) return;
+  pointers.set(e.pointerId, [e.clientX, e.clientY]);
+  if (pointers.size === 2) { const g = gap(); if (pinch) fov = Math.max(0.4, Math.min(1.9, fov * pinch / g)); pinch = g; return; }
+  if (!drag) return;
+  const dx = e.clientX - drag[0], dy = e.clientY - drag[1];
+  moved += Math.abs(dx) + Math.abs(dy);
+  heading -= dx * 0.005 * fov / 1.3; pitch = Math.max(-1.5, Math.min(1.5, pitch + dy * 0.005 * fov / 1.3));
+  drag = [e.clientX, e.clientY];
+});
+const lift = e => {
+  const was = pointers.has(e.pointerId); pointers.delete(e.pointerId);
+  if (was && pointers.size === 0 && drag && moved < 8) {
+    const r = cv.getBoundingClientRect(), k = pick(rayAt(e.clientX - r.left, e.clientY - r.top));
+    if (k >= 0) go(marks[k].to);
+  }
+  if (pointers.size < 2) pinch = 0;
+  if (pointers.size === 0) drag = null;
+};
+cv.addEventListener("pointerup", lift); cv.addEventListener("pointercancel", lift);
+cv.addEventListener("pointerleave", () => { if (!drag) seat = null; });
+function gap(){ const a = [...pointers.values()]; return a.length < 2 ? 0 : Math.hypot(a[0][0] - a[1][0], a[0][1] - a[1][1]); }
+addEventListener("wheel", e => { fov = Math.max(0.4, Math.min(1.9, fov + e.deltaY * 0.001)); }, {passive: true});
+addEventListener("resize", resize);
+
+// ---- with the keyboard
+cv.addEventListener("keydown", e => {
+  const step = 0.09 * fov / 1.3, k = e.key;
+  if (k === "ArrowLeft") heading -= step;
+  else if (k === "ArrowRight") heading += step;
+  else if (k === "ArrowUp") pitch = Math.min(1.5, pitch + step);
+  else if (k === "ArrowDown") pitch = Math.max(-1.5, pitch - step);
+  else if (k === "+" || k === "=") fov = Math.max(0.4, fov * 0.9);
+  else if (k === "-" || k === "_") fov = Math.min(1.9, fov * 1.1);
+  else if (k === "Enter" || k === " ") { const m = pick(forward()); if (m >= 0) go(marks[m].to); else live.textContent = "No ring in the middle. Look at one, or use the list of places."; }
+  else if (k === "p" || k === "P") showList(true);
+  else if (/^[1-9]$/.test(k)) go(Number(k) - 1);
+  else return;
+  e.preventDefault(); quiet();
+});
+hint.textContent = coarse ? "Drag to look around. Tap a ring to go there." : "Drag to look around. Click a ring to go there.";
+function quiet(){ hint.style.opacity = 0; setTimeout(() => { hint.hidden = true; }, 700); }
+
+// ---- a phone's own movement: where its back is pointing (the sideways tilt is left out, so the horizon stays level)
+const gyroBtn = $("gyro");
+if (window.DeviceOrientationEvent && /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent)) gyroBtn.hidden = false;
+gyroBtn.onclick = async () => {
+  try { if (DeviceOrientationEvent.requestPermission && await DeviceOrientationEvent.requestPermission() !== "granted") return; } catch (e) {}
+  gyroBtn.hidden = true; quiet();
+  let offset = null;
+  addEventListener("deviceorientation", e => {
+    if (e.alpha == null || e.beta == null) return;
+    const a = e.alpha*RAD, b = e.beta*RAD, g = (e.gamma||0)*RAD;
+    // where the phone's back points, in east, north and up
+    const f = [-(Math.cos(a)*Math.sin(g) + Math.sin(a)*Math.sin(b)*Math.cos(g)), -(Math.sin(a)*Math.sin(g) - Math.cos(a)*Math.sin(b)*Math.cos(g)), -(Math.cos(b)*Math.cos(g))];
+    const h = Math.atan2(f[0], f[1]);
+    // (it carries on from where you were looking, whichever way the phone calls north)
+    if (offset === null) offset = heading - h;
+    heading = h + offset; pitch = Math.max(-1.5, Math.min(1.5, Math.asin(Math.max(-1, Math.min(1, f[2])))));
+  });
+};
+
+// ---- a headset, through WebXR
+const vrBtn = $("vr");
+if (navigator.xr) navigator.xr.isSessionSupported("immersive-vr").then(ok => { vrBtn.hidden = !ok; }).catch(() => {});
+vrBtn.onclick = async () => {
+  let session;
+  try { session = await navigator.xr.requestSession("immersive-vr"); } catch (e) { live.textContent = "The headset could not be started."; return; }
+  xr = session; xrTurn = heading;
+  await gl.makeXRCompatible();
+  session.updateRenderState({baseLayer: new XRWebGLLayer(session, gl)});
+  const space = await session.requestReferenceSpace("local");
+  let lookAt = 0, aimAt = -1;
+  session.addEventListener("end", () => { xr = null; heading = headingOf(lastGaze); gl.bindFramebuffer(gl.FRAMEBUFFER, null); requestAnimationFrame(flatLoop); });
+  // the trigger: go to the ring the controller points at; a headset with no controller points with its gaze, and a tap goes
+  session.addEventListener("select", e => {
+    let ray = lastGaze;
+    if (e.inputSource.targetRayMode === "tracked-pointer") { const p = e.frame.getPose(e.inputSource.targetRaySpace, space); if (p) ray = unit(back(rotY(xrTurn), [-p.transform.matrix[8], -p.transform.matrix[9], -p.transform.matrix[10]])); }
+    const k = pick(ray); if (k >= 0) go(marks[k].to);
+  });
+  session.requestAnimationFrame(function onXR(t, frame){
+    session.requestAnimationFrame(onXR);
+    tick(now());
+    const pose = frame.getViewerPose(space), layer = session.renderState.baseLayer;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer);
+    gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+    if (!pose) return;
+    const turn = rotY(xrTurn), views = pose.views.map(v => { const m = v.transform.inverse.matrix.slice(); m[12] = m[13] = m[14] = 0; return mul(m, turn); });
+    // (a view's own rotation, turned back, says which way the head points)
+    lastGaze = unit(back(views[0], [0, 0, -1]));
+    const rays = [], pointing = [...session.inputSources].filter(s => s.targetRayMode === "tracked-pointer");
+    for (const s of pointing) { const p = frame.getPose(s.targetRaySpace, space); if (p) rays.push(unit(back(turn, [-p.transform.matrix[8], -p.transform.matrix[9], -p.transform.matrix[10]]))); }
+    // no controller: wait a moment looking at a ring, and it goes
+    const aim = rays.length ? rays : [lastGaze];
+    let prog = 0; hover = -1;
+    for (const r of aim) { const k = pick(r); if (k >= 0) { hover = k; break; } }
+    if (!rays.length) {
+      if (hover !== aimAt) { aimAt = hover; lookAt = now(); }
+      if (hover >= 0 && !going) { prog = Math.min(1, (now() - lookAt) / 1600); if (prog >= 1) { const to = marks[hover].to; hover = -1; aimAt = -1; go(to); prog = 0; } }
+    }
+    for (const v of pose.views) {
+      const vp = layer.getViewport(v);
+      gl.viewport(vp.x, vp.y, vp.width, vp.height);
+      // the picture sits at infinity: keep the turn of the head, drop where it is, so both eyes see the same world
+      drawWorld(mul(v.projectionMatrix, views[pose.views.indexOf(v)]), hover, prog, aim);
+    }
+  });
+};
+
+// ---- begin
+go(0);
+requestAnimationFrame(flatLoop);
+}
+</script>
+</body>
+</html>
