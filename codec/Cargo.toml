@@ -1,6 +1,6 @@
 [package]
 name = "rendercraft-codec"
-version = "0.3.1"
+version = "0.3.2"
 edition = "2021"
 license = "MIT"
 description = "RenderCraft's .mp4 encoders (AV1 built in, H.264 the OS's own way)"

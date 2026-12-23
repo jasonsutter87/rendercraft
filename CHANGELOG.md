@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.2
 
 ### New
 - **Plugins**: small JavaScript programs that run sandboxed and can only do commands, to do the same thing over and over, like a picture of every view by day, dusk and night. A plugin is a folder (`plugin.json` and `main.js`) or one `.js` file in RenderCraft's `plugins` folder, or one you name. `rendercraft plugins` lists them, `rendercraft plugin NAME --input key=value` runs one, and an assistant has `plugins` and `run_plugin`. A plugin has no files, network, processes or environment of its own; its commands get the same checks as any others; its own running is stopped after 10 seconds, its memory at 64 MB, and what it asks for at 500 commands. Two come to try, in `plugins/`: `every-view` and `try-finishes`. How to write one: docs/PLUGINS.md. (#46)
