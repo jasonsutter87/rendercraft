@@ -118,6 +118,9 @@ struct PropArg {
     at: [f32; 3],
     turn: Option<f32>,
     scale: Option<f32>,
+    #[serde(default)]
+    walk: Vec<[f32; 3]>,
+    pace: Option<f32>,
 }
 
 /// Grass over an area, from one corner to the one across from it.
@@ -131,14 +134,19 @@ struct GrassArg {
     plants: Option<f32>,
 }
 
-fn props(set: &[PropArg], grass: &[GrassArg]) -> Result<Props> {
+fn props(set: &[PropArg], grass: &[GrassArg], breeze: f32) -> Result<Props> {
+    ensure!(breeze.is_finite(), "breeze has to be a number");
     ensure!(set.len() <= crate::props::MOST_PROPS, "not more than {} props", crate::props::MOST_PROPS);
     ensure!(grass.len() <= crate::props::MOST_LAWNS, "not more than {} areas of grass", crate::props::MOST_LAWNS);
-    let mut out = Props::default();
+    let mut out = Props { breeze: breeze.clamp(0.0, 1.0), ..Default::default() };
     for p in set {
-        ensure!(p.at.iter().chain(&p.turn).chain(&p.scale).all(|v| v.is_finite()), "a prop's numbers have to be numbers");
+        ensure!(p.at.iter().chain(&p.turn).chain(&p.scale).chain(&p.pace).chain(p.walk.iter().flatten()).all(|v| v.is_finite()), "a prop's numbers have to be numbers");
         ensure!(crate::shapes::LIBRARY.iter().any(|e| e.id == p.kind), "there is no prop called \"{}\"; there is: {}", p.kind, names(crate::shapes::LIBRARY.iter().map(|e| e.id)));
-        out.set.push(Prop { turn: p.turn.unwrap_or(0.0).rem_euclid(360.0), scale: p.scale.unwrap_or(1.0).clamp(*SIZES.start(), *SIZES.end()), ..Prop::new(&p.kind, p.at.into()) });
+        let walk: Vec<Vec3> = p.walk.iter().map(|w| Vec3::from(*w)).collect();
+        ensure!(walk.len() <= crate::props::MOST_STEPS, "not more than {} places to walk to", crate::props::MOST_STEPS);
+        ensure!(walk.is_empty() || Prop::new(&p.kind, Vec3::ZERO).can_walk(), "\"{}\" can't walk; these can: {}", p.kind, names(crate::shapes::LIBRARY.iter().filter(|e| e.walks).map(|e| e.id)));
+        let pace = p.pace.unwrap_or(1.3).clamp(*crate::props::PACES.start(), *crate::props::PACES.end());
+        out.set.push(Prop { walk, pace, turn: p.turn.unwrap_or(0.0).rem_euclid(360.0), scale: p.scale.unwrap_or(1.0).clamp(*SIZES.start(), *SIZES.end()), ..Prop::new(&p.kind, p.at.into()) });
     }
     for g in grass {
         ensure!(g.from.iter().chain(&g.to).chain(&g.thick).chain(&g.tall).chain(&g.plants).all(|v| v.is_finite()), "the grass's numbers have to be numbers");
@@ -210,6 +218,7 @@ struct LightArgs {
     materials: Vec<MaterialArg>,
     props: Vec<PropArg>,
     grass: Vec<GrassArg>,
+    breeze: f32,
     /// what's behind the model where the sky would be: "sky", "clear", "#rrggbb" or a picture's file
     backdrop: Option<String>,
     /// a saved picture has its passes saved beside it
@@ -473,7 +482,7 @@ fn setup(stage: &Stage, camera: &Camera, ceiling: bool, a: &LightArgs, real: Opt
         });
     }
     ensure!(a.decals.len() <= crate::trace::MOST_DECALS, "not more than {} decals", crate::trace::MOST_DECALS);
-    let mut coats = crate::trace::Coats { props: props(&a.props, &a.grass)?, ..Default::default() };
+    let mut coats = crate::trace::Coats { props: props(&a.props, &a.grass, a.breeze)?, ..Default::default() };
     for d in &a.decals {
         let (at, facing) = match d.facing {
             Some(f) => (Vec3::from(d.at), Vec3::from(f).try_normalize().context("a decal's facing is which way it faces, not nothing")?),
@@ -1065,6 +1074,8 @@ pub fn catalog() -> Value {
             "at": place("where it stands: on the floor, or on the ground outside, whose height is the last number of `from` in what open_model says"),
             "turn": number("degrees, anticlockwise from above; at 0 its front is to the south (-y)"),
             "scale": number("1 is life size (0.1 to 10)"),
+            "walk": { "type": "array", "description": "in a film: the places this person walks to, one after the other, from `at`; then they stand (the four grown-ups who stand can)", "items": place("where to") },
+            "pace": number("how fast they walk, metres a second (1.3 if not said)"),
         } } },
         "grass": { "type": "array", "description": "grass over level pieces of ground; it doesn't come up through floors", "items": { "type": "object", "required": ["from", "to"], "properties": {
             "from": place("one corner"),
@@ -1073,6 +1084,7 @@ pub fn catalog() -> Value {
             "tall": number("how long it is: 1 is an ordinary lawn's"),
             "plants": number("small plants among it, 0 (none, if not said) to 1 (a meadow)"),
         } } },
+        "breeze": number("in a film: how much plants and grass move, 0 (not at all, if not said) to 1"),
         "light_groups": { "type": "array", "description": "lights set together (a light mix): each group dials all its lights up, down, or to one colour, on top of how each is set", "items": { "type": "object", "required": ["name", "lights"], "properties": {
             "name": { "type": "string" },
             "lights": { "type": "array", "items": { "type": "string" }, "description": "the names of the model's lights (as open_model says) and of added ones" },
