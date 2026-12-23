@@ -68,17 +68,80 @@ fn away(v: f32) -> f32 { return select(v, select(1e-9, -1e-9, v < 0.0), abs(v) <
 fn mat_of(tri: u32) -> u32 { return bitcast<u32>(tris[3u * tri].w) * MAT; }
 fn kind_of(tri: u32) -> u32 { return bitcast<u32>(mats[mat_of(tri) + 1u].y); }
 
-/// The nearest hit within `far` in one tree: the model's (`root` 0), or a placed thing's, in its own space. Lengths along the
-/// ray are the world's either way. `cut_o` and `cut_d`: how far past the section the ray starts, and how fast it goes there.
-fn walk(root: u32, copy: u32, o: vec3f, d: vec3f, far: f32, shadow: bool, cut_o: f32, cut_d: f32) -> Hit {
+fn prop_slab(at: u32, o: vec3f, inv: vec3f, tmax: f32) -> f32 {
+  let a = (bitcast<vec3f>(decals[at].xyz) - o) * inv;
+  let b = (bitcast<vec3f>(decals[at + 1u].xyz) - o) * inv;
+  let lo = min(a, b);
+  let hi = max(a, b);
+  let tn = max(lo.x, max(lo.y, lo.z));
+  let tf = min(hi.x, min(hi.y, hi.z));
+  return select(FAR * 4.0, tn, tf >= max(tn, 0.0) && tn < tmax);
+}
+
+/// The nearest hit within `far`. With `shadow` it stops at the first thing that is not glass (t = -1), and otherwise gives
+/// some pane of glass, or nothing.
+/// The model's tree and then the placed things' are gone through by the same few lines, with the ray put into each thing's own
+/// space (lengths along it stay the world's). Not a function for one tree, called for each: a shader's functions are copied to
+/// where they're called, this one is called in many places, and Windows' software card then took over a minute to get it ready.
+fn closest(o: vec3f, d: vec3f, far: f32, shadow: bool) -> Hit {
+  // how far past the section the ray starts, and how fast it goes there
+  let cut_o = dot(P.cut.xyz, o) - P.cut.w;
+  let cut_d = dot(P.cut.xyz, d);
+  let inv = 1.0 / vec3f(away(d.x), away(d.y), away(d.z));
+  let props = decals[0].y;
+  let copies = decals[0].z;
   var best = Hit(FAR, NONE, 0.0, 0.0, NONE);
   var tmax = far;
-  let inv = 1.0 / vec3f(away(d.x), away(d.y), away(d.z));
+  // the tree it's in now, and the ray as that has it
+  var copy = NONE;
+  var ro = o;
+  var rd = d;
+  var rinv = inv;
   var stack: array<u32, 64>;
   var sp = 0u;
-  var node = root;
-  if (slab(root, o, inv, far) > FAR) { return best; }
+  var node = select(NONE, 0u, bitcast<u32>(P.lens.w) > 0u && slab(0u, o, inv, far) <= FAR);
+  // the tree of placed things: boxes to look in yet, and the copies of the leaf it's at
+  var above: array<u32, 32>;
+  var up = select(0u, 1u, props > 0u);
+  above[0] = 0u;
+  var one = 0u;
+  var end = 0u;
   loop {
+    if (node == NONE) {
+      if (one < end) {
+        // into the next copy
+        let r = copies + 4u * one;
+        let r0 = bitcast<vec4f>(decals[r]);
+        let r1 = bitcast<vec4f>(decals[r + 1u]);
+        let r2 = bitcast<vec4f>(decals[r + 2u]);
+        let root = decals[r + 3u].x;
+        copy = one;
+        one++;
+        ro = vec3f(dot(r0.xyz, o) + r0.w, dot(r1.xyz, o) + r1.w, dot(r2.xyz, o) + r2.w);
+        rd = vec3f(dot(r0.xyz, d), dot(r1.xyz, d), dot(r2.xyz, d));
+        rinv = 1.0 / vec3f(away(rd.x), away(rd.y), away(rd.z));
+        if (slab(root, ro, rinv, tmax) <= FAR) { node = root; }
+        continue;
+      }
+      if (up == 0u) { break; }
+      up--;
+      let at = props + 2u * above[up];
+      if (prop_slab(at, o, inv, tmax) > FAR) { continue; }
+      let first = decals[at].w;
+      let count = decals[at + 1u].w;
+      if (count > 0u) {
+        one = first;
+        end = first + count;
+        continue;
+      }
+      // the nearer one last, so that it's looked in first
+      let dl = prop_slab(props + 2u * first, o, inv, tmax);
+      let dr = prop_slab(props + 2u * first + 2u, o, inv, tmax);
+      let near = select(1u, 0u, dl < dr);
+      if (max(dl, dr) <= FAR && up < 32u) { above[up] = first + 1u - near; up++; }
+      if (min(dl, dr) <= FAR && up < 32u) { above[up] = first + near; up++; }
+      continue;
+    }
     let first = bitcast<u32>(nodes[2u * node].w);
     let count = bitcast<u32>(nodes[2u * node + 1u].w);
     var next = NONE;
@@ -87,15 +150,15 @@ fn walk(root: u32, copy: u32, o: vec3f, d: vec3f, far: f32, shadow: bool, cut_o:
         let a = tris[3u * i].xyz;
         let e1 = tris[3u * i + 1u].xyz;
         let e2 = tris[3u * i + 2u].xyz;
-        let p = cross(d, e2);
+        let p = cross(rd, e2);
         let det = dot(e1, p);
         if (abs(det) < 1e-12) { continue; }
         let k = 1.0 / det;
-        let s = o - a;
+        let s = ro - a;
         let u = dot(s, p) * k;
         if (u < 0.0 || u > 1.0) { continue; }
         let q = cross(s, e1);
-        let v = dot(d, q) * k;
+        let v = dot(rd, q) * k;
         if (v < 0.0 || u + v > 1.0) { continue; }
         let t = dot(e2, q) * k;
         if (t > 1e-4 && t < tmax && cut_o + cut_d * t <= 0.0) {
@@ -104,8 +167,8 @@ fn walk(root: u32, copy: u32, o: vec3f, d: vec3f, far: f32, shadow: bool, cut_o:
         }
       }
     } else {
-      let dl = slab(first, o, inv, tmax);
-      let dr = slab(first + 1u, o, inv, tmax);
+      let dl = slab(first, ro, rinv, tmax);
+      let dr = slab(first + 1u, ro, rinv, tmax);
       let l = dl <= FAR;
       let r = dr <= FAR;
       if (l && r) {
@@ -120,67 +183,9 @@ fn walk(root: u32, copy: u32, o: vec3f, d: vec3f, far: f32, shadow: bool, cut_o:
     // a box put aside may lie behind what was hit since
     while (next == NONE && sp > 0u) {
       sp--;
-      if (slab(stack[sp], o, inv, tmax) <= FAR) { next = stack[sp]; }
+      if (slab(stack[sp], ro, rinv, tmax) <= FAR) { next = stack[sp]; }
     }
-    if (next == NONE) { break; }
     node = next;
-  }
-  return best;
-}
-
-fn prop_slab(at: u32, o: vec3f, inv: vec3f, tmax: f32) -> f32 {
-  let a = (bitcast<vec3f>(decals[at].xyz) - o) * inv;
-  let b = (bitcast<vec3f>(decals[at + 1u].xyz) - o) * inv;
-  let lo = min(a, b);
-  let hi = max(a, b);
-  let tn = max(lo.x, max(lo.y, lo.z));
-  let tf = min(hi.x, min(hi.y, hi.z));
-  return select(FAR * 4.0, tn, tf >= max(tn, 0.0) && tn < tmax);
-}
-
-/// The nearest hit within `far`. With `shadow` it stops at the first thing that is not glass (t = -1), and otherwise gives
-/// some pane of glass, or nothing.
-fn closest(o: vec3f, d: vec3f, far: f32, shadow: bool) -> Hit {
-  let cut_o = dot(P.cut.xyz, o) - P.cut.w;
-  let cut_d = dot(P.cut.xyz, d);
-  var best = Hit(FAR, NONE, 0.0, 0.0, NONE);
-  if (bitcast<u32>(P.lens.w) > 0u) { best = walk(0u, NONE, o, d, far, shadow, cut_o, cut_d); }
-  let props = decals[0].y;
-  if (props == 0u || best.t < 0.0) { return best; }
-  let copies = decals[0].z;
-  let inv = 1.0 / vec3f(away(d.x), away(d.y), away(d.z));
-  var tmax = select(min(far, best.t), far, shadow);
-  var stack: array<u32, 32>;
-  var sp = 1u;
-  stack[0] = 0u;
-  while (sp > 0u) {
-    sp--;
-    let at = props + 2u * stack[sp];
-    if (prop_slab(at, o, inv, tmax) > FAR) { continue; }
-    let first = decals[at].w;
-    let count = decals[at + 1u].w;
-    if (count == 0u) {
-      // the nearer one last, so that it's looked in first
-      let dl = prop_slab(props + 2u * first, o, inv, tmax);
-      let dr = prop_slab(props + 2u * first + 2u, o, inv, tmax);
-      let near = select(1u, 0u, dl < dr);
-      if (max(dl, dr) <= FAR && sp < 32u) { stack[sp] = first + 1u - near; sp++; }
-      if (min(dl, dr) <= FAR && sp < 32u) { stack[sp] = first + near; sp++; }
-      continue;
-    }
-    for (var i = first; i < first + count; i++) {
-      let r = copies + 4u * i;
-      let r0 = bitcast<vec4f>(decals[r]);
-      let r1 = bitcast<vec4f>(decals[r + 1u]);
-      let r2 = bitcast<vec4f>(decals[r + 2u]);
-      let own_o = vec3f(dot(r0.xyz, o) + r0.w, dot(r1.xyz, o) + r1.w, dot(r2.xyz, o) + r2.w);
-      let own_d = vec3f(dot(r0.xyz, d), dot(r1.xyz, d), dot(r2.xyz, d));
-      let h = walk(decals[r + 3u].x, i, own_o, own_d, tmax, shadow, cut_o, cut_d);
-      if (h.tri == NONE) { continue; }
-      if (h.t < 0.0) { return h; }
-      best = h;
-      if (!shadow) { tmax = h.t; }
-    }
   }
   return best;
 }
