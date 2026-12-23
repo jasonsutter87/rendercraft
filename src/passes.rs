@@ -2,7 +2,9 @@
 //! before the film curve (high range, linear), with how far, which way and what each pixel is; and plain pictures of the
 //! depth, the normals and the materials and things, for programs that don't read EXR.
 
-use crate::trace::{Camera, Scene, Sums};
+use crate::props::Props;
+use crate::trace::placed::{Copy, Placed, Shape};
+use crate::trace::{Camera, Scene, Sums, GROUND};
 use anyhow::Result;
 use glam::Vec3;
 use image::{ImageBuffer, Luma, Rgb, RgbImage};
@@ -16,7 +18,8 @@ pub fn names(to: &Path) -> Vec<PathBuf> {
 
 /// `exposure`: what the light was multiplied by for the picture (white balance and brightness, before the film curve).
 /// `clear`: the sky was left out (a backdrop), so what's in front of it has its alpha; else the sky is part of the picture.
-pub fn save(sums: &Sums, scene: &Scene, camera: &Camera, exposure: Vec3, clear: bool, to: &Path, replace: bool) -> Result<()> {
+#[allow(clippy::too_many_arguments)]
+pub fn save(sums: &Sums, scene: &Scene, props: &Props, camera: &Camera, exposure: Vec3, clear: bool, to: &Path, replace: bool) -> Result<()> {
     let (w, h) = (sums.width as usize, sums.height as usize);
     let n = (sums.samples.max(1)) as f32;
     let light: Vec<Vec3> = sums.clean().into_iter().map(|l| l * exposure).collect();
@@ -25,7 +28,7 @@ pub fn save(sums: &Sums, scene: &Scene, camera: &Camera, exposure: Vec3, clear: 
     let sky = sums.open_sky();
     let far: Vec<f32> = sums.far.iter().zip(&sky).map(|(f, s)| if *s > 0.5 { f32::INFINITY } else { f / n }).collect();
     let alpha: Vec<f32> = sky.iter().map(|s| if clear { 1.0 - s } else { 1.0 }).collect();
-    let (material, object) = ids(scene, camera, w, h);
+    let (material, object) = ids(scene, props, camera, w, h);
 
     let names = names(to);
     // (said before any is written, so there's not half a set)
@@ -60,14 +63,35 @@ pub fn save(sums: &Sums, scene: &Scene, camera: &Camera, exposure: Vec3, clear: 
 }
 
 /// Which material and which thing is seen in the middle of each pixel (None: the sky). Worked out here, from the same
-/// triangles the card has, along the camera's own rays.
-fn ids(scene: &Scene, camera: &Camera, w: usize, h: usize) -> (Vec<Option<u32>>, Vec<Option<u32>>) {
+/// triangles the card has, along the camera's own rays. What's placed is numbered on from the model's own: each thing (and each
+/// lawn) is one, and the materials of each kind of thing are its own.
+fn ids(scene: &Scene, props: &Props, camera: &Camera, w: usize, h: usize) -> (Vec<Option<u32>>, Vec<Option<u32>>) {
     let frame = camera.frame(w as f32 / h as f32);
+    let (of, copies): (Vec<u32>, Vec<Copy>) = props.each(scene).into_iter().unzip();
+    let placed = Placed::new(&copies);
+    let things = scene.things.iter().filter(|t| **t != GROUND).max().map_or(0, |t| t + 1);
+    let mut kinds: Vec<(*const Shape, u32)> = vec![];
+    let mut mats = scene.mats.len() as u32;
+    let first: Vec<u32> = copies.iter().map(|c| {
+        let p = std::sync::Arc::as_ptr(&c.shape);
+        if let Some(k) = kinds.iter().find(|k| k.0 == p) {
+            return k.1;
+        }
+        kinds.push((p, mats));
+        mats += c.shape.mats.len() as u32;
+        mats - c.shape.mats.len() as u32
+    }).collect();
     let mut rows: Vec<(Vec<Option<u32>>, Vec<Option<u32>>)> = vec![Default::default(); h];
     crate::denoise::each(rows.iter_mut().collect(), |y, row| {
         for x in 0..w {
             let (o, d) = frame.ray((x as f32 + 0.5) / w as f32 * 2.0 - 1.0, 1.0 - (y as f32 + 0.5) / h as f32 * 2.0);
-            let hit = scene.hit_kept(o, d, camera.cut).map(|(_, i)| &scene.bvh.tris[i]);
+            let hit = scene.hit_kept(o, d, camera.cut);
+            if let Some((_, c, i)) = placed.hit(o, d, hit.map_or(f32::MAX, |h| h.0), camera.cut) {
+                row.0.push(Some(first[c] + copies[c].shape.bvh.tris[i].mat));
+                row.1.push(Some(things + of[c]));
+                continue;
+            }
+            let hit = hit.map(|(_, i)| &scene.bvh.tris[i]);
             row.0.push(hit.map(|t| t.mat));
             row.1.push(hit.map(|t| scene.things[t.id as usize]));
         }
@@ -178,6 +202,27 @@ mod tests {
         let r = second + 8 + w * 4;
         assert_eq!(f32::from_le_bytes(b[r..r + 4].try_into().unwrap()), 3.0);
         assert_eq!(b.len(), table_at + h * 8 + h * (8 + 3 * w * 4));
+    }
+
+    #[test]
+    fn what_is_placed_has_ids_of_its_own() {
+        let s = crate::build::scene(&crate::model::read(&crate::model::open(Path::new("scene/room.sketchcraft")).unwrap(), glam::DVec3::ZERO));
+        let (lo, hi) = s.extent();
+        // from above, beside the room: the ground, and two of a kind on it
+        let at = Vec3::new(lo.x - 6.0, lo.y - 6.0, lo.z);
+        let camera = Camera { eye: at + Vec3::new(0.0, -0.1, hi.z + 8.0), target: at, fov: 40.0, lens: 0.0, focus: None, shape: Default::default(), cut: None };
+        let two = Props { set: [-1.5, 1.5].map(|x| crate::props::Prop::new("sofa", at + Vec3::X * x)).into(), ..Default::default() };
+        let (m, o) = ids(&s, &two, &camera, 64, 64);
+        let (bare_m, bare_o) = ids(&s, &Props::default(), &camera, 64, 64);
+        let only = |a: &[Option<u32>], b: &[Option<u32>]| a.iter().filter(|x| !b.contains(x)).flatten().copied().collect::<std::collections::BTreeSet<u32>>();
+        assert_eq!(only(&o, &bare_o).len(), 2, "each is a thing of its own");
+        assert!(only(&m, &bare_m).iter().all(|m| *m >= s.mats.len() as u32) && !only(&m, &bare_m).is_empty());
+        // both are made of the same things
+        let of = |thing: u32| o.iter().zip(&m).filter(|x| *x.0 == Some(thing)).map(|x| x.1.unwrap()).collect::<std::collections::BTreeSet<u32>>();
+        let things: Vec<u32> = only(&o, &bare_o).into_iter().collect();
+        assert!(!of(things[0]).is_disjoint(&of(things[1])));
+        // what isn't covered is as it was
+        assert!(o.iter().zip(&bare_o).all(|(a, b)| a == b || things.contains(&a.unwrap())));
     }
 
     #[test]

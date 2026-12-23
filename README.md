@@ -26,7 +26,11 @@ It's one app, and you don't need SketchCraft, SketchUp or Blender to use it. It 
 
 **Light it your way.** Click a lamp to switch it off, warm it up or give it a colour. Add bulbs, spotlights and glowing panels, and a little haze to see the beams.
 
+**Bring it to life.** Put people, trees, plants and furniture beside your model, and grass around it. In a film, people can walk and plants move in the breeze.
+
 **Make a film.** Glide through the room, or watch a whole day go by, from sunrise to night. Save it as an MP4 or a GIF.
+
+**Let people walk through it.** Save a web page of 360° pictures that they can look around in and step between, on a computer, a phone or in a headset's browser.
 
 **Work the way you like.** Use it light or dark, put the panels on either side or on another screen, and make everything bigger or smaller. You can also use it from the keyboard, and it's built to work with screen readers.
 

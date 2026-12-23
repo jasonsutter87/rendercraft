@@ -1,6 +1,7 @@
 //! Saving a picture or a film, and saying how it went.
 
 use crate::studio::{Pan, Take, Wish};
+use crate::walkthrough::Walk;
 use crate::trace::Camera;
 use crate::style::{self, button, colours, strong, WIDE};
 use crate::trace::Dials;
@@ -101,6 +102,22 @@ impl App {
         }
     }
 
+    /// The ticked views (the model's, then the ones saved here) as a walkthrough: linked panoramas in one web page.
+    pub(super) fn save_walk(&mut self) {
+        let all: Vec<&(String, Camera)> = self.views.iter().chain(&self.mine).collect();
+        let places: Vec<(String, Camera)> = all.iter().enumerate().filter(|(i, _)| self.ticked.get(*i) == Some(&true)).map(|(_, v)| (*v).clone()).collect();
+        if places.len() < 2 || places.len() > crate::walk::MOST_PLACES {
+            self.note = Some(Note::Trouble(format!("Tick from 2 to {} views under Save several views: a walkthrough goes between them.", crate::walk::MOST_PLACES)));
+            return;
+        }
+        let name = self.name.clone().unwrap_or_default();
+        if let Some(to) = rfd::FileDialog::new().set_file_name(format!("{name}-walkthrough.html")).add_filter("Web page", &["html"]).save_file() {
+            let to = if to.extension().is_some_and(|e| e.eq_ignore_ascii_case("html")) { to } else { PathBuf::from(format!("{}.html", to.display())) };
+            let walk = Walk { name, places, setup: self.setup(), ceiling: self.ceiling, height: crate::walk::USUAL_HEIGHT, samples: self.samples(false), to, replace: true };
+            self.enqueue(Job { name: file_name(&walk.to), of: walk.work(), work: Work::Walk(Box::new(walk)) });
+        }
+    }
+
     /// At the foot of the controls: saving, and how it went.
     pub(super) fn finish(&mut self, ui: &mut egui::Ui) {
         let c = colours(ui);
@@ -162,6 +179,12 @@ impl App {
             ui.add_space(4.0);
             if ui.add_enabled_ui(!self.waiting, |ui| style::says(button(ui, None, "Save 360° panorama", false, Some(WIDE)), "A spot to stand in and look all around — a web page to open or share, ready for a headset.")).inner.clicked() {
                 self.save_pano();
+            }
+            // and one that goes between the views, to walk about in (or in a headset)
+            let many = self.views.len() + self.mine.len() >= 2;
+            ui.add_space(4.0);
+            if ui.add_enabled_ui(!self.waiting && many, |ui| style::says(button(ui, None, "Save walkthrough", false, Some(WIDE)), "A web page of 360° pictures from the views ticked under Save several views, with rings to go from one to the next. It works on a computer, a phone and in a headset.")).inner.clicked() {
+                self.save_walk();
             }
         }
     }

@@ -30,6 +30,19 @@ On Windows and Linux, `command` is where you put `RenderCraft.exe` or `rendercra
 
 An assistant can only write over pictures and films it made in the same session, and only when it asks to. It can't write over yours.
 
+## Commands, serving and plugins
+
+Everything that can be done without the window is a [command](COMMANDS.md), reached four ways, all through the same `Session::run` in `src/commands.rs` (so they all get the same checks):
+
+```sh
+rendercraft run script.jsonl      # a file of commands, one a line; stops at the first that goes wrong
+rendercraft serve                 # commands as they come, on standard input; answers each, goes on after a failure
+rendercraft mcp                   # for an assistant
+rendercraft plugin every-view --input model=scene/room.sketchcraft
+```
+
+`serve` and `mcp` talk over standard input and output and open no network port. [Plugins](PLUGINS.md) are JavaScript that runs sandboxed (QuickJS, from the `rquickjs` crate; `src/plugin/`) and can only ask for commands: no files, network, processes or environment, and limits on its time, memory, recursion and the commands it asks for. The two that come with RenderCraft are in `plugins/`.
+
 ## Build it
 
 You need [Rust](https://rustup.rs).

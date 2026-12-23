@@ -18,6 +18,6 @@ for p in sorted(meta["packages"], key=lambda p: p["name"]):
         continue
     print("=" * 80 + f"\n{p['name']} {p['version']} ({p['license'] or 'see below'}) {p['repository'] or ''}\n")
     home = Path(p["manifest_path"]).parent
-    for f in sorted(home.iterdir()) + sorted((home / "upstream").glob("*")):
+    for f in sorted(home.iterdir()) + sorted((home / "upstream").glob("*")) + sorted((home / "quickjs").glob("LICENSE*")):
         if f.is_file() and f.name.upper().startswith(("LICENSE", "LICENCE", "COPYING", "NOTICE")):
             print(f.read_text(encoding="utf-8", errors="replace") + "\n")

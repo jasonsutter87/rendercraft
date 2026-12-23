@@ -2,6 +2,7 @@
 
 use crate::trace::{Camera, Card, Coats, Dials, Light, Scene, Shot, Sums, Uploaded};
 use crate::film::Film;
+use crate::props::Props;
 use crate::setup::Setup;
 use crate::steady::{Seen, Steady};
 use crate::{build, look, model, rooms, sun, surfaces, video};
@@ -158,7 +159,7 @@ pub fn cut_out(sums: &Sums, gain: f32, dark: f32, by: Option<Metered>, post: &lo
 /// And its passes beside it, if they're asked for (`post.passes`): `seen` is what it's of, and from where.
 /// `replace`: the picture may be written over; `passes_over`: so may the passes beside it. (A person who chose a picture's
 /// name in a window was asked only about the picture: theirs may not, and one already there stops the save.)
-pub fn keep(sums: &Sums, gain: f32, dark: f32, by: Option<Metered>, post: &look::Post, picture: &RgbImage, to: &Path, (replace, passes_over): (bool, bool), seen: (&Scene, &Camera), dpi: Option<u32>) -> Result<()> {
+pub fn keep(sums: &Sums, gain: f32, dark: f32, by: Option<Metered>, post: &look::Post, picture: &RgbImage, to: &Path, (replace, passes_over): (bool, bool), seen: (&Scene, &Props, &Camera), dpi: Option<u32>) -> Result<()> {
     // (all that could stop it, before anything is written)
     let clear = post.backdrop == look::Backdrop::Clear;
     ensure!(!clear || is_kind(to, &["png"]), "a picture with nothing behind it has to be a .png, to keep what's see-through");
@@ -170,7 +171,7 @@ pub fn keep(sums: &Sums, gain: f32, dark: f32, by: Option<Metered>, post: &look:
     if post.passes {
         let clean = sums.clean();
         let by = by.unwrap_or_else(|| look_at(&clean, sums, dark));
-        crate::passes::save(sums, seen.0, seen.1, by.white * by.exposure * gain * post.tint(), !post.backdrop.is_sky(), to, passes_over)?;
+        crate::passes::save(sums, seen.0, seen.1, seen.2, by.white * by.exposure * gain * post.tint(), !post.backdrop.is_sky(), to, passes_over)?;
     }
     if clear {
         return crate::safe::see_through(&cut_out(sums, gain, dark, by, post), to, replace);
@@ -241,7 +242,7 @@ pub fn still_kept(card: &Card, stage: &Stage, camera: &Camera, setup: &Setup, ce
     let sums = job.sums()?;
     let picture = develop(&sums, setup.brighter.exp2(), light.dark, Some(by), &setup.post);
     if let Some((to, replace, dpi)) = to {
-        keep(&sums, setup.brighter.exp2(), light.dark, Some(by), &setup.post, &picture, to, (replace, replace), (scene, camera), dpi)?;
+        keep(&sums, setup.brighter.exp2(), light.dark, Some(by), &setup.post, &picture, to, (replace, replace), (scene, &setup.coats.props, camera), dpi)?;
     }
     Ok(picture)
 }
@@ -267,30 +268,35 @@ pub fn panorama(card: &Card, stage: &Stage, camera: &Camera, setup: &Setup, heig
 }
 
 /// Renders a panorama a few samples at a time, saying how far it's come, and writes the web page. `on(done)` returns false to stop.
-fn save_pano(card: &Card, stage: &Stage, pan: &Pan, mut on: impl FnMut(u32) -> bool) -> Result<bool> {
-    let (scene, up) = stage.seen(&pan.camera, pan.ceiling);
-    let light = Light { behind: false, ..pan.setup.light() };
-    card.recoat(up, scene, &pan.setup.coats)?;
+fn save_pano(card: &Card, stage: &Stage, pan: &Pan, on: impl FnMut(u32) -> bool) -> Result<bool> {
+    let Some(img) = pano_picture(card, stage, &pan.camera, &pan.setup, pan.ceiling, pan.height, pan.samples, on)? else { return Ok(false) };
+    crate::pano::save(&img, &pan.to)?;
+    Ok(true)
+}
+
+/// The picture of a panorama, drawn a few samples at a time; nothing if `on(done)` said to stop.
+pub fn pano_picture(card: &Card, stage: &Stage, camera: &Camera, setup: &Setup, ceiling: bool, height: u32, samples: u32, mut on: impl FnMut(u32) -> bool) -> Result<Option<RgbImage>> {
+    let (scene, up) = stage.seen(camera, ceiling);
+    let light = Light { behind: false, ..setup.light() };
+    card.recoat(up, scene, &setup.coats)?;
     card.relight(up, scene, &Dials::default())?;
     let pano = |w: u32, h: u32, cap: f32| Shot { width: w, height: h, bounces: BOUNCES, cap, seed: 1, time: 0.0, pano: true };
-    let mut quick = card.start(up, &pan.camera, &Light { haze: 0.0, ..light.clone() }, &pano(256, 128, f32::MAX))?;
+    let mut quick = card.start(up, camera, &Light { haze: 0.0, ..light.clone() }, &pano(256, 128, f32::MAX))?;
     quick.add(48)?;
     let qsums = quick.sums()?;
     let by = look_at(&qsums.clean(), &qsums, light.dark);
-    card.relight(up, scene, &pan.setup.dials)?;
-    let mut job = card.start(up, &pan.camera, &light, &pano(pan.height * 2, pan.height, 12.0 / (by.exposure / pan.setup.dials.loudest())))?;
+    card.relight(up, scene, &setup.dials)?;
+    let mut job = card.start(up, camera, &light, &pano(height * 2, height, 12.0 / (by.exposure / setup.dials.loudest())))?;
     let mut done = 0;
-    while done < pan.samples {
-        let n = (done / 2).clamp(2, 32).min(pan.samples - done);
+    while done < samples {
+        let n = (done / 2).clamp(2, 32).min(samples - done);
         job.add(n)?;
         done += n;
         if !on(done) {
-            return Ok(false);
+            return Ok(None);
         }
     }
-    let img = develop(&job.sums()?, pan.setup.brighter.exp2(), light.dark, Some(by), &look::Post { backdrop: look::Backdrop::Sky, ..pan.setup.post.clone() });
-    crate::pano::save(&img, &pan.to)?;
-    Ok(true)
+    Ok(Some(develop(&job.sums()?, setup.brighter.exp2(), light.dark, Some(by), &look::Post { backdrop: look::Backdrop::Sky, ..setup.post.clone() })))
 }
 
 /// A film to make.
@@ -330,7 +336,8 @@ impl Take {
 
     fn at(&self, t: f32, all: &[u64]) -> Frame {
         // (a coat isn't part of a film's keyframes; the model keeps the one it's wearing all the way through)
-        let coats = self.setup.coats.clone();
+        let mut coats = self.setup.coats.clone();
+        coats.props = coats.props.at_time(t);
         let setup = Setup { coats: coats.clone(), ..self.film.light_at(t, all).unwrap_or_else(|| self.setup.clone()) };
         let plain = Setup { coats, ..self.film.plain_at(t, all).unwrap_or_else(|| Setup { dials: Dials::default(), haze: 0.0, ..self.setup.clone() }) };
         Frame { camera: self.film.camera_at(t).unwrap_or_else(|| self.camera.clone()), setup, plain }
@@ -448,6 +455,8 @@ pub enum Ask {
     Film(Box<Take>),
     /// a 360 panorama to save as a web page
     Pano(Box<Pan>),
+    /// a walkthrough of linked panoramas to save as a web page
+    Walk(Box<crate::walkthrough::Walk>),
     /// several pictures to keep, one after the other (each has somewhere to go)
     Batch(Vec<Wish>),
     /// never mind the picture that's being saved
@@ -617,6 +626,28 @@ fn hear(ask: Ask, card: &Card, stage: &mut Option<Stage>, wish: &mut Option<Wish
                 hear(ask, card, stage, wish, seen, asks, tell);
             }
         }
+        Ask::Walk(walk) => {
+            let Some(s) = stage else { return };
+            let mut then = vec![];
+            let done = crate::walkthrough::make(card, s, &walk, |done| {
+                loop {
+                    match then_stop(asks, &mut then) {
+                        Some(true) => return false,
+                        Some(false) => continue,
+                        None => break,
+                    }
+                }
+                tell(Tell::Saving { done, of: walk.work() })
+            });
+            tell(match done {
+                Ok(true) => Tell::Saved(walk.to.clone()),
+                Ok(false) => Tell::Stopped,
+                Err(e) => Tell::Trouble(format!("{e:#}")),
+            });
+            for ask in then {
+                hear(ask, card, stage, wish, seen, asks, tell);
+            }
+        }
         Ask::Batch(wishes) => {
             let Some(s) = stage else { return };
             let total: u32 = wishes.iter().map(|w| w.samples).sum();
@@ -743,7 +774,7 @@ fn draw(card: &Card, stage: &Stage, w: &Wish, seen: &mut usize, asks: &Receiver<
         let picture = develop(&sums, w.gain, w.light.dark, metered, &w.post);
         if let (true, Some(to)) = (last, &w.save) {
             // (the window has asked, if there was one)
-            keep(&sums, w.gain, w.light.dark, metered, &w.post, &picture, to, (true, false), (scene, &w.camera), w.dpi)?;
+            keep(&sums, w.gain, w.light.dark, metered, &w.post, &picture, to, (true, false), (scene, &w.coats.props, &w.camera), w.dpi)?;
         }
         let far = shown_fraction(done, w.samples, began.elapsed().as_secs_f32(), w.seconds.filter(|_| w.save.is_none()), late);
         if !tell(Tell::Drawn(picture, w.camera.clone(), far)) {

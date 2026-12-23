@@ -111,6 +111,7 @@ impl Seen {
 fn borrow(all: &VecDeque<Seen>, of: usize, clean: bool) -> (Vec<Vec3>, Vec<Vec3>) {
     let me = &all[of];
     let others: Vec<(&Seen, bool)> = all.iter().map(|o| (o, o.camera == me.camera)).filter(|o| clean || o.1 && o.0.lit == me.lit).collect();
+    let moving = me.lit.coats.props.now.is_some();
     let mut out = vec![(Vec3::ZERO, Vec3::ZERO); me.w * me.h];
     crate::denoise::each(out.chunks_mut(me.w).collect(), |y, row: &mut [(Vec3, Vec3)]| {
         let mut found = vec![];
@@ -122,9 +123,14 @@ fn borrow(all: &VecDeque<Seen>, of: usize, clean: bool) -> (Vec<Vec3>, Vec<Vec3>
             found.clear();
             for (other, same) in &others {
                 // (from a camera that stands still, every pixel is what it was)
-                if *same {
+                // (unless something came by: then it's what it was only where it shows the same bit of the same thing)
+                let here = *same && (!moving || std::ptr::eq(*other, me) || other.normal[i].dot(n) > 0.85 && (other.far[i] - far).abs() < 0.01 * far + 0.002 && (other.albedo[i] - me.albedo[i]).abs().max_element() < 0.1);
+                if here {
                     albedo += other.albedo[i];
                     albedos += 1.0;
+                }
+                if *same && !here {
+                    continue;
                 }
                 found.extend(if *same { Some((other.light[i], other.sunlit[i])) } else { other.at(p, n, far) });
             }

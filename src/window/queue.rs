@@ -18,6 +18,7 @@ pub(super) enum Work {
     Batch(Vec<Wish>),
     Film(Box<Take>),
     Pano(Box<Pan>),
+    Walk(Box<crate::walkthrough::Walk>),
 }
 
 /// A save: what to call it, how much work it is (in samples, so the bar can show how far it's come), and what it is.
@@ -81,6 +82,7 @@ impl App {
             Work::Batch(w) => Ask::Batch(w),
             Work::Film(t) => Ask::Film(t),
             Work::Pano(p) => Ask::Pano(p),
+            Work::Walk(w) => Ask::Walk(w),
         });
     }
 
