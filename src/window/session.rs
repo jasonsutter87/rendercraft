@@ -31,6 +31,7 @@ impl App {
         self.names.clear();
         self.naming = None;
         (self.coats, self.paint, self.mat_naming, self.mat_find) = (Default::default(), None, None, String::new());
+        (self.prop, self.prop_click) = (None, Default::default());
         (self.opening, self.note, self.picture, self.name, self.brighter) = (true, None, None, None, 0.0);
         (self.post, self.weather, self.place) = Default::default();
         self.located = None;

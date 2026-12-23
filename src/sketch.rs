@@ -47,6 +47,21 @@ fn pair(a: DVec3, b: DVec3) -> [[i64; 3]; 2] {
     if a < b { [a, b] } else { [b, a] }
 }
 
+/// Triangles of a colour each, as the faces of a mesh: what stands in for placed things.
+pub fn plain(of: &[([Vec3; 3], [f32; 3])]) -> Vec<u8> {
+    let mut to = Vec::with_capacity(of.len() * 72);
+    for (t, c) in of {
+        let n = (t[1] - t[0]).cross(t[2] - t[0]).normalize_or(Vec3::Z);
+        let [r, g, b] = c.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8);
+        for p in t {
+            push(&mut to, *p);
+            to.extend(signed(n, 0));
+            to.extend([r, g, b, 255, NO_PART, 0, 0, 0]);
+        }
+    }
+    to
+}
+
 impl Mesh {
     /// `parts`: the light each surface is part of; `things`: what it belongs to; `clear`: is it glass; `normal`: as it would be
     /// on the curve it was made from.
@@ -251,6 +266,11 @@ void main() { ink = vec4(texture(drawn, v_at * 0.5 + 0.5).rgb, 1.0); }
 /// What's kept on the graphics card.
 struct Kept {
     of: *const Mesh,
+    /// what's placed beside it: which, how many corners, and where they are
+    beside: *const Vec<u8>,
+    beside_corners: i32,
+    beside_array: glow::VertexArray,
+    beside_buffer: glow::Buffer,
     back: glow::Program,
     faces: glow::Program,
     lines: glow::Program,
@@ -283,10 +303,11 @@ impl Pen {
     }
 
     /// Into the window, where egui has set it up to draw.
-    pub fn draw(&self, gl: &glow::Context, into: Option<glow::Framebuffer>, at: [i32; 4], mesh: &Arc<Mesh>, look: &Look, thick: f32) {
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw(&self, gl: &glow::Context, into: Option<glow::Framebuffer>, at: [i32; 4], mesh: &Arc<Mesh>, beside: &Arc<Vec<u8>>, look: &Look, thick: f32) {
         let Ok(mut kept) = self.kept.lock() else { return };
         // SAFETY: everything below is made, used and removed here, in the window's own context, on its thread.
-        let done = unsafe { draw(gl, into, &mut kept, at, mesh, look, thick) };
+        let done = unsafe { draw(gl, into, &mut kept, at, mesh, beside, look, thick) };
         if let (Err(e), Ok(mut t)) = (done, self.trouble.lock()) {
             eprintln!("the sketch can't be drawn here: {e}");
             *t = Some(e);
@@ -326,6 +347,15 @@ unsafe fn program(gl: &glow::Context, vertex: &str, fragment: &str, inputs: &[&s
     Ok(p)
 }
 
+/// How the corners of faces lie in the buffer that's bound.
+unsafe fn face_corners(gl: &glow::Context) {
+    gl.vertex_attrib_pointer_f32(0, 3, glow::FLOAT, false, 24, 0);
+    gl.vertex_attrib_pointer_f32(1, 4, glow::BYTE, true, 24, 12);
+    gl.vertex_attrib_pointer_f32(2, 4, glow::UNSIGNED_BYTE, true, 24, 16);
+    gl.vertex_attrib_pointer_f32(3, 4, glow::UNSIGNED_BYTE, false, 24, 20);
+    (0..4).for_each(|i| gl.enable_vertex_attrib_array(i));
+}
+
 unsafe fn make(gl: &glow::Context, mesh: &Arc<Mesh>) -> Result<Kept, String> {
     let shared = |text: &str| format!("{SHARED}{text}");
     let buffers = [gl.create_buffer()?, gl.create_buffer()?, gl.create_buffer()?];
@@ -333,11 +363,11 @@ unsafe fn make(gl: &glow::Context, mesh: &Arc<Mesh>) -> Result<Kept, String> {
     gl.bind_vertex_array(Some(face_array));
     gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffers[0]));
     gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &mesh.faces, glow::STATIC_DRAW);
-    gl.vertex_attrib_pointer_f32(0, 3, glow::FLOAT, false, 24, 0);
-    gl.vertex_attrib_pointer_f32(1, 4, glow::BYTE, true, 24, 12);
-    gl.vertex_attrib_pointer_f32(2, 4, glow::UNSIGNED_BYTE, true, 24, 16);
-    gl.vertex_attrib_pointer_f32(3, 4, glow::UNSIGNED_BYTE, false, 24, 20);
-    (0..4).for_each(|i| gl.enable_vertex_attrib_array(i));
+    face_corners(gl);
+    let (beside_array, beside_buffer) = (gl.create_vertex_array()?, gl.create_buffer()?);
+    gl.bind_vertex_array(Some(beside_array));
+    gl.bind_buffer(glow::ARRAY_BUFFER, Some(beside_buffer));
+    face_corners(gl);
     let line_array = gl.create_vertex_array()?;
     gl.bind_vertex_array(Some(line_array));
     gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffers[1]));
@@ -354,6 +384,10 @@ unsafe fn make(gl: &glow::Context, mesh: &Arc<Mesh>) -> Result<Kept, String> {
     gl.bind_vertex_array(Some(empty));
     Ok(Kept {
         of: Arc::as_ptr(mesh),
+        beside: std::ptr::null(),
+        beside_corners: 0,
+        beside_array,
+        beside_buffer,
         back: program(gl, OVER, BACK, &[])?,
         faces: program(gl, &shared(FACES), PAINT, &["at", "n", "colour", "part"])?,
         lines: program(gl, &shared(LINES), INK, &["a", "b", "n1", "n2"])?,
@@ -372,8 +406,8 @@ unsafe fn make(gl: &glow::Context, mesh: &Arc<Mesh>) -> Result<Kept, String> {
 impl Kept {
     unsafe fn remove(self, gl: &glow::Context) {
         [self.back, self.faces, self.lines, self.copy].into_iter().for_each(|p| gl.delete_program(p));
-        [self.face_array, self.line_array, self.empty].into_iter().for_each(|a| gl.delete_vertex_array(a));
-        self.buffers.into_iter().for_each(|b| gl.delete_buffer(b));
+        [self.face_array, self.line_array, self.empty, self.beside_array].into_iter().for_each(|a| gl.delete_vertex_array(a));
+        self.buffers.into_iter().chain([self.beside_buffer]).for_each(|b| gl.delete_buffer(b));
         self.frames.into_iter().for_each(|f| gl.delete_framebuffer(f));
         self.rough.into_iter().for_each(|r| gl.delete_renderbuffer(r));
         gl.delete_texture(self.drawn);
@@ -408,7 +442,8 @@ impl Kept {
     }
 }
 
-unsafe fn draw(gl: &glow::Context, into: Option<glow::Framebuffer>, kept: &mut Option<Kept>, at: [i32; 4], mesh: &Arc<Mesh>, look: &Look, thick: f32) -> Result<(), String> {
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw(gl: &glow::Context, into: Option<glow::Framebuffer>, kept: &mut Option<Kept>, at: [i32; 4], mesh: &Arc<Mesh>, beside: &Arc<Vec<u8>>, look: &Look, thick: f32) -> Result<(), String> {
     let [x, y, w, h] = at;
     if w < 1 || h < 1 {
         return Ok(());
@@ -423,6 +458,12 @@ unsafe fn draw(gl: &glow::Context, into: Option<glow::Framebuffer>, kept: &mut O
     }
     let Some(k) = kept else { return Ok(()) };
     k.fit(gl, [w, h])?;
+    if k.beside != Arc::as_ptr(beside) {
+        gl.bind_vertex_array(None);
+        gl.bind_buffer(glow::ARRAY_BUFFER, Some(k.beside_buffer));
+        gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, beside, glow::DYNAMIC_DRAW);
+        (k.beside, k.beside_corners) = (Arc::as_ptr(beside), (beside.len() / 24) as i32);
+    }
 
     let v3 = |p, name: &str, v: Vec3| gl.uniform_3_f32(gl.get_uniform_location(p, name).as_ref(), v.x, v.y, v.z);
     let begin = |p| {
@@ -469,6 +510,10 @@ unsafe fn draw(gl: &glow::Context, into: Option<glow::Framebuffer>, kept: &mut O
     gl.uniform_4_f32_slice(gl.get_uniform_location(k.faces, "lit").as_ref(), &lit);
     gl.bind_vertex_array(Some(k.face_array));
     gl.draw_arrays(glow::TRIANGLES, 0, mesh.solid);
+    if k.beside_corners > 0 {
+        gl.bind_vertex_array(Some(k.beside_array));
+        gl.draw_arrays(glow::TRIANGLES, 0, k.beside_corners);
+    }
     begin(k.lines);
     gl.uniform_1_f32(gl.get_uniform_location(k.lines, "thick").as_ref(), thick);
     gl.bind_vertex_array(Some(k.line_array));

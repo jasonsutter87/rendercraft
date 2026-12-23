@@ -2,7 +2,8 @@
 //! screen, and Windows stops one that is busy for 2 seconds). Grown from SketchCraft's pt/gpu.rs.
 
 use super::lights::{self, Dials, Own, MOST_OWN};
-use super::{Camera, Coats, Decal, Kind, Lamp, Light, Mat, Scene, Shot, Sums, MOST_DECALS};
+use super::placed::{self, Copy, Shape};
+use super::{Bvh, Camera, Coats, Corners, Decal, Kind, Lamp, Light, Mat, Picture, Scene, Shot, Sums, MOST_DECALS};
 use anyhow::{bail, ensure, Context, Result};
 use glam::{Vec3, Vec4};
 use std::cell::{Cell, RefCell};
@@ -36,7 +37,9 @@ impl Uploaded {
 
 pub struct Uploaded {
     environment: Environment,
-    tables: [wgpu::Buffer; 5],
+    /// boxes, triangles, their corners, materials (and pictures' places, and lamps), and pictures: the model's, and after
+    /// them those of each shape that has been placed
+    tables: RefCell<[wgpu::Buffer; 5]>,
     triangles: u32,
     /// how many, and where in the table of materials
     lamps: [Cell<u32>; 2],
@@ -48,8 +51,14 @@ pub struct Uploaded {
     coats: RefCell<Coats>,
     /// triangles that are made of something else for now: shades with a bulb put in
     shades: RefCell<Vec<usize>>,
-    /// pictures laid on surfaces, and as the shader has them
+    /// pictures laid on surfaces, and as the shader has them, with the placed things after them
     decals: RefCell<(Vec<Decal>, wgpu::Buffer)>,
+    /// the shapes that are on the card, and where the boxes of each start
+    shapes: RefCell<Vec<(Arc<Shape>, u32)>>,
+    /// the placed things as the shader has them, and how many rows of that are their tree
+    placed: RefCell<(Vec<[u32; 4]>, u32)>,
+    /// the lawns they were placed with last, and what grew in them here
+    grown: RefCell<crate::props::Grown>,
 }
 
 /// A picture being drawn.
@@ -87,7 +96,7 @@ fn bytes(v: &[[f32; 4]]) -> Vec<u8> {
 }
 /// Decals as the shader reads them: how many, then four rows of four for each, then their pictures, a texel (sRGB and
 /// how solid, a byte each) to a number.
-fn decal_rows(of: &[Decal]) -> Vec<u32> {
+fn decal_rows(of: &[Decal], (placed, tree): &(Vec<[u32; 4]>, u32)) -> Vec<u32> {
     let shown: Vec<(&Decal, image::RgbaImage)> = of.iter().take(MOST_DECALS).filter_map(|d| Some((d, d.read()?))).collect();
     let mut out = vec![shown.len() as u32, 0, 0, 0];
     let mut at = (1 + 4 * shown.len()) as u32 * 4;
@@ -105,7 +114,37 @@ fn decal_rows(of: &[Decal]) -> Vec<u32> {
     for (_, p) in &shown {
         out.extend(p.pixels().map(|c| u32::from_le_bytes(c.0)));
     }
+    if !placed.is_empty() {
+        out.resize(out.len().next_multiple_of(4), 0);
+        let starts = out.len() as u32 / 4;
+        (out[1], out[2]) = (starts, starts + tree);
+        out.extend(placed.iter().flatten());
+    }
     out
+}
+
+/// Boxes and triangles as the shader reads them, when `boxes` and `tris` of them are there already and the materials start at
+/// `mats`: three tables.
+fn tree_rows(of: &Bvh, corners: &[Corners], boxes: u32, tris: u32, mats: u32) -> [Vec<[f32; 4]>; 3] {
+    let nodes = of.nodes.iter().flat_map(|n| [v4(n.b.lo, bits(n.start + if n.count > 0 { tris } else { boxes })), v4(n.b.hi, bits(n.count))]).collect();
+    let all = of.tris.iter().flat_map(|t| [v4(t.a, bits(t.mat + mats)), v4(t.e1, 0.0), v4(t.e2, 0.0)]).collect();
+    let corners = of.tris.iter().flat_map(|t| {
+        let c = &corners[t.id as usize];
+        [v4(c.normals[0], c.uv[0].x), v4(c.normals[1], c.uv[0].y), v4(c.normals[2], c.uv[1].x), [c.uv[1].y, c.uv[2].x, c.uv[2].y, 0.0]]
+    });
+    [nodes, all, corners.collect()]
+}
+
+/// Pictures as the shader reads them: a row for each, that says where it starts (`at` numbers are there already), and the texels.
+fn picture_rows(of: &[Picture], mut at: u32) -> Result<(Vec<[f32; 4]>, Vec<u8>)> {
+    let (mut rows, mut texels) = (vec![], Vec::new());
+    for p in of {
+        rows.push([bits(at), bits(p.w), bits(p.h), 0.0]);
+        at = at.checked_add(p.px.len() as u32).context("the pictures on this model are too big")?;
+        let part = |v: f32| (v.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16;
+        texels.extend(p.px.iter().flat_map(|c| [part(c.x), part(c.y), part(c.z), 0]).flat_map(u16::to_le_bytes));
+    }
+    Ok((rows, texels))
 }
 
 fn v4(v: Vec3, w: f32) -> [f32; 4] {
@@ -119,7 +158,12 @@ fn places(s: &Scene) -> usize {
 
 /// A material as the shader reads it, in a table that starts with `of` of them.
 fn mat_rows(m: &Mat, of: usize) -> [[f32; 4]; 4] {
-    let pic = |i: Option<u32>| bits(i.map_or(NONE, |i| of as u32 * 4 + i));
+    mat_rows_from(m, of as u32 * 4)
+}
+
+/// The same, when the pictures' places start at the row `pictures`.
+fn mat_rows_from(m: &Mat, pictures: u32) -> [[f32; 4]; 4] {
+    let pic = |i: Option<u32>| bits(i.map_or(NONE, |i| pictures + i));
     let kind = match m.kind {
         Kind::Solid => 0,
         Kind::Glass => 1,
@@ -299,34 +343,88 @@ impl Card {
 
     pub fn upload(&self, s: &Scene, environment: &Environment) -> Result<Uploaded> {
         ensure!(s.bvh.depth() <= STACK, "this model is nested too deep to draw");
-        let nodes: Vec<[f32; 4]> = s.bvh.nodes.iter().flat_map(|n| [v4(n.b.lo, bits(n.start)), v4(n.b.hi, bits(n.count))]).collect();
-        let tris: Vec<[f32; 4]> = s.bvh.tris.iter().flat_map(|t| [v4(t.a, bits(t.mat)), v4(t.e1, 0.0), v4(t.e2, 0.0)]).collect();
-        let corners = s.bvh.tris.iter().flat_map(|t| {
-            let c = &s.corners[t.id as usize];
-            [v4(c.normals[0], c.uv[0].x), v4(c.normals[1], c.uv[0].y), v4(c.normals[2], c.uv[1].x), [c.uv[1].y, c.uv[2].x, c.uv[2].y, 0.0]]
-        });
-        let corners: Vec<[f32; 4]> = corners.collect();
+        let [nodes, tris, corners] = tree_rows(&s.bvh, &s.corners, 0, 0, 0);
         // the pictures' places come after the materials (4 entries each) in the same table
         let mut mats: Vec<[f32; 4]> = s.mats.iter().flat_map(|m| mat_rows(m, places(s))).collect();
         mats.resize(places(s) * 4, [0.0; 4]);
-        let mut at = 0u32;
-        let mut texels: Vec<u8> = Vec::new();
-        for p in &s.pictures {
-            mats.push([bits(at), bits(p.w), bits(p.h), 0.0]);
-            at = at.checked_add(p.px.len() as u32).context("the pictures on this model are too big")?;
-            let part = |v: f32| (v.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16;
-            texels.extend(p.px.iter().flat_map(|c| [part(c.x), part(c.y), part(c.z), 0]).flat_map(u16::to_le_bytes));
-        }
+        let (rows, texels) = picture_rows(&s.pictures, 0)?;
+        mats.extend(rows);
         let lamps_at = mats.len() as u32;
         let (lamps, rows) = lamp_rows(&s.lamps, lamps_at);
         mats.extend(rows);
         // (room for all of them, and for those added by hand; a beam may be a second one)
         // (and room for a profile for each light that could have one)
         mats.resize(lamps_at as usize + (s.lamps.len() + s.fixtures.len() + 2 * MOST_OWN) * 4 + (s.fixtures.len() + MOST_OWN) * super::profile::STEPS / 4, [0.0; 4]);
-        let st = wgpu::BufferUsages::STORAGE;
+        // (copied from, when shapes are added after them)
+        let st = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC;
         let tables = [self.buffer(&bytes(&nodes), st)?, self.buffer(&bytes(&tris), st)?, self.buffer(&bytes(&corners), st)?, self.buffer(&bytes(&mats), st)?, self.buffer(&texels, st)?];
         self.fine()?;
-        Ok(Uploaded { environment: environment.clone(), tables, triangles: s.bvh.tris.len() as u32, lamps: [Cell::new(lamps), Cell::new(lamps_at)], bare: Cell::new(0), dials: Default::default(), coats: Default::default(), shades: Default::default(), decals: RefCell::new((vec![], self.buffer(&[0; 16], st)?)) })
+        Ok(Uploaded { environment: environment.clone(), tables: RefCell::new(tables), shapes: Default::default(), placed: Default::default(), grown: Default::default(), triangles: s.bvh.tris.len() as u32, lamps: [Cell::new(lamps), Cell::new(lamps_at)], bare: Cell::new(0), dials: Default::default(), coats: Default::default(), shades: Default::default(), decals: RefCell::new((vec![], self.buffer(&[0; 16], st)?)) })
+    }
+
+    /// Places things in a scene that's already there: `all` of them, instead of those that were. A shape is sent the first time
+    /// it's used, and stays; after that, moving things about is quick.
+    pub fn place(&self, up: &Uploaded, all: &[Copy]) -> Result<()> {
+        let mut shapes = up.shapes.borrow_mut();
+        let there = |shapes: &[(Arc<Shape>, u32)], s: &Arc<Shape>| shapes.iter().find(|x| Arc::ptr_eq(&x.0, s)).map(|x| x.1);
+        let mut new: Vec<&Arc<Shape>> = vec![];
+        for c in all.iter().filter(|c| c.sound()) {
+            if there(&shapes, &c.shape).is_none() && !new.iter().any(|n| Arc::ptr_eq(n, &c.shape)) {
+                ensure!(c.shape.bvh.depth() <= STACK, "one of the things placed here is nested too deep to draw");
+                new.push(&c.shape);
+            }
+        }
+        if !new.is_empty() {
+            let mut tables = up.tables.borrow_mut();
+            let mut more: [Vec<u8>; 5] = Default::default();
+            // (every table is a whole number of rows: how many are there, with those to come)
+            let had: [u64; 5] = std::array::from_fn(|i| tables[i].size());
+            let rows = |more: &[Vec<u8>; 5], i: usize| (had[i] + more[i].len() as u64) / 16;
+            let mut roots = vec![];
+            for s in new {
+                let (boxes, tris, mats) = (rows(&more, 0) as u32 / 2, rows(&more, 1) as u32 / 3, rows(&more, 3) as u32);
+                debug_assert!(rows(&more, 1) % 3 == 0 && rows(&more, 2) == u64::from(tris) * 4);
+                // (materials are counted four rows at a time)
+                let pad = mats.next_multiple_of(4) - mats;
+                let first = (mats + pad) / 4;
+                let pictures = mats + pad + s.mats.len() as u32 * 4;
+                let [a, b, c] = tree_rows(&s.bvh, &s.corners, boxes, tris, first);
+                let (places, texels) = picture_rows(&s.pictures, (rows(&more, 4) * 2) as u32)?;
+                let own = s.mats.iter().flat_map(|m| mat_rows_from(m, pictures));
+                let d: Vec<[f32; 4]> = std::iter::repeat_n([0.0; 4], pad as usize).chain(own).chain(places).collect();
+                for (to, from) in more.iter_mut().zip([bytes(&a), bytes(&b), bytes(&c), bytes(&d), texels]) {
+                    to.extend(from);
+                    to.resize(to.len().next_multiple_of(16), 0);
+                }
+                roots.push((s.clone(), boxes));
+            }
+            let most = self.device.limits().max_storage_buffer_binding_size as u64;
+            ensure!((0..5).all(|i| rows(&more, i) * 16 <= most), "there are too many different things placed here for the graphics card");
+            let mut enc = self.device.create_command_encoder(&Default::default());
+            for (i, m) in more.iter().enumerate().filter(|(_, m)| !m.is_empty()) {
+                let whole = self.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: had[i] + m.len() as u64, usage: tables[i].usage(), mapped_at_creation: false });
+                self.queue.write_buffer(&whole, had[i], m);
+                enc.copy_buffer_to_buffer(&tables[i], 0, &whole, 0, had[i]);
+                tables[i] = whole;
+            }
+            self.queue.submit([enc.finish()]);
+            self.fine()?;
+            shapes.extend(roots);
+        }
+        let now = placed::rows(all, |s| there(&shapes, s));
+        if *up.placed.borrow() != now {
+            *up.placed.borrow_mut() = now;
+            self.lay(up)?;
+        }
+        self.fine()
+    }
+
+    /// Sends the decals and the placed things, which are in one table.
+    fn lay(&self, up: &Uploaded) -> Result<()> {
+        let mut decals = up.decals.borrow_mut();
+        let rows: Vec<u8> = decal_rows(&decals.0, &up.placed.borrow()).iter().flat_map(|x| x.to_le_bytes()).collect();
+        decals.1 = self.buffer(&rows, wgpu::BufferUsages::STORAGE)?;
+        Ok(())
     }
 
     /// Puts a person's changed materials over a scene that's already on the card. Only the rows that differ are rewritten,
@@ -337,7 +435,8 @@ impl Card {
             return Ok(());
         }
         let was = up.coats.borrow().clone();
-        let table = &up.tables[3];
+        let tables = up.tables.borrow();
+        let table = &tables[3];
         for (i, (m, id)) in s.mats.iter().zip(&s.paint).enumerate() {
             let Some(id) = id else { continue };
             let (now, before) = (to.get(id), was.get(id));
@@ -351,8 +450,14 @@ impl Card {
             self.queue.write_buffer(table, i as u64 * 64, &bytes(&mat_rows(&m, places(s))));
         }
         if up.decals.borrow().0 != to.decals {
-            let rows: Vec<u8> = decal_rows(&to.decals).iter().flat_map(|x| x.to_le_bytes()).collect();
-            *up.decals.borrow_mut() = (to.decals.clone(), self.buffer(&rows, wgpu::BufferUsages::STORAGE)?);
+            up.decals.borrow_mut().0 = to.decals.clone();
+            self.lay(up)?;
+        }
+        // (placing may swap the tables for bigger ones)
+        drop(tables);
+        if was.props != to.props {
+            let all = to.props.copies_after(s, &mut up.grown.borrow_mut());
+            self.place(up, &all)?;
         }
         *up.coats.borrow_mut() = to.clone();
         self.fine()
@@ -363,12 +468,13 @@ impl Card {
         if *up.dials.borrow() == *to {
             return Ok(());
         }
-        let table = &up.tables[3];
+        let tables = up.tables.borrow();
+        let table = &tables[3];
         for (i, m) in s.mats.iter().enumerate().filter(|(_, m)| m.fixture.is_some()) {
             let now = lights::glowing(m, s, to);
             self.queue.write_buffer(table, i as u64 * 64, &bytes(&mat_rows(now.as_ref().unwrap_or(m), places(s))));
         }
-        let made_of = |tri: usize, mat: u32| self.queue.write_buffer(&up.tables[1], tri as u64 * 48 + 12, &mat.to_le_bytes());
+        let made_of = |tri: usize, mat: u32| self.queue.write_buffer(&tables[1], tri as u64 * 48 + 12, &mat.to_le_bytes());
         let mut shades = up.shades.borrow_mut();
         for i in shades.drain(..) {
             made_of(i, s.bvh.tris[i].mat);
@@ -403,8 +509,8 @@ impl Card {
         let sums = make(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
         let back = make(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
         let params = self.buffer(&[0; 208], wgpu::BufferUsages::UNIFORM)?;
-        let decals = up.decals.borrow();
-        let parts: Vec<&wgpu::Buffer> = std::iter::once(&params).chain(&up.tables).chain([&sums, &up.environment.pixels, &decals.1]).collect();
+        let (decals, tables) = (up.decals.borrow(), up.tables.borrow());
+        let parts: Vec<&wgpu::Buffer> = std::iter::once(&params).chain(tables.iter()).chain([&sums, &up.environment.pixels, &decals.1]).collect();
         let entries: Vec<_> = parts.iter().enumerate().map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32, resource: b.as_entire_binding() }).collect();
         let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &self.pipeline.get_bind_group_layout(0), entries: &entries });
 
@@ -584,6 +690,59 @@ mod tests {
         assert!((lit / plain - 1.0).abs() < 0.3, "{plain} {lit}");
     }
 
+    /// A floor, with `built` things made part of it, and `placed` ones placed on it: its light, colours and normals.
+    fn floor_with(card: &Card, built: &[Copy], placed: &[&[Copy]], cut: Option<super::super::Cut>) -> Sums {
+        let (mut tris, mut corners, mut mats) = (vec![], vec![], vec![Mat { color: Vec3::splat(0.5), rough: 0.9, ..Default::default() }]);
+        for [a, b, c] in [[[-20.0, -20.0], [20.0, -20.0], [20.0, 20.0]], [[-20.0, -20.0], [20.0, 20.0], [-20.0, 20.0]]] {
+            let [a, b, c] = [a, b, c].map(|p| Vec3::new(p[0], p[1], 0.0));
+            tris.push(Tri { a, e1: b - a, e2: c - a, mat: 0, id: corners.len() as u32 });
+            corners.push(Corners { normals: [Vec3::Z; 3], uv: Default::default() });
+        }
+        for c in built {
+            let turned = glam::Mat3::from(c.at.matrix3).inverse().transpose();
+            for t in &c.shape.bvh.tris {
+                let own = &c.shape.corners[t.id as usize];
+                tris.push(Tri { a: c.at.transform_point3(t.a), e1: c.at.transform_vector3(t.e1), e2: c.at.transform_vector3(t.e2), mat: mats.len() as u32 + t.mat, id: corners.len() as u32 });
+                corners.push(Corners { normals: own.normals.map(|n| (turned * n).normalize()), uv: own.uv });
+            }
+            mats.extend(c.shape.mats.iter().map(|m| Mat { color: m.color * c.tint, ..m.clone() }));
+        }
+        let up = card.upload(&Scene { bvh: Bvh::build(tris), lamps: vec![], things: vec![], lamp_of: vec![], sketch: Default::default(), fixtures: vec![], part_of: vec![], corners, mats, paint: vec![], pictures: vec![] }, &card.environment(None).unwrap()).unwrap();
+        placed.iter().for_each(|p| card.place(&up, p).unwrap());
+        let camera = Camera { eye: Vec3::new(1.0, -7.0, 3.0), target: Vec3::new(0.0, 0.0, 0.6), fov: 45.0, lens: 0.0, focus: None, shape: Default::default(), cut };
+        let mut job = card.start(&up, &camera, &Light { sun: Vec3::new(0.5, -0.6, 0.7).normalize(), ..Default::default() }, &Shot { width: 96, height: 64, bounces: 6, cap: 50.0, seed: 1, time: 0.0, pano: false }).unwrap();
+        job.add(64).unwrap();
+        job.sums().unwrap()
+    }
+
+    #[test]
+    fn what_is_placed_looks_as_if_it_were_part_of_the_model() {
+        use super::super::placed::tests::{block, copy};
+        let Ok(card) = Card::open() else { return println!("no graphics card here: not tested") };
+        let red = block(Vec3::new(1.0, 1.0, 1.5), Mat { color: Vec3::new(0.8, 0.2, 0.1), ..Default::default() });
+        let pane = block(Vec3::new(1.2, 0.1, 1.2), Mat { kind: Kind::Glass, color: Vec3::new(0.6, 0.9, 0.7), ..Default::default() });
+        let mut all = vec![copy(&red, Vec3::new(-1.2, 0.0, 0.0), 0.5, 1.0), copy(&red, Vec3::new(1.4, 1.0, 0.0), -0.3, 1.6), copy(&pane, Vec3::new(0.6, -1.5, 0.0), 0.2, 1.0)];
+        all[1].tint = Vec3::new(0.2, 1.0, 1.0);
+        let off = |a: &[Vec3], b: &[Vec3]| a.iter().zip(b).map(|(a, b)| (*a - *b).length()).sum::<f32>() / b.iter().map(|b| b.length()).sum::<f32>();
+        for cut in [None, Some(super::super::Cut { toward: Vec3::Z, at: 0.8 })] {
+            let whole = floor_with(&card, &all, &[], cut);
+            let placed = floor_with(&card, &[], &[&all], cut);
+            // (one at a time, so that shapes are added to a card that has some, and moved from elsewhere)
+            let elsewhere = [copy(&red, Vec3::new(0.0, 5.0, 0.0), 0.0, 1.0)];
+            let later = floor_with(&card, &[], &[&elsewhere, &all], cut);
+            for (name, p) in [("placed", &placed), ("moved", &later)] {
+                let [colour, normal, light] = [off(&p.albedo, &whole.albedo), off(&p.normal, &whole.normal), off(&p.light, &whole.light)];
+                eprintln!("{name}, cut {}: colour {colour}, normal {normal}, light {light}", cut.is_some());
+                assert!(colour < 0.005 && normal < 0.005 && light < 0.02, "{name}: {colour} {normal} {light}");
+            }
+            // nothing placed any more: the floor alone (the light's last bits can differ from one drawing of the same thing to the next)
+            let bare = floor_with(&card, &[], &[], cut);
+            let cleared = floor_with(&card, &[], &[&all, &[]], cut);
+            assert!(off(&cleared.light, &bare.light) < 1e-6 && off(&cleared.albedo, &bare.albedo) < 1e-6, "something is left of what was placed: {}", off(&cleared.light, &bare.light));
+            assert!(off(&bare.albedo, &whole.albedo) > 0.02, "what was placed can't be seen: {}", off(&bare.albedo, &whole.albedo));
+        }
+    }
+
     fn even_sky(sun: f32) -> Light {
         Light { sun: Vec3::Z, sun_strength: Vec3::splat(sun), sky: 0.0, air: 0.0, ..Default::default() }
     }
@@ -701,5 +860,17 @@ mod tests {
         card.recoat(&up, &scene, &Coats::default()).unwrap();
         let back = mean(&up);
         assert!((back - before).length() < 0.03, "putting it back: {before} -> {back}");
+        // painted again after things were placed (which gives the card bigger tables): the paint is on the new ones
+        let mut both = coat(Coat { color: Some(Vec3::new(1.0, 0.0, 0.0)), glow: Some(6.0), ..Default::default() });
+        both.props.set.push(crate::props::Prop::new("sofa", Vec3::new(0.0, 30.0, 0.0)));
+        card.recoat(&up, &scene, &both).unwrap();
+        assert!((mean(&up) - red).length() < 0.05 * red.length(), "{red} -> {}", mean(&up));
+        both.set.clear();
+        card.recoat(&up, &scene, &both).unwrap();
+        assert!((mean(&up) - before).length() < 0.03);
+        // and a thing in front of the camera is seen
+        both.props.set[0].at = Vec3::ZERO;
+        card.recoat(&up, &scene, &both).unwrap();
+        assert!((mean(&up) - before).length() > 0.03, "the sofa can't be seen");
     }
 }
