@@ -25,7 +25,9 @@ fn press(key: Key, modifiers: Modifiers) -> Vec<Event> {
 
 /// Shows it, and gives what a screen reader is told.
 fn show(ctx: &egui::Context, events: Vec<Event>, what: impl FnMut(&mut egui::Ui)) -> Vec<(accesskit::NodeId, accesskit::Node)> {
-    let out = ctx.run_ui(egui::RawInput { screen_rect: Some(SCREEN), events, ..Default::default() }, what);
+    let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(SCREEN), events, ..Default::default() }, what);
+    // (nothing is painted here, so nobody takes the textures)
+    out.textures_delta.clear();
     out.platform_output.accesskit_update.map(|u| u.nodes).unwrap_or_default()
 }
 
@@ -44,8 +46,11 @@ fn everything_that_can_be_used_has_a_name() {
             }
         }
     };
-    for page in ["welcome", "top", "scene", "lights", "film", "timeline", "picture", "saving"] {
-        app.tab = usize::from(page == "lights");
+    app.coats.props.set.push(crate::props::Prop::new("sofa", Vec3::ONE));
+    app.coats.props.lawns.push(crate::props::Lawn::new(Vec3::ZERO, Vec3::ONE));
+    app.prop = Some(0);
+    for page in ["welcome", "top", "scene", "lights", "props", "film", "timeline", "picture", "saving"] {
+        app.tab = match page { "lights" => 1, "props" => 3, _ => 0 };
         app.reel.on = page == "film" || page == "timeline";
         app.note = match page {
             "scene" => Some(Note::Saved("a.png".into())),
@@ -101,6 +106,41 @@ fn the_picture_is_looked_round_and_lit_from_the_keyboard() {
     app.click = lights::Click::Add;
     keys(&mut app, press(Key::Enter, Modifiers::NONE));
     assert!(app.dials.own.len() == 1 && app.click == lights::Click::Look);
+}
+
+#[test]
+fn a_prop_is_put_down_picked_and_dragged() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    app.tab = 3;
+    let look = |app: &mut App, e| _ = show(&ctx, e, |ui| app.stage(ui));
+    look(&mut app, vec![]);
+    ctx.memory_mut(|m| m.request_focus(stage::stage_id()));
+    look(&mut app, vec![]);
+    // looking down at the floor, from the keyboard: it goes where the middle of the picture is
+    let (from, way) = (app.camera.eye, (app.camera.target - app.camera.eye).with_z(0.0).normalize());
+    app.camera.target = from + way * 1.5 - Vec3::Z * from.z.max(0.5);
+    app.prop_click = props::PropClick::New("sofa");
+    look(&mut app, press(Key::Enter, Modifiers::NONE));
+    assert!(app.coats.props.set.len() == 1 && app.prop == Some(0) && app.prop_click == props::PropClick::Pick, "{:?}", app.coats.props);
+    let first = app.coats.props.set[0].clone();
+    assert!(first.at.is_finite() && first.at.z < from.z);
+    // dragged with the mouse, it moves and the camera doesn't
+    let camera = app.camera.clone();
+    let button = |pos, pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    let middle = SCREEN.center();
+    look(&mut app, vec![Event::PointerMoved(middle)]);
+    look(&mut app, vec![button(middle, true)]);
+    for i in 1..=6 {
+        look(&mut app, vec![Event::PointerMoved(middle + egui::vec2(12.0 * i as f32, 0.0))]);
+    }
+    look(&mut app, vec![button(middle + egui::vec2(72.0, 0.0), false)]);
+    look(&mut app, vec![]);
+    assert!(app.coats.props.set[0].at.distance(first.at) > 0.02, "it wasn't moved");
+    assert!(app.camera == camera, "the camera moved too");
+    assert!(app.prop_click == props::PropClick::Pick);
+    // and it's kept with the model's other settings
+    assert!(app.setup().coats.props == app.coats.props);
 }
 
 #[test]

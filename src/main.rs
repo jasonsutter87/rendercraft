@@ -17,9 +17,11 @@ mod pano;
 mod passes;
 mod place;
 mod plugin;
+mod props;
 mod rooms;
 mod safe;
 mod setup;
+mod shapes;
 mod sketch;
 mod steady;
 mod soften;
@@ -245,7 +247,7 @@ fn still(card: &Card, stage: &Stage, a: &Args, camera: &trace::Camera, [directio
     job.add(a.samples.max(1))?;
     let (sums, post) = (job.sums()?, look::Post { backdrop: a.backdrop.clone(), passes: a.passes, ..Default::default() });
     let scene = stage.seen(camera, !a.bare).0;
-    studio::keep(&sums, a.exposure, light.dark, None, &post, &studio::develop(&sums, a.exposure, light.dark, None, &post), out, (a.replace, a.replace), (scene, camera), a.dpi)?;
+    studio::keep(&sums, a.exposure, light.dark, None, &post, &studio::develop(&sums, a.exposure, light.dark, None, &post), out, (a.replace, a.replace), (scene, &Default::default(), camera), a.dpi)?;
     println!("{} in {:.0} s", out.display(), t.elapsed().as_secs_f32());
     Ok(())
 }

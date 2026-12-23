@@ -7,6 +7,8 @@
 - `rendercraft serve`: commands from standard input as they come, one a line of JSON, each answered with a line of JSON. One that goes wrong gets an `"ok": false` and what to put right, and the next is done (a script stops at the first). Nothing listens on the network. (#46)
 - `scene_info`, a command and an assistant's tool: what a model has that a picture can be changed by, its materials with their colour and finish, the ready-made ones, its lights and views, how big it is. (#46)
 - `materials` in `render_picture` and `make_film`: make a surface another material for that picture, by a ready-made one from the shelf (`"ready": "Brass"`) or by colour, gloss, metal, glass, glow and water. The model's file is left alone. (#46)
+- **Props**: people, trees, plants and furniture to put in the picture beside the model. On the new **Props** page, pick one and click where it goes; drag it in the picture to move it, turn it, or make it bigger or smaller. They're lit, reflected and shadowed like the rest, kept per model on your computer, and the model's file is left alone. In the commands, `props`. (#16)
+- **Grass** over the ground, on the same page: how thick, how long, how far it goes, and small plants among it. It doesn't come up through floors. In the commands, `grass`. (#17)
 
 ## 0.3.1
 

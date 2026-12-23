@@ -67,6 +67,13 @@ impl App {
         let own = self.dials.own.iter().map(|o| (o.at, self.dials.in_group(&o.dial)));
         let lamps = own.chain(found).filter(|l| shines(&l.1)).map(|(at, d)| lamp_toward(at, &d)).take(sketch::LAMPS).collect();
         let look = Look { eye: lens.eye, fwd: lens.fwd, right: lens.right, up: lens.up, flat: lens.flat, cut: self.camera.cut.map_or([0.0, 0.0, 0.0, 1.0], |c| [c.toward.x, c.toward.y, c.toward.z, c.at]), day, lamps, lit: lit.take(sketch::LIT).collect() };
+        let beside = {
+            let mut kept = self.stand_ins.borrow_mut();
+            if kept.0 != self.coats.props {
+                *kept = (self.coats.props.clone(), Arc::new(sketch::plain(&self.coats.props.stand_ins())));
+            }
+            kept.1.clone()
+        };
         let (pen, mesh, thick) = (self.pen.clone(), s.sketch.clone(), ui.ctx().pixels_per_point() * 1.3);
         let draw = eframe::egui_glow::CallbackFn::new(move |info, painter| {
             use eframe::glow::HasContext;
@@ -74,7 +81,7 @@ impl App {
             let gl = painter.gl();
             // SAFETY: only asks what's being drawn into, on the window's own thread.
             let into = unsafe { gl.get_parameter_framebuffer(eframe::glow::DRAW_FRAMEBUFFER_BINDING) };
-            pen.draw(gl, into, [v.left_px, v.from_bottom_px, v.width_px, v.height_px], &mesh, &look, thick);
+            pen.draw(gl, into, [v.left_px, v.from_bottom_px, v.width_px, v.height_px], &mesh, &beside, &look, thick);
         });
         ui.painter().add(egui::PaintCallback { rect: space, callback: Arc::new(draw) });
         // the panels that shine aren't in the model
@@ -166,7 +173,8 @@ impl App {
         self.rendering(ui, space);
         self.saving_note(ui, space);
         if !self.saving() && self.reel.playing.is_none() {
-            if !self.pull(ui, &r, space) {
+            let props = self.tab == 3 && self.click == Click::Look;
+            if !(props && self.handle_props(ui, &r, space)) && !self.pull(ui, &r, space) {
                 self.look_around(ui, &r, frame);
             }
             // on the Materials page a click picks a surface to change; otherwise it's for the lights
@@ -174,6 +182,8 @@ impl App {
                 self.pick_focus(ui, &r, space);
             } else if self.tab == 2 {
                 self.pick_material(ui, &r, space);
+            } else if props {
+                self.show_picked_prop(ui, space);
             } else {
                 self.lights(ui, &r, space);
             }
@@ -186,6 +196,7 @@ impl App {
             }
             let materials = self.tab == 2;
             let say = match self.click {
+                Click::Look if props => self.props_say(),
                 Click::Look if materials && keys => "Bring a surface to the dot in the middle with the arrows, and press Enter to change it",
                 Click::Look if materials => "Click a surface to change what it's made of",
                 Click::Look if keys => "Arrows look around (shift: step aside), + and - walk, Enter picks the light in the middle",
@@ -199,7 +210,7 @@ impl App {
                 Click::Add => "Click what the new spotlight should shine on",
                 Click::Focus => "Click what should be sharp",
             };
-            let shown = ui.ctx().animate_bool_with_time(egui::Id::unique("how to look round"), !self.knows || keys || self.click != Click::Look || materials, 0.4);
+            let shown = ui.ctx().animate_bool_with_time(egui::Id::unique("how to look round"), !self.knows || keys || self.click != Click::Look || materials || props, 0.4);
             if shown > 0.0 {
                 let words = ui.painter().layout_no_wrap(say.into(), egui::FontId::proportional(14.0), Color32::WHITE.gamma_multiply(shown));
                 let at = egui::Rect::from_center_size(egui::pos2(space.center().x, space.bottom() - 34.0), words.size() + egui::vec2(28.0, 16.0));
