@@ -556,6 +556,50 @@ pub enum Command {
     Plugins,
     RunPlugin(PluginArgs),
     Commands,
+    BakeLightmap(BakeArgs),
+    ExportWebglTour(TourArgs),
+    ExportStereoPano(StereoArgs),
+    Benchmark(BenchArgs),
+}
+
+#[derive(Deserialize)]
+pub struct BakeArgs {
+    #[serde(default = "default_bake_size")]
+    size: u32,
+    #[serde(default = "default_bake_samples")]
+    samples: u32,
+    #[serde(default = "default_true")]
+    ceiling: bool,
+}
+
+fn default_bake_size() -> u32 { 1024 }
+fn default_bake_samples() -> u32 { 16 }
+fn default_true() -> bool { true }
+
+#[derive(Deserialize)]
+pub struct TourArgs {
+    to: PathBuf,
+    #[serde(default)]
+    title: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct StereoArgs {
+    to: PathBuf,
+    #[serde(default = "default_stereo_h")]
+    height: u32,
+    #[serde(default = "default_bake_samples")]
+    samples: u32,
+}
+
+fn default_stereo_h() -> u32 { 512 }
+
+#[derive(Deserialize)]
+pub struct BenchArgs {
+    #[serde(default)]
+    samples: Option<u32>,
+    #[serde(default)]
+    baked: bool,
 }
 
 #[derive(Deserialize)]
@@ -717,6 +761,45 @@ impl Session {
             }
             Command::RunPlugin(a) => self.run_plugin(&crate::plugin::Plugin::installed(&a.name)?, &a.inputs),
             Command::Commands => Ok(json!({ "commands": catalog() })),
+            Command::BakeLightmap(a) => self.with(move |s| {
+                let stage = &s.open.as_ref().context("open a model first (open_model)")?.2;
+                let setup = Setup::default();
+                let res = studio::bake_scene(&s.card, stage, &setup, a.ceiling, a.size, a.samples, |_, _| true)?
+                    .context("baking cancelled")?;
+                Ok(json!({ "size": res.size, "channels": res.channels.len(), "probes": res.probes.len() }))
+            }),
+            Command::ExportWebglTour(a) => self.with(move |s| {
+                let stage = &s.open.as_ref().context("open a model first (open_model)")?.2;
+                let setup = Setup::default();
+                let baked = studio::bake_scene(&s.card, stage, &setup, true, 1024, 16, |_, _| true)?
+                    .context("baking cancelled")?;
+                let title = a.title.unwrap_or_else(|| "RenderCraft Tour".into());
+                crate::export::write_webgl_tour(&a.to, &baked, &stage.views[0].1, &title)?;
+                Ok(json!({ "saved": a.to }))
+            }),
+            Command::ExportStereoPano(a) => self.with(move |s| {
+                let stage = &s.open.as_ref().context("open a model first (open_model)")?.2;
+                let setup = Setup::default();
+                let img = crate::export::pano_stereo(&s.card, stage, &stage.views[0].1, &setup, true, a.height, a.samples)?;
+                img.save(&a.to)?;
+                Ok(json!({ "saved": a.to, "width": img.width(), "height": img.height() }))
+            }),
+            Command::Benchmark(a) => self.with(move |s| {
+                let stage = &s.open.as_ref().context("open a model first (open_model)")?.2;
+                let setup = Setup::default();
+                let samples = a.samples.unwrap_or(16);
+                let t0 = Instant::now();
+                let img = studio::still(&s.card, stage, &stage.views[0].1, &setup, true, [640, 360], samples)?;
+                let trace_s = t0.elapsed().as_secs_f64();
+                let bake_s = if a.baked {
+                    let t1 = Instant::now();
+                    let _ = studio::bake_scene(&s.card, stage, &setup, true, 1024, samples, |_, _| true)?;
+                    Some(t1.elapsed().as_secs_f64())
+                } else {
+                    None
+                };
+                Ok(json!({ "device": s.card.name, "width": img.width(), "height": img.height(), "trace_seconds": trace_s, "bake_seconds": bake_s }))
+            }),
         }
     }
 
@@ -1145,6 +1228,10 @@ pub fn catalog() -> Value {
         tool("plugins", "Lists the plugins that are installed (small JavaScript programs that run sandboxed and can only do commands), what each does and what it asks for.", json!({}), &[], true),
         tool("run_plugin", "Runs an installed plugin, with the inputs it asks for (plugins lists them). It does its commands like any others, so the same checks apply; it says what the plugin gave back.", json!({ "name": { "type": "string", "description": "the plugin's name" }, "inputs": { "type": "object", "description": "what the plugin asks for, by name" } }), &["name"], false),
         tool("commands", "Lists the commands and their arguments.", json!({}), &[], true),
+        tool("bake_lightmap", "Pre-bakes LightMix indirect GI lightmaps and multi-room probes.", json!({ "size": { "type": "integer" }, "samples": { "type": "integer" }, "ceiling": { "type": "boolean" } }), &[], false),
+        tool("export_webgl_tour", "Exports a standalone 3D WebGL HTML tour with baked GI.", json!({ "to": { "type": "string" }, "title": { "type": "string" } }), &["to"], false),
+        tool("export_stereo_pano", "Exports a Stereo 3D 360° VR equirectangular panorama.", json!({ "to": { "type": "string" }, "height": { "type": "integer" }, "samples": { "type": "integer" } }), &["to"], false),
+        tool("benchmark", "Runs a headless GPU/CPU rendering & baking benchmark on the open model.", json!({ "samples": { "type": "integer" }, "baked": { "type": "boolean" } }), &[], true),
     ])
 }
 
@@ -1228,6 +1315,10 @@ mod tests {
             json!({ "cmd": "plugins" }),
             json!({ "cmd": "run_plugin", "name": "every-view", "inputs": { "folder": "views" } }),
             json!({ "cmd": "commands" }),
+            json!({ "cmd": "bake_lightmap", "size": 1024, "samples": 16, "ceiling": true }),
+            json!({ "cmd": "export_webgl_tour", "to": "tour.html", "title": "Room" }),
+            json!({ "cmd": "export_stereo_pano", "to": "vr.png", "height": 512, "samples": 16 }),
+            json!({ "cmd": "benchmark", "samples": 16, "baked": true }),
         ]
     }
 
@@ -1251,6 +1342,10 @@ mod tests {
                 Command::Plugins => "plugins",
                 Command::RunPlugin(_) => "run_plugin",
                 Command::Commands => "commands",
+                Command::BakeLightmap(_) => "bake_lightmap",
+                Command::ExportWebglTour(_) => "export_webgl_tour",
+                Command::ExportStereoPano(_) => "export_stereo_pano",
+                Command::Benchmark(_) => "benchmark",
             };
             assert_eq!(said, e["cmd"]);
         }
