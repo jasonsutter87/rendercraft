@@ -40,7 +40,7 @@ pub(super) struct Desk {
     /// a model that's open is taken in again whenever its file is saved
     #[serde(default = "yes")]
     pub(super) follow: bool,
-    /// the graphics card to draw with, by name; none is the fastest. It's used from the next time RenderCraft opens.
+    /// the graphics card or CPU to draw with, by name; none is the fastest.
     #[serde(default)]
     pub(super) gpu: Option<String>,
 }
@@ -185,6 +185,7 @@ impl App {
                     });
                 }
                 self.newer(ui);
+                self.perf_pill(ui);
             });
         });
     }
