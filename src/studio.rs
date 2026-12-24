@@ -139,12 +139,17 @@ pub struct Metered {
 
 /// The picture so far. `gain`: 2 is twice as bright as it would be. `post`: the finishing touches.
 pub fn develop(sums: &Sums, gain: f32, dark: f32, by: Option<Metered>, post: &look::Post) -> RgbImage {
+    develop_with(sums, gain, dark, by, post, true)
+}
+
+/// Same as `develop`, but skips CPU OIDN denoising when `clean` is false (used for intermediate live-preview updates).
+fn develop_with(sums: &Sums, gain: f32, dark: f32, by: Option<Metered>, post: &look::Post, clean: bool) -> RgbImage {
     if !post.backdrop.is_sky() {
         return look::behind(&cut_out(sums, gain, dark, by, post), &post.backdrop);
     }
-    let clean = sums.clean();
-    let by = by.unwrap_or_else(|| look_at(&clean, sums, dark));
-    look::picture(&clean, sums.width, sums.height, by.white * by.exposure * gain * post.tint(), post)
+    let light = if clean { sums.clean() } else { sums.svgf() };
+    let by = by.unwrap_or_else(|| look_at(&light, sums, dark));
+    look::picture(&light, sums.width, sums.height, by.white * by.exposure * gain * post.tint(), post)
 }
 
 /// The model alone, see-through where the sky was (drawn with `Light::behind`).
@@ -185,12 +190,12 @@ fn look_at(clean: &[Vec3], sums: &Sums, dark: f32) -> Metered {
     Metered { exposure: look::exposure(clean, &sky).min(look::most(dark)), white: look::balance(clean, &sums.colours(), &sky).lerp(Vec3::ONE, dark * 0.45) }
 }
 
-/// How bright a scene is, from a small quick picture of it.
+/// How bright a scene is, from a small quick picture of it (no denoiser needed for global exposure/white balance).
 pub fn meter(card: &Card, up: &Uploaded, camera: &Camera, light: &Light, size: [u32; 2]) -> Result<Metered> {
     let mut quick = card.start(up, camera, light, &Shot { width: size[0].div_ceil(5), height: size[1].div_ceil(5), bounces: BOUNCES, cap: f32::MAX, seed: 1, time: 0.0, pano: false })?;
     quick.add(48)?;
     let sums = quick.sums()?;
-    Ok(look_at(&sums.clean(), &sums, light.dark))
+    Ok(look_at(&sums.raw(), &sums, light.dark))
 }
 
 pub fn shot(size: [u32; 2], exposure: f32) -> Shot {
@@ -260,7 +265,7 @@ pub fn panorama(card: &Card, stage: &Stage, camera: &Camera, setup: &Setup, heig
     let mut quick = card.start(up, camera, &Light { haze: 0.0, ..light.clone() }, &pano(256, 128, f32::MAX))?;
     quick.add(48)?;
     let qsums = quick.sums()?;
-    let by = look_at(&qsums.clean(), &qsums, light.dark);
+    let by = look_at(&qsums.raw(), &qsums, light.dark);
     card.relight(up, scene, &setup.dials)?;
     let mut job = card.start(up, camera, &light, &pano(size[0], size[1], 12.0 / (by.exposure / setup.dials.loudest())))?;
     job.add(samples)?;
@@ -284,7 +289,7 @@ pub fn pano_picture(card: &Card, stage: &Stage, camera: &Camera, setup: &Setup, 
     let mut quick = card.start(up, camera, &Light { haze: 0.0, ..light.clone() }, &pano(256, 128, f32::MAX))?;
     quick.add(48)?;
     let qsums = quick.sums()?;
-    let by = look_at(&qsums.clean(), &qsums, light.dark);
+    let by = look_at(&qsums.raw(), &qsums, light.dark);
     card.relight(up, scene, &setup.dials)?;
     let mut job = card.start(up, camera, &light, &pano(height * 2, height, 12.0 / (by.exposure / setup.dials.loudest())))?;
     let mut done = 0;
@@ -297,6 +302,203 @@ pub fn pano_picture(card: &Card, stage: &Stage, camera: &Camera, setup: &Setup, 
         }
     }
     Ok(Some(develop(&job.sums()?, setup.brighter.exp2(), light.dark, Some(by), &look::Post { backdrop: look::Backdrop::Sky, ..setup.post.clone() })))
+}
+
+/// Runs one indirect-only lightmap bake pass and returns dilated RGBM bytes.
+#[allow(clippy::too_many_arguments)]
+fn bake_channel(
+    card: &Card,
+    scene: &Scene,
+    up: &Uploaded,
+    light: &Light,
+    dials: &Dials,
+    size: u32,
+    texels: &[(Vec3, Vec3, bool)],
+    valid: &[bool],
+    samples: u32,
+    mut on: impl FnMut(u32) -> bool,
+) -> Result<Option<Vec<u8>>> {
+    card.relight(up, scene, dials)?;
+    let mut job = card.bake_start(up, light, size, texels, true)?;
+    let mut done = 0;
+    while done < samples {
+        let n = (done / 2).clamp(2, 16).min(samples - done);
+        job.add(n)?;
+        done += n;
+        if !on(done) {
+            return Ok(None);
+        }
+    }
+    let sums = job.sums()?;
+    let inv = 1.0 / (sums.samples.max(1) as f32);
+    let mut linear: Vec<Vec3> = sums.light.into_iter().map(|v| v * inv).collect();
+    crate::bake::dilate(&mut linear, valid, size, 3);
+    Ok(Some(crate::bake::encode_rgbm(&linear)))
+}
+
+/// Estimates a room's axis-aligned bounding box around `eye` by casting 6 axis rays into `bvh`.
+fn probe_box(scene: &Scene, eye: Vec3) -> crate::bake::RoomProbe {
+    let cast = |dir: Vec3| scene.bvh.hit(eye, dir).map_or(8.0, |h| h.0.clamp(0.4, 24.0));
+    let lo = [
+        eye.x - cast(Vec3::NEG_X),
+        eye.y - cast(Vec3::NEG_Y),
+        eye.z - cast(Vec3::NEG_Z),
+    ];
+    let hi = [
+        eye.x + cast(Vec3::X),
+        eye.y + cast(Vec3::Y),
+        eye.z + cast(Vec3::Z),
+    ];
+    crate::bake::RoomProbe { lo, hi, center: eye.to_array() }
+}
+
+/// Pre-bakes indirect-only LightMix GI channels and multi-room reflection probes (with OS disk cache).
+pub fn bake_scene(card: &Card, stage: &Stage, setup: &Setup, ceiling: bool, size: u32, samples: u32, mut on: impl FnMut(u32, u32) -> bool) -> Result<Option<crate::bake::CachedBake>> {
+    let cam = &stage.views[0].1;
+    let (scene, up) = stage.seen(cam, ceiling);
+    let Some(atlas) = scene.sketch.atlas.as_ref() else {
+        bail!("No lightmap atlas for this model");
+    };
+    let size = if size >= 2048 && atlas.size >= 2048 { 2048 } else { 1024.min(atlas.size) };
+
+    let mut key_buf = Vec::new();
+    key_buf.extend_from_slice(&size.to_le_bytes());
+    key_buf.extend_from_slice(&[u8::from(ceiling), u8::from(setup.lamps)]);
+    key_buf.extend_from_slice(&(atlas.charts.len() as u32).to_le_bytes());
+    key_buf.extend_from_slice(&(scene.fixtures.len() as u32).to_le_bytes());
+    key_buf.extend_from_slice(&(scene.bvh.tris.len() as u32).to_le_bytes());
+    for v in setup.sun.iter().copied().chain([setup.haze]).chain(cam.eye.to_array()) {
+        key_buf.extend_from_slice(&v.to_le_bytes());
+    }
+    let key = crate::bake::cache_key(&[&key_buf]);
+    if let Some(cached) = crate::bake::load_cache(key) {
+        if cached.size == size && !cached.channels.is_empty() && !cached.probes.is_empty() {
+            return Ok(Some(cached));
+        }
+    }
+
+    let texels = atlas.texels_at(size);
+    let valid: Vec<bool> = texels.iter().map(|t| t.2).collect();
+    let light = setup.light();
+    card.recoat(up, scene, &setup.coats)?;
+    card.relight(up, scene, &setup.dials)?;
+    let by = meter(card, up, cam, &Light { haze: 0.0, ..light.clone() }, [256, 144])?;
+    let samples = samples.max(1);
+
+    // Determine LightMix channels: Sun+Sky (-1) + up to 4 Lamp Groups (0..4) or all lamps (99)
+    let group_count = if setup.lamps { setup.dials.groups.len().min(4) } else { 0 };
+    let has_ungrouped = setup.lamps && group_count == 0 && (!scene.fixtures.is_empty() || !setup.dials.own.is_empty());
+    let n_lamp_channels = group_count + usize::from(has_ungrouped);
+
+    // Multi-room probes: up to 8 views/rooms
+    let mut probe_eyes: Vec<Vec3> = Vec::new();
+    for (_, vcam) in &stage.views {
+        if probe_eyes.len() >= 8 {
+            break;
+        }
+        if probe_eyes.iter().all(|&e| e.distance_squared(vcam.eye) > 4.0) {
+            probe_eyes.push(vcam.eye);
+        }
+    }
+    if probe_eyes.is_empty() {
+        probe_eyes.push(cam.eye);
+    }
+
+    let lamp_samples = (samples / 2).max(4);
+    let probe_steps = (probe_eyes.len() as u32) * 8;
+    let total_steps = samples + (n_lamp_channels as u32) * lamp_samples + probe_steps;
+    let mut step_base = 0u32;
+
+    // Channel -1: Sun + Sky indirect only (all lamps off)
+    let mut lamps_off = Dials::default();
+    for f in &scene.fixtures {
+        lamps_off.set.insert(f.key, crate::trace::Dial { on: false, ..Default::default() });
+    }
+    let Some(sun_rgbm) = bake_channel(
+        card, scene, up,
+        &Light { lamps: false, ..light.clone() },
+        &lamps_off, size, &texels, &valid, samples,
+        |d| on(step_base + d, total_steps),
+    )? else {
+        return Ok(None);
+    };
+    step_base += samples;
+
+    let mut channels = vec![crate::bake::LightMixChannel { group: -1, rgbm: sun_rgbm }];
+    let lamp_only_light = Light {
+        sun_strength: Vec3::ZERO,
+        dark: 0.0,
+        sky: 0.0,
+        map: false,
+        lamps: true,
+        ..light.clone()
+    };
+
+    for gi in 0..group_count {
+        let gid = (gi + 1) as u8;
+        let mut gd = Dials {
+            own: setup.dials.own.iter().filter(|o| o.dial.group == gid).cloned().collect(),
+            ..Default::default()
+        };
+        for f in &scene.fixtures {
+            let src = setup.dials.set.get(&f.key).copied().unwrap_or_default();
+            gd.set.insert(f.key, crate::trace::Dial { on: src.group == gid && src.on, stops: 0.0, colour: None, kelvin: 0.0, group: 0, ..src });
+        }
+        let Some(rgbm) = bake_channel(
+            card, scene, up, &lamp_only_light, &gd, size, &texels, &valid, lamp_samples,
+            |d| on(step_base + d, total_steps),
+        )? else {
+            return Ok(None);
+        };
+        step_base += lamp_samples;
+        channels.push(crate::bake::LightMixChannel { group: gi as i32, rgbm });
+    }
+
+    if has_ungrouped {
+        let Some(rgbm) = bake_channel(
+            card, scene, up, &lamp_only_light, &setup.dials, size, &texels, &valid, lamp_samples,
+            |d| on(step_base + d, total_steps),
+        )? else {
+            return Ok(None);
+        };
+        step_base += lamp_samples;
+        channels.push(crate::bake::LightMixChannel { group: 99, rgbm });
+    }
+
+    let mut probes = Vec::with_capacity(probe_eyes.len());
+    let mut probe_atlas = Vec::new();
+    let mut probe_w = 128u32;
+    let mut probe_h = 64u32;
+    for &eye in &probe_eyes {
+        let probe_cam = Camera {
+            eye,
+            target: eye + Vec3::Y,
+            fov: 90.0,
+            lens: 0.0,
+            focus: None,
+            shape: Default::default(),
+            cut: None,
+        };
+        let Some(probe_img) = pano_picture(card, stage, &probe_cam, setup, ceiling, 64, 8, |p| on(step_base + p, total_steps))? else {
+            return Ok(None);
+        };
+        step_base += 8;
+        probe_w = probe_img.width();
+        probe_h = probe_img.height();
+        probe_atlas.extend_from_slice(&probe_img.into_raw());
+        probes.push(probe_box(scene, eye));
+    }
+
+    let result = crate::bake::CachedBake {
+        size,
+        channels,
+        probes,
+        probe_size: [probe_w, probe_h * (probe_eyes.len() as u32)],
+        probe_atlas,
+        gain: (by.white * by.exposure).to_array(),
+    };
+    crate::bake::save_cache(key, &result);
+    Ok(Some(result))
 }
 
 /// A film to make.
@@ -463,6 +665,10 @@ pub enum Ask {
     Stop,
     /// a good place for the sun, seen from here
     Sun { from: Camera, ceiling: bool },
+    /// switch to another graphics card (or CPU) without restarting
+    Device(Option<String>),
+    /// pre-bake global illumination lightmap + interior reflection probes for 60 FPS Baked 3D
+    Bake { setup: Setup, ceiling: bool, size: u32, samples: u32 },
 }
 
 /// A 360 panorama to make: where it's seen from, how it's lit, how tall (the width is twice), how clean, and where it goes.
@@ -488,6 +694,12 @@ pub enum Tell {
     Saved(PathBuf),
     /// all the pictures of a batch that were kept
     SavedMany(Vec<PathBuf>),
+    /// the graphics card or CPU now in use
+    Device(String),
+    /// how far pre-baking the 3D lightmap has come
+    Baking { done: u32, of: u32 },
+    /// pre-baked LightMix lightmaps + multi-room equirectangular probes
+    Baked(Box<crate::bake::CachedBake>),
     Stopped,
     Trouble(String),
 }
@@ -516,13 +728,15 @@ fn next_small(card: &Card, stage: &Stage, seen: &mut usize, tell: &impl Fn(Tell)
 
 /// Runs until the window is gone.
 pub fn run(asks: Receiver<Ask>, tell: impl Fn(Tell) -> bool) {
-    let card = match Card::open() {
+    let mut card = match Card::open() {
         Ok(c) => c,
         Err(e) => {
             tell(Tell::Trouble(format!("{e:#}")));
             return;
         }
     };
+    tell(Tell::Device(card.name.clone()));
+    let mut open_path: Option<PathBuf> = None;
     let mut stage: Option<Stage> = None;
     let mut wish: Option<Wish> = None;
     // how many of its views there are small pictures of
@@ -543,7 +757,7 @@ pub fn run(asks: Receiver<Ask>, tell: impl Fn(Tell) -> bool) {
                     Err(_) => return,
                 },
             };
-            hear(ask, &card, &mut stage, &mut wish, &mut seen, &asks, &tell);
+            hear(ask, &mut card, &mut open_path, &mut stage, &mut wish, &mut seen, &asks, &tell);
             continue;
         }
         let (Some(s), Some(w)) = (&stage, &wish) else { continue };
@@ -552,7 +766,7 @@ pub fn run(asks: Receiver<Ask>, tell: impl Fn(Tell) -> bool) {
                 wish = None;
                 // (all of what was asked meanwhile, in order: opening and saving are not to be lost)
                 for ask in then {
-                    hear(ask, &card, &mut stage, &mut wish, &mut seen, &asks, &tell);
+                    hear(ask, &mut card, &mut open_path, &mut stage, &mut wish, &mut seen, &asks, &tell);
                 }
             }
             Err(e) => {
@@ -577,10 +791,28 @@ fn then_stop(asks: &Receiver<Ask>, then: &mut Vec<Ask>) -> Option<bool> {
     }
 }
 
-fn hear(ask: Ask, card: &Card, stage: &mut Option<Stage>, wish: &mut Option<Wish>, seen: &mut usize, asks: &Receiver<Ask>, tell: &impl Fn(Tell) -> bool) {
+#[allow(clippy::too_many_arguments)]
+fn hear(ask: Ask, card: &mut Card, open_path: &mut Option<PathBuf>, stage: &mut Option<Stage>, wish: &mut Option<Wish>, seen: &mut usize, asks: &Receiver<Ask>, tell: &impl Fn(Tell) -> bool) {
     match ask {
         Ask::Draw(w) => *wish = Some(*w),
         Ask::Stop => *wish = None,
+        Ask::Device(gpu) => {
+            *stage = None;
+            *wish = None;
+            crate::trace::prefer(gpu);
+            match Card::open() {
+                Ok(new_card) => {
+                    *card = new_card;
+                    tell(Tell::Device(card.name.clone()));
+                    if let Some(path) = open_path.clone() {
+                        hear(Ask::Open(path), card, open_path, stage, wish, seen, asks, tell);
+                    }
+                }
+                Err(e) => {
+                    tell(Tell::Trouble(format!("{e:#}")));
+                }
+            }
+        }
         Ask::Film(take) => {
             let Some(s) = stage else { return };
             let mut then = vec![];
@@ -601,7 +833,7 @@ fn hear(ask: Ask, card: &Card, stage: &mut Option<Stage>, wish: &mut Option<Wish
             });
             // (what was asked meanwhile)
             for ask in then {
-                hear(ask, card, stage, wish, seen, asks, tell);
+                hear(ask, card, open_path, stage, wish, seen, asks, tell);
             }
         }
         Ask::Pano(pan) => {
@@ -623,7 +855,7 @@ fn hear(ask: Ask, card: &Card, stage: &mut Option<Stage>, wish: &mut Option<Wish
                 Err(e) => Tell::Trouble(format!("{e:#}")),
             });
             for ask in then {
-                hear(ask, card, stage, wish, seen, asks, tell);
+                hear(ask, card, open_path, stage, wish, seen, asks, tell);
             }
         }
         Ask::Walk(walk) => {
@@ -645,7 +877,7 @@ fn hear(ask: Ask, card: &Card, stage: &mut Option<Stage>, wish: &mut Option<Wish
                 Err(e) => Tell::Trouble(format!("{e:#}")),
             });
             for ask in then {
-                hear(ask, card, stage, wish, seen, asks, tell);
+                hear(ask, card, open_path, stage, wish, seen, asks, tell);
             }
         }
         Ask::Batch(wishes) => {
@@ -703,7 +935,7 @@ fn hear(ask: Ask, card: &Card, stage: &mut Option<Stage>, wish: &mut Option<Wish
                 }
             }
             for ask in then {
-                hear(ask, card, stage, wish, seen, asks, tell);
+                hear(ask, card, open_path, stage, wish, seen, asks, tell);
             }
         }
         Ask::Sun { from, ceiling } => {
@@ -711,8 +943,37 @@ fn hear(ask: Ask, card: &Card, stage: &mut Option<Stage>, wish: &mut Option<Wish
                 tell(Tell::Sun(sun::place(s.seen(&from, ceiling).0, &from, ASPECT).sun));
             }
         }
+        Ask::Bake { setup, ceiling, size, samples } => {
+            let Some(s) = stage else { return };
+            let mut then = vec![];
+            let res = bake_scene(card, s, &setup, ceiling, size, samples, |done, of| {
+                loop {
+                    match then_stop(asks, &mut then) {
+                        Some(true) => return false,
+                        Some(false) => continue,
+                        None => break,
+                    }
+                }
+                tell(Tell::Baking { done, of })
+            });
+            match res {
+                Ok(Some(baked)) => {
+                    tell(Tell::Baked(Box::new(baked)));
+                }
+                Ok(None) => {
+                    tell(Tell::Stopped);
+                }
+                Err(e) => {
+                    tell(Tell::Trouble(format!("{e:#}")));
+                }
+            }
+            for ask in then {
+                hear(ask, card, open_path, stage, wish, seen, asks, tell);
+            }
+        }
         Ask::Open(path) => match Stage::open(card, &path, None) {
             Ok(s) => {
+                *open_path = Some(path.clone());
                 let first = s.views[0].1.clone();
                 tell(Tell::Opened { name: path.file_stem().unwrap_or_default().to_string_lossy().into_owned(), views: s.views.clone(), roofless: s.closed.is_some(), plain: s.plain(), sky: s.up.has_sky(), location: s.location });
                 tell(Tell::Sun(sun::place(s.seen(&first, true).0, &first, ASPECT).sun));
@@ -736,6 +997,26 @@ fn draw(card: &Card, stage: &Stage, w: &Wish, seen: &mut usize, asks: &Receiver<
     let by = meter(card, up, &w.camera, &Light { haze: 0.0, ..w.light.clone() }, if w.moving { [400, 240] } else { w.size })?;
     card.relight(up, scene, &w.lamps)?;
     // (a lamp turned up may bring more than one as it came)
+    let can_halve = w.size[0] >= 320 && w.size[1] >= 180;
+    let half_size = w.size.map(|s| (s / 2).max(64));
+    if w.save.is_none() && can_halve && (w.moving || (w.samples > 4 && w.seconds.is_none_or(|s| s > 0.0))) {
+        let mut quick = card.start(up, &w.camera, &w.light, &shot(half_size, by.exposure / w.lamps.loudest()))?;
+        let n = if w.moving { w.samples } else { 2 };
+        quick.add(n)?;
+        let sums = quick.sums()?;
+        let picture = develop_with(&sums, w.gain, w.light.dark, Some(by), &w.post, false);
+        let far = if w.moving { 1.0 } else { shown_fraction(n, w.samples, began.elapsed().as_secs_f32(), w.seconds, false) };
+        if !tell(Tell::Drawn(picture, w.camera.clone(), far)) {
+            return Ok(vec![]);
+        }
+        if let Some(ask) = latest(asks) {
+            return Ok(vec![ask]);
+        }
+        if w.moving {
+            return Ok(vec![]);
+        }
+    }
+
     let mut job = card.start(up, &w.camera, &w.light, &shot(w.size, by.exposure / w.lamps.loudest()))?;
     let (mut done, mut more) = (0, if w.save.is_some() { 1 } else if w.moving { 2 } else { 4 });
     let mut held: Vec<Ask> = vec![];
@@ -771,7 +1052,9 @@ fn draw(card: &Card, stage: &Stage, w: &Wish, seen: &mut usize, asks: &Receiver<
         let late = w.save.is_none() && !last && w.seconds.is_some_and(|s| began.elapsed().as_secs_f32() >= s);
         let sums = job.sums()?;
         let metered = (!last || changed).then_some(by);
-        let picture = develop(&sums, w.gain, w.light.dark, metered, &w.post);
+        // Only run the CPU OIDN denoiser when saving or when the live preview has settled
+        let clean = w.save.is_some() || last || late;
+        let picture = develop_with(&sums, w.gain, w.light.dark, metered, &w.post, clean);
         if let (true, Some(to)) = (last, &w.save) {
             // (the window has asked, if there was one)
             keep(&sums, w.gain, w.light.dark, metered, &w.post, &picture, to, (true, false), (scene, &w.coats.props, &w.camera), w.dpi)?;
@@ -845,6 +1128,7 @@ mod tests {
         let next = || loop {
             match all() {
                 Tell::Small(..) => pictures.set(pictures.get() + 1),
+                Tell::Device(..) => {}
                 other => break other,
             }
         };
@@ -904,7 +1188,7 @@ mod tests {
         let ask = start(move |t| tx.send(t).is_ok());
         let next = || loop {
             match told.recv_timeout(std::time::Duration::from_secs(400)).expect("an answer") {
-                Tell::Small(..) => {}
+                Tell::Small(..) | Tell::Device(..) => {}
                 other => break other,
             }
         };
@@ -950,7 +1234,7 @@ mod tests {
         let ask = start(move |t| tx.send(t).is_ok());
         let next = || loop {
             match told.recv_timeout(std::time::Duration::from_secs(400)).expect("an answer") {
-                Tell::Small(..) => {}
+                Tell::Small(..) | Tell::Device(..) => {}
                 other => break other,
             }
         };
@@ -986,7 +1270,7 @@ mod tests {
         let ask = start(move |t| tx.send(t).is_ok());
         let next = || loop {
             match told.recv_timeout(std::time::Duration::from_secs(400)).expect("an answer") {
-                Tell::Small(..) | Tell::Drawn(..) => {}
+                Tell::Small(..) | Tell::Drawn(..) | Tell::Device(..) => {}
                 other => break other,
             }
         };
@@ -1274,5 +1558,31 @@ mod tests {
         assert!(globe.length() > usual.length() * 1.05);
         // and back again
         assert!((shown("again", set(&[]), 0.0, sun::NIGHT) - usual).length() < 0.5);
+    }
+
+    #[test]
+    fn switching_device_reopens_the_open_model() {
+        let Ok(_) = Card::open() else { return println!("no graphics card here: not tested") };
+        let (tx, told) = std::sync::mpsc::channel();
+        let ask = start(move |t| tx.send(t).is_ok());
+        let next = || told.recv_timeout(std::time::Duration::from_secs(400)).expect("an answer");
+        assert!(matches!(next(), Tell::Device(_)));
+        ask.send(Ask::Open("scene/room.sketchcraft".into())).unwrap();
+        while !matches!(next(), Tell::Sun(_)) {}
+        ask.send(Ask::Device(None)).unwrap();
+        let mut got_device = false;
+        let mut got_opened = false;
+        while !(got_device && got_opened) {
+            match next() {
+                Tell::Device(_) => got_device = true,
+                Tell::Opened { name, .. } => {
+                    assert_eq!(name, "room");
+                    got_opened = true;
+                }
+                Tell::Trouble(e) => panic!("{e}"),
+                _ => {}
+            }
+        }
+        while !matches!(next(), Tell::Sun(_)) {}
     }
 }
