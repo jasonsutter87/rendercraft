@@ -37,6 +37,7 @@ mod lights_panel;
 mod materials;
 mod menu;
 mod mine;
+mod perf;
 mod placing;
 mod props;
 mod reel;
@@ -64,6 +65,15 @@ enum Note {
     /// the pictures of a batch
     SavedMany(Vec<PathBuf>),
     Trouble(String),
+}
+
+struct BakedState {
+    size: u32,
+    channels: Vec<(i32, Arc<Vec<u8>>)>,
+    probes: Vec<crate::bake::RoomProbe>,
+    probe_size: [u32; 2],
+    probe_atlas: Arc<Vec<u8>>,
+    base_gain: Vec3,
 }
 
 struct App {
@@ -183,6 +193,19 @@ struct App {
     /// draws the sketch, and whether that's all that's wanted
     pen: Arc<Pen>,
     sketch: bool,
+    baked_mode: bool,
+    baked: Option<BakedState>,
+    baked_for: Option<(crate::trace::Coats, bool, u32)>,
+    baked_size: u32,
+    sun_mix: f32,
+    baking: Option<f32>,
+    study_mode: u32,
+    guides: u8,
+    walk_mode: bool,
+    ab_split: f32,
+    dev_overlay: bool,
+    undo_stack: Vec<(crate::setup::Setup, Camera)>,
+    redo_stack: Vec<(crate::setup::Setup, Camera)>,
     /// where the picture on the screen is seen from, and the one that's being drawn
     shown: Option<Camera>,
     asked: Option<Camera>,
@@ -193,6 +216,10 @@ struct App {
     desk: Desk,
     /// as it was last kept, and where the windows were when they opened
     desk_kept: Desk,
+    /// the graphics card or CPU currently active on the drawing thread
+    active_gpu: Option<String>,
+    /// live system CPU / GPU / memory samples
+    perf: crate::perf::Monitor,
     opened: [Option<[f32; 4]>; 2],
     menu: menu::Bar,
     /// Help › About is open
@@ -238,7 +265,7 @@ impl App {
             art: Art::load(ctx), ask, told, name: None, opening: false, waiting: false, views: vec![], small: vec![], view: None, ticked: vec![], mine: vec![], mine_kept: vec![], mine_name: String::new(), mine_renaming: None, mine_trouble: None,
             camera: Camera { eye: Vec3::ZERO, target: Vec3::Y, fov: 45.0, lens: 0.0, focus: None, shape: Default::default(), cut: None },
             sun: [135.0, 35.0], located: None, place: Default::default(), loc: Default::default(), loc_error: None, loc_open: None, brighter: 0.0, post: Default::default(), weather: Default::default(), has_sky: false, drawn_sky: false, lamps: true, dials: Dials::default(), pick: None, under: None, pointed: None, names: HashMap::new(), naming: None, coats: Coats::default(), paint: None, mat_naming: None, mat_find: String::new(), mat_reveal: false, decal_click: None, prop: None, prop_click: Default::default(), stand_ins: Default::default(), keep: None, kept: Setup::default(), came: Setup::default(), find: String::new(), click: Click::Look, reveal: false, grab: None, update: Update::None, news, tell_news, tab: 0, haze: 0.0, model: None, roofless: false, ceiling: true, size: 1, quality: 1, custom: [1600, 900], print: Print::default(), own: [48, 48], queue: Default::default(),
-            picture: None, progress: None, stopping: false, note: None, knows: false, changed: None, moving: false, asked_for: [0, 0], reel: Filming { quality: 1, ..Default::default() }, followed: None, from: None, ctx: ctx.clone(), changed_there: false, again: None, pen: Arc::default(), sketch: false, shown: None, asked: None, refining: None, rendering_at: None, desk: Desk::default(), desk_kept: Desk::default(), opened: [None; 2], menu: menu::Bar::default(), about_open: false,
+            picture: None, progress: None, stopping: false, note: None, knows: false, changed: None, moving: false, asked_for: [0, 0], reel: Filming { quality: 1, ..Default::default() }, followed: None, from: None, ctx: ctx.clone(), changed_there: false, again: None, pen: Arc::default(), sketch: false, baked_mode: false, baked: None, baked_for: None, baked_size: 1024, sun_mix: 1.0, baking: None, study_mode: 0, guides: 0, walk_mode: false, ab_split: 0.0, dev_overlay: false, undo_stack: Vec::new(), redo_stack: Vec::new(), shown: None, asked: None, refining: None, rendering_at: None, desk: Desk::default(), desk_kept: Desk::default(), active_gpu: None, perf: crate::perf::Monitor::default(), opened: [None; 2], menu: menu::Bar::default(), about_open: false,
         }
     }
 
@@ -293,6 +320,8 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         self.desk.zoom = ctx.zoom_factor();
         self.listen(&ctx);
+        self.perf.tick();
+        ctx.request_repaint_after(std::time::Duration::from_secs(1));
         if let Some(p) = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf())).filter(|_| !self.saving()) {
             self.load(p);
         }

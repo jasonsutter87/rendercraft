@@ -161,6 +161,20 @@ impl App {
         if let Some(ring) = ring {
             ui.painter().add(egui::Shape::closed_line(ring, Stroke::new(2.5, style::SUN)));
         }
+        // 3D XYZ Transform Gizmo axes
+        if let Some(o) = lens.shows(p.at) {
+            let axis_len = (0.45 * p.scale).max(0.25);
+            for (dir, col) in [
+                (glam::Vec3::X, egui::Color32::from_rgb(235, 80, 75)),
+                (glam::Vec3::Y, egui::Color32::from_rgb(80, 215, 105)),
+                (glam::Vec3::Z, egui::Color32::from_rgb(75, 145, 245)),
+            ] {
+                if let Some(tip) = lens.shows(p.at + dir * axis_len) {
+                    ui.painter().line_segment([o, tip], Stroke::new(2.5, col));
+                    ui.painter().circle_filled(tip, 4.0, col);
+                }
+            }
+        }
     }
 
     pub(super) fn props_page(&mut self, ui: &mut egui::Ui) {

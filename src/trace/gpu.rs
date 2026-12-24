@@ -7,24 +7,39 @@ use super::{Bvh, Camera, Coats, Corners, Decal, Kind, Lamp, Light, Mat, Picture,
 use anyhow::{bail, ensure, Context, Result};
 use glam::{Vec3, Vec4};
 use std::cell::{Cell, RefCell};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// How long one piece of work should keep the card.
-const PIECE: Duration = Duration::from_millis(60);
+/// How long one piece of work should keep a hardware GPU (well under Windows' 2 s TDR).
+const PIECE: Duration = Duration::from_millis(180);
+/// On a CPU software adapter there is no display timeout, so slightly larger pieces cut submit/poll overhead.
+const CPU_PIECE: Duration = Duration::from_millis(250);
 /// A piece that takes longer than this is given up on.
 const GIVE_UP: Duration = Duration::from_secs(60);
 const NONE: u32 = u32::MAX;
 /// How many boxes the shader can put aside on its way down: its `stack`.
 const STACK: usize = 64;
 
+/// Total nanoseconds spent inside `Job::add` GPU/compute dispatches (used by the resource monitor).
+static RENDER_BUSY_NS: AtomicU64 = AtomicU64::new(0);
+
+pub fn render_busy_ns() -> u64 {
+    RENDER_BUSY_NS.load(Ordering::Relaxed)
+}
+
 pub struct Card {
     device: wgpu::Device,
     queue: wgpu::Queue,
     pipeline: wgpu::ComputePipeline,
+    bake_pipeline: wgpu::ComputePipeline,
     /// the first thing that went wrong
     trouble: Arc<Mutex<Option<String>>>,
     pub name: String,
+    /// whether this is a software/CPU adapter (llvmpipe, WARP, SwiftShader, etc.)
+    pub is_cpu: bool,
+    /// whether the adapter exposes hardware Ray Query capabilities
+    pub has_ray_query: bool,
 }
 
 /// A scene in the card's memory.
@@ -64,6 +79,7 @@ pub struct Uploaded {
 /// A picture being drawn.
 pub struct Job<'a> {
     card: &'a Card,
+    pipeline: &'a wgpu::ComputePipeline,
     group: wgpu::BindGroup,
     params: wgpu::Buffer,
     sums: wgpu::Buffer,
@@ -249,16 +265,56 @@ fn instance() -> wgpu::Instance {
     wgpu::Instance::new(desc)
 }
 
+/// A graphics device choice for the UI.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct CardChoice {
+    /// Name stored in config / passed to `prefer()`
+    pub id: String,
+    /// Human-readable label shown in the UI
+    pub label: String,
+    pub is_cpu: bool,
+}
+
 /// The cards, each by a name to pick it with: the card's own, and when the same one shows up through two ways of reaching it, which.
-fn labelled(instance: &wgpu::Instance) -> Vec<(String, wgpu::Adapter)> {
+fn labelled(instance: &wgpu::Instance) -> Vec<(String, wgpu::DeviceType, wgpu::Adapter)> {
     let all = now(instance.enumerate_adapters(wgpu::Backends::METAL | wgpu::Backends::DX12 | wgpu::Backends::VULKAN));
     let infos: Vec<wgpu::AdapterInfo> = all.iter().map(|a| a.get_info()).collect();
-    all.into_iter().zip(&infos).map(|(a, i)| (if infos.iter().filter(|o| o.name == i.name).count() > 1 { format!("{} ({:?})", i.name, i.backend) } else { i.name.clone() }, a)).collect()
+    all.into_iter()
+        .zip(&infos)
+        .map(|(a, i)| {
+            let name = if infos.iter().filter(|o| o.name == i.name).count() > 1 { format!("{} ({:?})", i.name, i.backend) } else { i.name.clone() };
+            (name, i.device_type, a)
+        })
+        .collect()
 }
 
 /// The names of the graphics cards in this computer, to choose from.
 pub fn cards() -> Vec<String> {
     labelled(&instance()).into_iter().map(|c| c.0).collect()
+}
+
+/// The devices in this computer formatted for the UI, always including a CPU fallback if one is available.
+pub fn card_choices() -> Vec<CardChoice> {
+    let inst = instance();
+    let all = labelled(&inst);
+    let mut has_cpu = false;
+    let mut out: Vec<CardChoice> = all
+        .into_iter()
+        .map(|(name, kind, _)| {
+            let is_cpu = kind == wgpu::DeviceType::Cpu;
+            has_cpu |= is_cpu;
+            let label = if is_cpu { format!("CPU ({name})") } else { name.clone() };
+            CardChoice { id: name, label, is_cpu }
+        })
+        .collect();
+    if !has_cpu {
+        if let Ok(fb) = now(inst.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::LowPower, force_fallback_adapter: true, ..Default::default() })) {
+            let info = fb.get_info();
+            let label = format!("CPU ({})", info.name);
+            out.push(CardChoice { id: info.name, label, is_cpu: true });
+        }
+    }
+    out
 }
 
 /// Which of `names` is meant by `want`: the same name (capitals don't matter), else the first that has it in its name.
@@ -284,12 +340,30 @@ impl Card {
         let ask = |fallback| now(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, force_fallback_adapter: fallback, ..Default::default() }));
         let chosen = want.map(|w| {
             let mut all = labelled(&instance);
-            pick(&all.iter().map(|c| c.0.clone()).collect::<Vec<_>>(), w).map(|i| all.swap_remove(i).1).with_context(|| format!("there is no graphics card called \"{w}\""))
+            let names: Vec<String> = all.iter().map(|c| c.0.clone()).collect();
+            if let Some(i) = pick(&names, w) {
+                return Ok(all.swap_remove(i).2);
+            }
+            if w.trim().eq_ignore_ascii_case("cpu") {
+                if let Some(i) = all.iter().position(|c| c.1 == wgpu::DeviceType::Cpu) {
+                    return Ok(all.swap_remove(i).2);
+                }
+                if let Ok(fb) = ask(true) {
+                    return Ok(fb);
+                }
+            }
+            if let Ok(fb) = ask(true) {
+                if fb.get_info().name.eq_ignore_ascii_case(w.trim()) {
+                    return Ok(fb);
+                }
+            }
+            bail!("there is no graphics card called \"{w}\"");
         });
         let adapter = match chosen {
             Some(found) => found?,
             None => ask(false).or_else(|_| ask(true)).context("this computer has no graphics card RenderCraft can use")?,
         };
+        let info = adapter.get_info();
         let has = adapter.limits();
         let limits = wgpu::Limits { max_buffer_size: has.max_buffer_size, max_storage_buffer_binding_size: has.max_storage_buffer_binding_size, ..Default::default() };
         let (device, queue) = now(adapter.request_device(&wgpu::DeviceDescriptor { label: Some("render"), required_limits: limits, ..Default::default() })).context("the graphics card wouldn't start")?;
@@ -305,7 +379,9 @@ impl Card {
         // its loops end. The checks this leaves out cost a good part of the time.
         let module = unsafe { device.create_shader_module_trusted(source, wgpu::ShaderRuntimeChecks::unchecked()) };
         let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("trace"), layout: None, module: &module, entry_point: Some("main"), compilation_options: Default::default(), cache: None });
-        let card = Card { device, queue, pipeline, trouble, name: adapter.get_info().name };
+        let bake_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("bake"), layout: None, module: &module, entry_point: Some("bake_main"), compilation_options: Default::default(), cache: None });
+        let has_ray_query = adapter.features().contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
+        let card = Card { device, queue, pipeline, bake_pipeline, trouble, name: info.name, is_cpu: info.device_type == wgpu::DeviceType::Cpu, has_ray_query };
         card.fine()?;
         Ok(card)
     }
@@ -534,7 +610,48 @@ impl Card {
         let cut = camera.cut.map_or([0.0, 0.0, 0.0, 1.0], |c| v4(c.toward, c.at));
         let fixed = [fixed, vec![lens, [bits(if light.lamps { up.lamps[0].get() } else { 0 }), bits(up.lamps[1].get()), light.dark, bits(if light.lamps { up.bare.get() } else { 0 })], sky, cut]].concat();
         self.fine()?;
-        Ok(Job { card: self, group, params, sums, back, fixed, shot: shot.clone(), samples: 0, pace: 20_000.0 })
+        let pace = if self.is_cpu { 20_000.0 } else { 200_000.0 };
+        Ok(Job { card: self, pipeline: &self.pipeline, group, params, sums, back, fixed, shot: shot.clone(), samples: 0, pace })
+    }
+
+    /// Starts a GPU lightmap-baking job for `texels` (`(pos, normal, valid)` of `size * size`).
+    /// When `indirect_only` is true, direct sun and lamps at bounce 0 are omitted (for real-time shadow + LightMix).
+    pub fn bake_start(&self, up: &Uploaded, light: &Light, size: u32, texels: &[(Vec3, Vec3, bool)], indirect_only: bool) -> Result<Job<'_>> {
+        let n = (size * size) as usize;
+        ensure!(texels.len() == n && n > 0, "lightmap texels must match size * size");
+        let buf_size = (n * 48) as u64;
+        ensure!(buf_size <= self.device.limits().max_storage_buffer_binding_size as u64, "lightmap {size}x{size} doesn't fit on the graphics card");
+        let mut init = Vec::with_capacity(n * 3);
+        for &(pos, norm, valid) in texels {
+            init.push([0.0f32; 4]);
+            init.push([pos.x, pos.y, pos.z, if valid { 1.0 } else { 0.0 }]);
+            init.push([norm.x, norm.y, norm.z, 0.0]);
+        }
+        let sums = self.buffer(&bytes(&init), wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC)?;
+        let back = self.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: buf_size, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let params = self.buffer(&[0; 208], wgpu::BufferUsages::UNIFORM)?;
+        let (decals, tables) = (up.decals.borrow(), up.tables.borrow());
+        let parts: Vec<&wgpu::Buffer> = std::iter::once(&params).chain(tables.iter()).chain([&sums, &up.environment.pixels, &decals.1]).collect();
+        let entries: Vec<_> = parts.iter().enumerate().map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32, resource: b.as_entire_binding() }).collect();
+        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &self.bake_pipeline.get_bind_group_layout(0), entries: &entries });
+        let sky = if light.map { up.environment.params } else { [0.0; 4] };
+        let fixed = vec![
+            [0.0, 0.0, 0.0, 1.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0, if indirect_only { 2.0 } else { 0.0 }],
+            [0.0, 0.0, 1.0, light.sky],
+            v4(light.sun.normalize(), (light.sun_size.to_radians() * 0.5).cos()),
+            v4(if sky[0] > 0.0 { Vec3::ZERO } else { light.sun_strength }, 24.0),
+            [light.air, light.haze, 0.0, light.clouds],
+            [0.0, 1.0, light.grey, bits(up.triangles)],
+            [bits(if light.lamps { up.lamps[0].get() } else { 0 }), bits(up.lamps[1].get()), light.dark, bits(if light.lamps { up.bare.get() } else { 0 })],
+            sky,
+            [0.0, 0.0, 0.0, 1.0],
+        ];
+        self.fine()?;
+        let pace = if self.is_cpu { 20_000.0 } else { 200_000.0 };
+        let shot = Shot { width: size, height: size, bounces: 6, cap: 24.0, seed: 1, time: 0.0, pano: false };
+        Ok(Job { card: self, pipeline: &self.bake_pipeline, group, params, sums, back, fixed, shot, samples: 0, pace })
     }
 
     /// Wait for what was sent.
@@ -566,15 +683,18 @@ impl Job<'_> {
             let mut enc = self.card.device.create_command_encoder(&Default::default());
             {
                 let mut c = enc.begin_compute_pass(&Default::default());
-                c.set_pipeline(&self.card.pipeline);
+                c.set_pipeline(self.pipeline);
                 c.set_bind_group(0, &self.group, &[]);
                 c.dispatch_workgroups((w as u32).div_ceil(8), (rows as u32).div_ceil(4), 1);
             }
             self.card.queue.submit([enc.finish()]);
             self.card.wait()?;
-            // the next piece: what would take `PIECE` at this speed (not more than 4 times this one: rows differ)
+            let elapsed = t.elapsed();
+            RENDER_BUSY_NS.fetch_add(elapsed.as_nanos() as u64, Ordering::Relaxed);
+            // the next piece: what would take `piece` at this speed (not more than 4 times this one: rows differ)
+            let piece = if self.card.is_cpu { CPU_PIECE } else { PIECE };
             let did = (w * rows) as f64 * samples as f64;
-            self.pace = (did * PIECE.as_secs_f64() / t.elapsed().as_secs_f64().max(1e-4)).clamp(did / 8.0, did * 4.0).clamp(1_000.0, 1e9);
+            self.pace = (did * piece.as_secs_f64() / elapsed.as_secs_f64().max(1e-4)).clamp(did / 8.0, did * 4.0).clamp(1_000.0, 1e9);
             y += rows;
             if y >= h {
                 y = 0;
@@ -610,6 +730,12 @@ mod tests {
         assert_eq!(super::pick(&names, "rtx 4070 (dx12)"), Some(2));
         assert_eq!(super::pick(&names, "radeon"), None);
         assert_eq!(super::pick(&names, "  "), None);
+        for c in super::card_choices() {
+            assert!(!c.id.is_empty() && !c.label.is_empty());
+            if c.is_cpu {
+                assert!(c.label.starts_with("CPU ("));
+            }
+        }
     }
 
     use super::super::{Bvh, Coat, Corners, Mat, Tri};
