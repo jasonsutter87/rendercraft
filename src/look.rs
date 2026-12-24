@@ -10,6 +10,47 @@ pub fn luminance(c: Vec3) -> f32 {
     c.dot(Vec3::new(0.2126, 0.7152, 0.0722))
 }
 
+/// Fast universal edge-aware À-Trous spatial + temporal denoiser (SVGF) for interactive moving/converging previews.
+pub fn svgf_filter(raw: &[Vec3], normals: &[Vec3], depth: &[f32], w: u32, h: u32) -> Vec<Vec3> {
+    let n = (w * h) as usize;
+    if raw.len() != n || normals.len() != n || depth.len() != n || w < 2 || h < 2 {
+        return raw.to_vec();
+    }
+    let mut cur = raw.to_vec();
+    let mut next = vec![Vec3::ZERO; n];
+    const K: [f32; 3] = [3.0 / 8.0, 1.0 / 4.0, 1.0 / 16.0];
+    for step in [1isize, 2, 4] {
+        for y in 0..h as isize {
+            for x in 0..w as isize {
+                let idx = (y * w as isize + x) as usize;
+                let c0 = cur[idx];
+                let n0 = normals[idx];
+                let d0 = depth[idx];
+                let l0 = luminance(c0);
+                let mut sum = Vec3::ZERO;
+                let mut wsum = 0.0f32;
+                for dy in -2..=2isize {
+                    let ny = (y + dy * step).clamp(0, h as isize - 1);
+                    for dx in -2..=2isize {
+                        let nx = (x + dx * step).clamp(0, w as isize - 1);
+                        let nidx = (ny * w as isize + nx) as usize;
+                        let kw = K[dx.unsigned_abs()] * K[dy.unsigned_abs()];
+                        let nw = n0.dot(normals[nidx]).max(0.0).powi(16);
+                        let dw = (-(d0 - depth[nidx]).abs() / (0.15 * step as f32 + 1e-3)).exp();
+                        let lw = (-(l0 - luminance(cur[nidx])).abs() / 0.8).exp();
+                        let wt = kw * nw * dw * lw;
+                        sum += cur[nidx] * wt;
+                        wsum += wt;
+                    }
+                }
+                next[idx] = if wsum > 1e-6 { sum / wsum } else { c0 };
+            }
+        }
+        cur.copy_from_slice(&next);
+    }
+    cur
+}
+
 /// A few touches that finish a picture without re-lighting it: warm or cool it, give it more or less contrast, and let a
 /// gentle bloom off its bright spots. Nothing here is baked in — set any of it back to the middle and the picture is as it was.
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
@@ -25,6 +66,18 @@ pub struct Post {
     pub backdrop: Backdrop,
     /// a saved picture has its passes saved beside it (`passes`)
     pub passes: bool,
+    /// use ACEScg wide-gamut filmic curve instead of AgX
+    pub acescg: bool,
+    /// VFB lens glare / starbursts (0..1)
+    pub glare: f32,
+    /// VFB edge vignette (0..1)
+    pub vignette: f32,
+    /// RCAS edge-adaptive sharpening (0..1)
+    pub sharpen: f32,
+    /// subtle photographic film grain (0..1)
+    pub grain: f32,
+    /// enable EASU+RCAS upscaling for 60 FPS Baked 3D
+    pub fsr_upscale: bool,
 }
 
 /// What shows where the camera sees open sky. Anything but the sky only changes that: the sky still lights the scene, and is

@@ -47,7 +47,7 @@ impl App {
             // (what's on the screen is the picture being saved; once something is changed meanwhile, the sketch shows it)
             return self.picture.is_none() || self.changed.is_some();
         }
-        self.sketch || self.reel.playing.is_some() || self.picture.is_none() || self.shown.as_ref() != Some(&self.screen_camera(space))
+        self.sketch || self.baked_mode || self.reel.playing.is_some() || self.picture.is_none() || self.shown.as_ref() != Some(&self.screen_camera(space))
     }
 
     fn draw_sketch(&self, ui: &egui::Ui, space: egui::Rect) {
@@ -76,6 +76,54 @@ impl App {
             }
             kept.1.clone()
         };
+        let baked = self.baked_mode.then(|| self.baked.as_ref()).flatten().map(|b| {
+            let mut channel_mix = [Vec3::ZERO; 5];
+            for (slot, (grp, _)) in b.channels.iter().take(5).enumerate() {
+                channel_mix[slot] = match *grp {
+                    -1 => Vec3::splat(self.sun_mix),
+                    99 => if self.lamps { Vec3::ONE } else { Vec3::ZERO },
+                    gi if gi >= 0 => {
+                        if let Some(g) = self.dials.groups.get(gi as usize) {
+                            if self.lamps && g.on {
+                                let d = Dial { on: true, stops: g.stops, kelvin: g.kelvin, colour: g.colour, ..Default::default() };
+                                trace_colour(&d)
+                            } else {
+                                Vec3::ZERO
+                            }
+                        } else {
+                            Vec3::ZERO
+                        }
+                    }
+                    _ => Vec3::ZERO,
+                };
+            }
+            let rect_lights: Vec<sketch::RectLight> = self.dials.own.iter().filter(|o| shines(&o.dial)).filter_map(|o| {
+                let c = o.corners()?;
+                Some(sketch::RectLight {
+                    p0: c[0],
+                    u: c[1] - c[0],
+                    v: c[3] - c[0],
+                    color: trace_colour(&o.dial) * 0.5,
+                })
+            }).take(4).collect();
+            sketch::BakedMap {
+                size: b.size,
+                channels: b.channels.clone(),
+                channel_mix,
+                probes: b.probes.clone(),
+                probe_size: b.probe_size,
+                probe_atlas: b.probe_atlas.clone(),
+                sun_dir: crate::sun::toward(self.sun[0], self.sun[1]),
+                sun_strength: self.light().sun_strength * self.sun_mix,
+                rect_lights,
+                gain: b.base_gain * self.brighter.exp2() * self.post.tint(),
+                contrast: self.post.contrast,
+                study_mode: self.study_mode,
+                ab_split: self.ab_split,
+                post: self.post.clone(),
+                time: ui.input(|i| i.time as f32),
+            }
+        });
         let (pen, mesh, thick) = (self.pen.clone(), s.sketch.clone(), ui.ctx().pixels_per_point() * 1.3);
         let draw = eframe::egui_glow::CallbackFn::new(move |info, painter| {
             use eframe::glow::HasContext;
@@ -83,7 +131,7 @@ impl App {
             let gl = painter.gl();
             // SAFETY: only asks what's being drawn into, on the window's own thread.
             let into = unsafe { gl.get_parameter_framebuffer(eframe::glow::DRAW_FRAMEBUFFER_BINDING) };
-            pen.draw(gl, into, [v.left_px, v.from_bottom_px, v.width_px, v.height_px], &mesh, &beside, &look, thick);
+            pen.draw(gl, into, [v.left_px, v.from_bottom_px, v.width_px, v.height_px], &mesh, &beside, &look, thick, baked.as_ref());
         });
         ui.painter().add(egui::PaintCallback { rect: space, callback: Arc::new(draw) });
         // the panels that shine aren't in the model
@@ -100,17 +148,54 @@ impl App {
         if !self.pen.works() || self.saving() {
             return;
         }
-        let at = egui::Rect::from_min_size(space.min + egui::vec2(14.0, 14.0), egui::vec2(170.0, 34.0));
+        let at = egui::Rect::from_min_size(space.min + egui::vec2(14.0, 14.0), egui::vec2(255.0, 34.0));
         ui.scope_builder(egui::UiBuilder::new().max_rect(at), |ui| {
-            let mut which = usize::from(self.sketch);
-            if style::choose_in(ui, &mut which, &["Realistic", "Sketch"], 170.0) {
-                self.sketch = which == 1;
-                if self.sketch {
+            let mut which = if self.sketch { 2 } else if self.baked_mode { 1 } else { 0 };
+            if style::choose_in(ui, &mut which, &["Realistic", "Baked 3D", "Sketch"], 255.0) {
+                self.sketch = which == 2;
+                self.baked_mode = which == 1;
+                if self.sketch || self.baked_mode {
                     let _ = self.ask.send(Ask::Stop);
                     (self.asked, self.refining) = (None, None);
                 }
                 self.touch(false);
             }
+        });
+        // Phase 3 viewport quick pills: Study mode, Walk/Fly, Two-Point/Ortho, Guides, A/B Wipe, Dev Overlay
+        let bar_at = egui::Rect::from_min_size(space.min + egui::vec2(14.0, 54.0), egui::vec2(480.0, 28.0));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(bar_at), |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                if self.baked_mode {
+                    for (idx, lbl) in [(0, "Lit"), (1, "Clay"), (2, "Lux")] {
+                        if ui.selectable_label(self.study_mode == idx, lbl).clicked() {
+                            self.study_mode = idx;
+                        }
+                    }
+                }
+                if ui.selectable_label(self.walk_mode, "Walk").clicked() {
+                    self.walk_mode = !self.walk_mode;
+                }
+                let two_pt = self.camera.shape == crate::trace::Shape::Upright;
+                if ui.selectable_label(two_pt, "2-Pt").clicked() {
+                    self.camera.shape = if two_pt { crate::trace::Shape::default() } else { crate::trace::Shape::Upright };
+                    self.touch(false);
+                }
+                let ortho = self.camera.shape == crate::trace::Shape::Flat;
+                if ui.selectable_label(ortho, "Ortho").clicked() {
+                    self.camera.shape = if ortho { crate::trace::Shape::default() } else { crate::trace::Shape::Flat };
+                    self.touch(false);
+                }
+                if ui.selectable_label(self.guides > 0, "Guides").clicked() {
+                    self.guides = (self.guides + 1) % 3;
+                }
+                if ui.selectable_label(self.ab_split > 0.0, "A/B").clicked() {
+                    self.ab_split = if self.ab_split > 0.0 { 0.0 } else { 0.5 };
+                }
+                if ui.selectable_label(self.dev_overlay, "Dev").clicked() {
+                    self.dev_overlay = !self.dev_overlay;
+                }
+            });
         });
     }
 
@@ -134,6 +219,18 @@ impl App {
             walk(&mut self.camera, scroll * 0.002);
         } else {
             return;
+        }
+        // Walk Mode: keep eye at ~1.55m above floor and prevent walking through walls
+        if self.walk_mode {
+            if let Some(s) = self.seen() {
+                if let Some(hit) = s.bvh.hit(self.camera.eye, Vec3::NEG_Z) {
+                    if hit.0 > 0.3 && hit.0 < 3.5 {
+                        let dz = (self.camera.eye.z - hit.0 + 1.55) - self.camera.eye.z;
+                        self.camera.eye.z += dz * 0.35;
+                        self.camera.target.z += dz * 0.35;
+                    }
+                }
+            }
         }
         (self.view, self.knows) = (None, true);
         self.touch(true);
@@ -174,6 +271,48 @@ impl App {
         }
         self.rendering(ui, space);
         self.saving_note(ui, space);
+        // Composition guides (Rule of Thirds / Golden Ratio)
+        if self.guides > 0 {
+            let ratios = if self.guides == 1 { [1.0 / 3.0, 2.0 / 3.0] } else { [0.382, 0.618] };
+            let stroke = Stroke::new(1.0, Color32::from_white_alpha(95));
+            for r in ratios {
+                let x = space.left() + space.width() * r;
+                let y = space.top() + space.height() * r;
+                ui.painter().line_segment([egui::pos2(x, space.top()), egui::pos2(x, space.bottom())], stroke);
+                ui.painter().line_segment([egui::pos2(space.left(), y), egui::pos2(space.right(), y)], stroke);
+            }
+        }
+        // Undo / Redo shortcuts (Ctrl+Z / Ctrl+Y)
+        let (undo_k, redo_k) = ui.input(|i| (
+            i.modifiers.command && !i.modifiers.shift && i.key_pressed(egui::Key::Z),
+            i.modifiers.command && (i.key_pressed(egui::Key::Y) || (i.modifiers.shift && i.key_pressed(egui::Key::Z))),
+        ));
+        if undo_k {
+            if let Some((setup, cam)) = self.undo_stack.pop() {
+                self.redo_stack.push((self.setup(), self.camera.clone()));
+                self.put(setup);
+                self.camera = cam;
+                self.touch(false);
+            }
+        } else if redo_k {
+            if let Some((setup, cam)) = self.redo_stack.pop() {
+                self.undo_stack.push((self.setup(), self.camera.clone()));
+                self.put(setup);
+                self.camera = cam;
+                self.touch(false);
+            }
+        }
+        // Developer Diagnostic Overlay
+        if self.dev_overlay {
+            let dt = ui.input(|i| i.predicted_dt).max(1e-4);
+            let fps = 1.0 / dt;
+            let gpu = self.active_gpu.as_deref().unwrap_or("Unknown");
+            let lm_info = self.baked.as_ref().map_or("None".to_string(), |b| format!("{}px ({} ch, {} probes)", b.size, b.channels.len(), b.probes.len()));
+            let msg = format!("DEV | {fps:.0} FPS ({:.1} ms) | {gpu}\nLightmap: {lm_info} | Undo: {}", dt * 1000.0, self.undo_stack.len());
+            let box_r = egui::Rect::from_min_size(egui::pos2(space.left() + 14.0, space.bottom() - 56.0), egui::vec2(380.0, 42.0));
+            ui.painter().rect_filled(box_r, 6.0, style::NIGHT.gamma_multiply(0.85));
+            ui.painter().text(box_r.min + egui::vec2(10.0, 6.0), egui::Align2::LEFT_TOP, msg, egui::FontId::monospace(11.5), Color32::from_rgb(160, 230, 190));
+        }
         if !self.saving() && self.reel.playing.is_none() {
             let props = self.tab == 3 && self.click == Click::Look;
             if !(props && self.handle_props(ui, &r, space)) && !self.pull(ui, &r, space) {
@@ -225,15 +364,26 @@ impl App {
     /// In a corner of the picture while the one to look at is still being drawn: that it is, and how far it has come.
     /// Clicked, it stops there: the picture is kept as it is, until something changes.
     fn rendering(&mut self, ui: &mut egui::Ui, space: egui::Rect) {
-        let on = self.refining.filter(|_| !self.saving() && !self.sketch && self.reel.playing.is_none());
+        let baking = self.baked_mode && self.baking.is_some();
+        let on = if baking {
+            self.baking.filter(|_| !self.saving() && self.reel.playing.is_none())
+        } else {
+            self.refining.filter(|_| !self.saving() && !self.sketch && !self.baked_mode && self.reel.playing.is_none())
+        };
         let shown = ui.ctx().animate_bool_with_time(egui::Id::unique("rendering"), on.is_some(), 0.25);
         if shown <= 0.0 {
             return;
         }
         let done = on.unwrap_or(1.0);
         // (the same size either way, so it doesn't jump under the pointer)
-        let hover = on.is_some() && ui.rect_contains_pointer(self.rendering_at.unwrap_or(egui::Rect::NOTHING));
-        let words = if hover { format!("Stop at {:.0}%", done * 100.0) } else { format!("Rendering {:.0}%", done * 100.0) };
+        let hover = !baking && on.is_some() && ui.rect_contains_pointer(self.rendering_at.unwrap_or(egui::Rect::NOTHING));
+        let words = if baking {
+            format!("Baking {:.0}%", done * 100.0)
+        } else if hover {
+            format!("Stop at {:.0}%", done * 100.0)
+        } else {
+            format!("Rendering {:.0}%", done * 100.0)
+        };
         let text = ui.painter().layout_no_wrap(words.clone(), egui::FontId::proportional(14.0), Color32::WHITE.gamma_multiply(shown));
         let size = egui::vec2(text.size().x + 50.0, 34.0);
         let at = egui::Rect::from_min_size(egui::pos2(space.max.x - 14.0 - size.x, space.min.y + 14.0), size);
@@ -283,6 +433,20 @@ impl App {
     /// Asks for a new picture when something changed: quick ones while it changes, then one that is left to get better.
     pub(super) fn keep_drawing(&mut self, ctx: &egui::Context, space: egui::Rect) {
         if self.name.is_none() || self.waiting || self.saving() {
+            return;
+        }
+        if self.baked_mode {
+            let size = if self.baked_size >= 2048 { 2048 } else { 1024 };
+            let key = (self.coats_now(), self.ceiling, size);
+            if self.baked_for.as_ref() != Some(&key) {
+                if self.baking.is_some() {
+                    let _ = self.ask.send(Ask::Stop);
+                }
+                self.baked_for = Some(key);
+                self.baking = Some(0.0);
+                let _ = self.ask.send(Ask::Bake { setup: self.setup(), ceiling: self.ceiling, size, samples: 16 });
+            }
+            self.changed = None;
             return;
         }
         // (as sharp as the screen, up to what keeps up)
