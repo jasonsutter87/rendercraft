@@ -79,8 +79,49 @@ fn run(what: &str, how: &mut Command) -> Result<()> {
     Ok(())
 }
 
+/// How this copy was installed, when the system keeps account of its files (Linux): it is updated the same way, and never by
+/// putting another program where the system's own is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Package {
+    Deb,
+    Rpm,
+}
+
+impl Package {
+    /// Each package brings a file that says what it is (packaging/linux.sh), found from where the program is: a copy that
+    /// was unpacked somewhere else on the same computer isn't the package's.
+    fn of(exe: &Path) -> Option<Package> {
+        let says = std::fs::read_to_string(exe.parent()?.parent()?.join("share/rendercraft/package")).ok()?;
+        match says.trim() {
+            "deb" => Some(Package::Deb),
+            "rpm" => Some(Package::Rpm),
+            _ => None,
+        }
+    }
+
+    pub fn this() -> Option<Package> {
+        Package::of(&std::env::current_exe().ok()?)
+    }
+
+    /// What to do to have `version`.
+    pub fn how(self, version: &str) -> String {
+        let (kind, with) = match self {
+            Package::Deb => ("deb", "apt"),
+            Package::Rpm => ("rpm", "dnf"),
+        };
+        let file = format!("RenderCraft-{version}-linux-x86_64.{kind}");
+        format!("This copy came as a .{kind} package, so it's updated with one: download {file} and open it, or run sudo {with} install ./{file}")
+    }
+}
+
+/// The page of a release, with all its files.
+pub fn page(version: &str) -> String {
+    format!("https://github.com/jasonsutter87/rendercraft/releases/tag/v{version}")
+}
+
 /// What is replaced: the whole .app on a Mac, else the program.
 fn this(exe: &Path) -> Result<PathBuf> {
+    ensure!(Package::of(exe).is_none(), "this copy came as a package, so it's updated with one");
     if !cfg!(target_os = "macos") {
         return Ok(exe.to_path_buf());
     }
@@ -182,7 +223,25 @@ fn put(new: &Newer, exe: &Path) -> Result<PathBuf> {
     };
     swap(&app, &next, &old)?;
     put_others(&app, &others);
+    #[cfg(windows)]
+    if app.with_file_name("uninstall.exe").exists() {
+        // (only what Settings › Apps says: the new version is in place either way)
+        if let Err(e) = list_version(INSTALLED, &new.version) {
+            eprintln!("rendercraft: {e:#}");
+        }
+    }
     Ok(app)
+}
+
+/// Where the installer (packaging/windows.nsi) told Windows about this app.
+#[cfg(windows)]
+const INSTALLED: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\RenderCraft";
+
+/// The version that Windows lists under Settings › Apps.
+#[cfg(windows)]
+fn list_version(key: &str, version: &str) -> Result<()> {
+    let reg = PathBuf::from(std::env::var_os("SystemRoot").context("no Windows folder")?).join("System32").join("reg.exe");
+    run("telling Windows the version", Command::new(reg).args(["add", key, "/v", "DisplayVersion", "/d", version, "/f"]))
 }
 
 /// A new folder that only this person can get into. The temporary folder can be everyone's (Linux): in one that somebody
@@ -330,6 +389,53 @@ mod tests {
         let mut draft = answer("v1.0.0", &ours);
         draft["draft"] = true.into();
         assert!(newer(&draft, "0.9.3").is_none());
+    }
+
+    /// The names a release has (.github/workflows/apps.yml): the installers and packages are never taken for an update, and
+    /// neither is another system's file. Every version that is out picks by the same three endings.
+    #[test]
+    fn of_a_releases_files_only_one_is_an_update() {
+        let names = ["linux-x86_64.deb", "linux-x86_64.rpm", "linux-x86_64.tar.gz", "mac.dmg", "windows-setup.exe", "windows.zip", "x86_64.AppImage", "x86_64.AppImage.zsync"];
+        for mine in ["-mac.dmg", "-windows.zip", "-linux-x86_64.tar.gz"] {
+            assert_eq!(names.iter().filter(|n| format!("RenderCraft-9.0.0-{n}").ends_with(mine)).count(), 1, "{mine}");
+        }
+        let assets: Vec<_> = names.iter().map(|n| format!("RenderCraft-9.0.0-{n}")).map(|n| serde_json::json!({ "name": n, "browser_download_url": format!("{FROM}v9.0.0/{n}"), "digest": format!("sha256:{}", "ab".repeat(32)) })).collect();
+        let n = newer(&serde_json::json!({ "tag_name": "v9.0.0", "assets": assets }), "0.3.2").unwrap();
+        assert_eq!(n.url, format!("{FROM}v9.0.0/RenderCraft-9.0.0{MINE}"));
+    }
+
+    #[test]
+    fn a_package_is_left_to_the_system() {
+        let root = private_folder().unwrap();
+        let (bin, share) = (root.join("usr/bin"), root.join("usr/share/rendercraft"));
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&share).unwrap();
+        let exe = bin.join("rendercraft");
+        std::fs::write(&exe, b"the package's").unwrap();
+        assert_eq!(Package::of(&exe), None);
+        let new = Newer { version: "9.0.0".into(), url: "https://localhost/never-asked".into(), digest: String::new() };
+        for (says, is, command) in [("deb\n", Package::Deb, "sudo apt install ./RenderCraft-9.0.0-linux-x86_64.deb"), ("rpm\n", Package::Rpm, "sudo dnf install ./RenderCraft-9.0.0-linux-x86_64.rpm")] {
+            std::fs::write(share.join("package"), says).unwrap();
+            assert_eq!(Package::of(&exe), Some(is));
+            assert!(is.how("9.0.0").ends_with(command));
+            assert!(put(&new, &exe).unwrap_err().to_string().contains("came as a package"));
+        }
+        assert_eq!(std::fs::read(&exe).unwrap(), b"the package's");
+        assert_eq!(std::fs::read_dir(&bin).unwrap().count(), 1, "nothing was left beside it");
+        // one that was unpacked in their own folder still updates itself
+        assert_eq!(Package::of(&root.join("home/bin/rendercraft")), None);
+        remove(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_is_told_the_version() {
+        let key = format!(r"HKCU\Software\RenderCraft-test-{}", crate::safe::fresh());
+        list_version(&key, "9.0.0").unwrap();
+        let reg = |what: &str| Command::new("reg").args([what, &key]).args(if what == "delete" { &["/f"][..] } else { &[] }).output().unwrap();
+        let said = String::from_utf8_lossy(&reg("query").stdout).into_owned();
+        reg("delete");
+        assert!(said.contains("DisplayVersion") && said.contains("9.0.0"), "{said}");
     }
 
     #[test]

@@ -73,6 +73,16 @@ fn everything_that_can_be_used_has_a_name() {
 }
 
 #[test]
+fn a_package_is_never_offered_to_update_itself() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    app.update = Update::Packaged("9.0.0".into(), crate::update::Package::Deb);
+    let nodes = show(&ctx, vec![], |ui| app.newer(ui));
+    let buttons: Vec<_> = nodes.iter().filter(|(_, n)| n.role() == Role::Button).filter_map(|(_, n)| n.label()).collect();
+    assert_eq!(buttons, ["Get the new version"]);
+}
+
+#[test]
 fn the_picture_is_looked_round_and_lit_from_the_keyboard() {
     let ctx = egui::Context::default();
     let mut app = app(&ctx);

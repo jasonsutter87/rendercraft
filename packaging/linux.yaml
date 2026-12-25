@@ -1,0 +1,41 @@
+# The .deb and the .rpm, by nfpm: see packaging/linux.sh. The names after "depends" are of what the program opens when it
+# starts (it asks for them by file, so no tool can work them out); "recommends" is what it can do without.
+name: rendercraft
+arch: amd64
+version: ${VERSION}
+section: graphics
+maintainer: Jason Sutter <jasonsutter87@users.noreply.github.com>
+description: |
+  Realistic pictures from SketchCraft models
+  Opens .sketchcraft, .skp, .fbx and .obj models and makes realistic pictures and films of them.
+vendor: RenderCraft
+homepage: https://tryrendercraft.com/
+license: MIT
+contents:
+  - { src: dist/rendercraft/rendercraft, dst: /usr/bin/rendercraft, file_info: { mode: 0755 } }
+  - { src: dist/linux/rendercraft.desktop, dst: /usr/share/applications/rendercraft.desktop, file_info: { mode: 0644 } }
+  - { src: dist/rendercraft/rendercraft.png, dst: /usr/share/icons/hicolor/256x256/apps/rendercraft.png, file_info: { mode: 0644 } }
+  - { src: dist/rendercraft/LICENSE, dst: /usr/share/doc/rendercraft/copyright, file_info: { mode: 0644 } }
+  - { src: dist/rendercraft/NOTICES.txt, dst: /usr/share/doc/rendercraft/NOTICES.txt, file_info: { mode: 0644 } }
+  # what tells the program that it isn't its own to update (src/update.rs, Package)
+  - { src: dist/linux/deb, dst: /usr/share/rendercraft/package, packager: deb, file_info: { mode: 0644 } }
+  - { src: dist/linux/rpm, dst: /usr/share/rendercraft/package, packager: rpm, file_info: { mode: 0644 } }
+overrides:
+  deb:
+    depends: [libc6 (>= 2.35), libgcc-s1, libvulkan1, libegl1, libx11-6, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-egl1]
+    recommends: [mesa-vulkan-drivers, xdg-desktop-portal, ffmpeg]
+  rpm:
+    # (by file, since Fedora and openSUSE call the packages by other names)
+    depends:
+      - libc.so.6(GLIBC_2.35)(64bit)
+      - libgcc_s.so.1()(64bit)
+      - libvulkan.so.1()(64bit)
+      - libEGL.so.1()(64bit)
+      - libX11.so.6()(64bit)
+      - libXcursor.so.1()(64bit)
+      - libXi.so.6()(64bit)
+      - libxkbcommon.so.0()(64bit)
+      - libxkbcommon-x11.so.0()(64bit)
+      - libwayland-client.so.0()(64bit)
+      - libwayland-egl.so.1()(64bit)
+    recommends: [mesa-vulkan-drivers, xdg-desktop-portal, /usr/bin/ffmpeg]
