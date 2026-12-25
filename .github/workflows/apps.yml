@@ -55,6 +55,17 @@ jobs:
           python packaging/notices.py > dist/RenderCraft/NOTICES.txt
           (cd dist && 7z a -bso0 "RenderCraft-$v-windows.zip" RenderCraft)
           echo "APP=dist/RenderCraft/RenderCraft.exe" >> "$GITHUB_ENV"
+      - name: The installer (Windows)
+        if: matrix.name == 'windows'
+        shell: bash
+        env: { NSIS_SHA256: ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8 }
+        run: |
+          v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          # NSIS, pinned to a release and checked against its published hash
+          curl -fsSL https://github.com/tauri-apps/binary-releases/releases/download/nsis-3.13/nsis-3.13.zip -o nsis.zip
+          echo "$NSIS_SHA256  nsis.zip" | sha256sum -c -
+          7z x -bso0 -onsis nsis.zip
+          "$(find nsis -name makensis.exe -print -quit)" -WX "-DVERSION=$v" packaging/windows.nsi
       - name: Package (Linux)
         if: matrix.name == 'linux'
         run: |
@@ -97,6 +108,9 @@ jobs:
           [ -f "dist/$z" ] || mv "$(find . -maxdepth 3 -name "$z" -print -quit)" "dist/$z"
           test -s "dist/RenderCraft-$v-x86_64.AppImage"
           test -s "dist/$z"
+      - name: The .deb and the .rpm (Linux)
+        if: matrix.name == 'linux'
+        run: packaging/linux.sh
       - name: Upload the app
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -104,7 +118,10 @@ jobs:
           path: |
             dist/*.dmg
             dist/*.zip
+            dist/*-setup.exe
             dist/*.tar.gz
+            dist/*.deb
+            dist/*.rpm
             dist/*.AppImage
             dist/*.AppImage.zsync
           if-no-files-found: error
@@ -118,9 +135,44 @@ jobs:
       - name: Upload the picture
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: "picture-${{ matrix.name }}", path: room.png, if-no-files-found: error }
+  # What people install, on computers that didn't build it: put on, used and taken off.
+  try-windows:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: app-windows, path: apps }
+      - shell: pwsh
+        run: |
+          $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"')[0].Matches[0].Groups[1].Value
+          packaging/try-windows.ps1 "apps/RenderCraft-$v-windows-setup.exe" "apps/RenderCraft-$v-windows.zip" $v
+  try-linux:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: "ubuntu:22.04", kind: deb }
+          - { image: "debian:13", kind: deb }
+          - { image: "fedora:43", kind: rpm }
+          - { image: "opensuse/tumbleweed", kind: rpm }
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: app-linux, path: apps }
+      - env: { IMAGE: "${{ matrix.image }}", KIND: "${{ matrix.kind }}" }
+        run: |
+          v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          docker run --rm -v "$PWD:/here:ro" -w /here "docker.io/$IMAGE" packaging/try-linux.sh "apps/RenderCraft-$v-linux-x86_64.$KIND" "$v"
   release:
     if: github.ref_type == 'tag'
-    needs: build
+    needs: [build, try-windows, try-linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
