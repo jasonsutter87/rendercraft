@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.3
+
+### New
+- Windows: an installer beside the `.zip`. It asks for no administrator, puts RenderCraft in the Start menu, and it can be removed again under Settings › Apps. Your lights and settings stay. The copy it installs updates itself like the one from the `.zip`.
+- Linux: a `.deb` (Ubuntu, Debian, Mint) and an `.rpm` (Fedora, openSUSE) beside the `.tar.gz` and the AppImage. RenderCraft doesn't write over a copy that came as a package: it tells you when there's a new version, and how to put it in.
+- `rendercraft --version`.
+
 ## 0.3.2
 
 ### New

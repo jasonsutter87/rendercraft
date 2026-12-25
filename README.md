@@ -40,11 +40,14 @@ It's one app, and you don't need SketchCraft, SketchUp or Blender to use it. It 
 
 - **Mac** (12 or later, Intel or Apple): open the `.dmg` and drag RenderCraft to Applications. The first time, macOS will stop it,
   because it isn't signed with an Apple certificate yet. Go to System Settings › Privacy & Security and press Open Anyway.
-- **Windows** (64-bit): unzip it and open `RenderCraft.exe`. If Windows warns you, choose More info › Run anyway. It isn't signed for
+- **Windows** (64-bit): open the `setup.exe`. It asks for no administrator, and puts RenderCraft in your Start menu. Or take the `.zip`,
+  which needs no installing: unzip it and open `RenderCraft.exe`. If Windows warns you, choose More info › Run anyway. It isn't signed for
   Windows yet either, so Windows 11 blocks it where Smart App Control is on.
-- **Linux** (x86-64): unpack it and run `./rendercraft`. It needs Vulkan, which comes with most graphics drivers.
+- **Linux** (x86-64): the `.deb` for Ubuntu, Debian and Mint, the `.rpm` for Fedora and openSUSE, or the `.AppImage`. Or unpack the
+  `.tar.gz` and run `./rendercraft`. It needs Vulkan, which comes with most graphics drivers.
 
-RenderCraft works on your graphics card, so a faster one means less waiting. From 0.2.0 on, new versions go in with a click.
+RenderCraft works on your graphics card, so a faster one means less waiting. From 0.2.0 on, new versions go in with a click. (A `.deb` or
+`.rpm` is updated with the next one: RenderCraft tells you when it's there, and what to do.)
 
 ## Good to know
 

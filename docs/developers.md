@@ -13,7 +13,8 @@ A .sketchcraft model with an embedded HDRI uses that picture for its sky, lighti
 The map's rotation and strength come from the model. It replaces the procedural sky and direct sun,
 so the sun angle still affects night exposure but won't add a second light. Lamps work as usual.
 
-On a Mac, the program is inside the app: `/Applications/RenderCraft.app/Contents/MacOS/rendercraft`.
+On a Mac, the program is inside the app: `/Applications/RenderCraft.app/Contents/MacOS/rendercraft`. The Windows installer puts it at
+`%LOCALAPPDATA%\Programs\RenderCraft\RenderCraft.exe`, and a `.deb` or `.rpm` at `/usr/bin/rendercraft`.
 
 Set `RENDERCRAFT_NO_UPDATES=1` and it never asks GitHub for a newer version.
 
@@ -26,7 +27,7 @@ network port. In the assistant's settings:
 { "mcpServers": { "rendercraft": { "command": "/Applications/RenderCraft.app/Contents/MacOS/rendercraft", "args": ["mcp"] } } }
 ```
 
-On Windows and Linux, `command` is where you put `RenderCraft.exe` or `rendercraft`.
+On Windows and Linux, `command` is where `RenderCraft.exe` or `rendercraft` is.
 
 An assistant can only write over pictures and films it made in the same session, and only when it asks to. It can't write over yours.
 
@@ -53,3 +54,19 @@ cargo run --release -- scene/room.sketchcraft        # or straight to a picture
 cargo test --release                                 # the tests
 packaging/mac.sh                                     # the Mac app, in dist/
 ```
+
+## The downloads
+
+`.github/workflows/apps.yml` makes them all, for a tag or by hand ("Run workflow"), and tries the ones that install on computers that
+didn't build them.
+
+| File | Made by | How a copy is updated |
+|---|---|---|
+| `-mac.dmg` | `packaging/mac.sh` | by itself |
+| `-windows.zip` | `apps.yml` | by itself |
+| `-windows-setup.exe` | `packaging/windows.nsi` | by itself, from the `.zip`. For one person, no administrator |
+| `-linux-x86_64.tar.gz` | `apps.yml` | by itself |
+| `-linux-x86_64.deb`, `.rpm` | `packaging/linux.sh`, `linux.yaml` | with the next package: the app says when, and how |
+| `-x86_64.AppImage` | `apps.yml` | by an AppImage manager |
+
+Versions that are out, SketchCraft and the website all pick a file by how its name ends, so those names can't change.
