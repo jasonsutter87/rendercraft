@@ -56,6 +56,7 @@ rendercraft plugins [PATH...]       lists the plugins (JavaScript that runs sand
                                     plugins folder, and those you name
 rendercraft plugin NAME|PATH [--input key=value ...]    runs one, by its name there or by the path of its folder or .js file
 rendercraft gpus                    lists the graphics cards here, to choose one with --gpu
+rendercraft --version               says which version this is
 rendercraft <model> [options]       draws a picture without one (.sketchcraft, .skp, .fbx, .obj)
 
   -o picture.png        where to put it (beside the model if you don't say)
@@ -454,6 +455,10 @@ fn run() -> Result<()> {
         (Some("gpus"), _) => {
             let all = trace::cards();
             println!("{}", if all.is_empty() { "no graphics card was found".to_string() } else { all.join("\n") });
+            return Ok(());
+        }
+        (Some("-V" | "--version"), _) => {
+            println!("RenderCraft {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
         (Some("serve"), _) => return serve(),
