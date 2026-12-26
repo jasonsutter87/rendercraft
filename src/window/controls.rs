@@ -49,7 +49,7 @@ impl App {
                     self.turn_film(film == 1);
                 }
                 ui.horizontal(|ui| {
-                    style::tabs(ui, &mut self.tab, &["Scene", "Lights", "Materials", "Props"]);
+                    style::tabs(ui, &mut self.tab, &["Scene", "Lights", "Materials", "Props"], WIDE - 26.0 - 10.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.panel_menu(ui, CONTROLS));
                 });
             });
@@ -347,7 +347,7 @@ impl App {
             return;
         }
         self.ticked.resize(all, true);
-        egui::CollapsingHeader::new("Save several views").show(ui, |ui| {
+        egui::CollapsingHeader::new("Save several views").show_unindented(ui, |ui| {
             // (the model's, then the ones saved here)
             for (i, (name, _)) in self.views.iter().chain(&self.mine).enumerate() {
                 ui.checkbox(&mut self.ticked[i], name.as_str());
@@ -472,7 +472,7 @@ impl App {
     /// Setting where the model is, here: the file it came from is never written to.
     fn location_controls(&mut self, ui: &mut egui::Ui) {
         let open = self.loc_open.take();
-        egui::CollapsingHeader::new("Location").id_salt("location").open(open).show(ui, |ui| {
+        egui::CollapsingHeader::new("Location").id_salt("location").open(open).show_unindented(ui, |ui| {
             let said = match (self.place.own, self.place.file) {
                 (Some(_), Some(_)) => "Set here, in place of the one the model has. The model's file isn't changed.",
                 (Some(_), None) => "Set here. The model's file isn't changed.",

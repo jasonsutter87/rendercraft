@@ -15,6 +15,10 @@
 - **A library** of everything you can put in a scene, with a picture of each: skies, plants, planting, terrain, people, furniture and materials. Open it with **Browse the library…** on the Props and Materials pages, or **View › Library…** (⌘L, or Ctrl+L). Type a few letters, press Enter or click one, then click in the picture where it goes. (#88)
 - **A list of what's in the scene**, on the **Props** page: every prop, row, covered surface, lawn, hill and light you've added, with a search box. Pick one to set it, type its exact position, turn and size, hide it for now, duplicate it or remove it. (#89)
 
+### Fixed
+- The panel beside the picture keeps its margin on both sides. With **My views** open (or **Location**, or **Save several views**) everything in it was pushed against the left edge, and the button ran up to the right one.
+- The **Props** tab no longer lies partly under the panel's ••• button.
+
 ## 0.3.2
 
 ### New

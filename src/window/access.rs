@@ -250,6 +250,45 @@ fn anything_in_the_library_is_found_and_put_down_from_the_keyboard() {
     assert!(!app.shelf.open);
 }
 
+/// Something too wide moves the whole panel over, and its margin is gone (as "Save this view" did).
+#[test]
+fn everything_beside_the_picture_keeps_to_the_margins() {
+    let mut out = vec![];
+    for tab in 0..4 {
+        let ctx = egui::Context::default();
+        let mut app = app(&ctx);
+        app.tab = tab;
+        app.mine = vec![("Mine".into(), app.camera.clone()), ("A view with a very long name that goes on and on and on".into(), app.camera.clone())];
+        app.coats.props.set = vec![crate::props::Prop::new("woman", Vec3::ONE); 9];
+        app.coats.props.lands.push(crate::land::Land::new(crate::land::Form::Hill, Vec3::X * 200.0));
+        app.prop = Some(scene_list::Held::Prop(0));
+        app.loc_open = Some(true);
+        ctx.all_styles_mut(|s| s.animation_time = 0.0);
+        let side = |app: &mut App, e: Vec<Event>| show(&ctx, e, |ui| _ = egui::Panel::right("side").resizable(false).exact_size(style::WIDE + 2.0 * EDGE).frame(egui::Frame::NONE).show(ui, |ui| app.side(ui)));
+        side(&mut app, vec![]);
+        // (what's folded is unfolded)
+        for name in ["Save several views", "Ready-made"] {
+            let nodes = side(&mut app, vec![]);
+            if let Some((id, _)) = nodes.iter().find(|(_, n)| n.label() == Some(name)) {
+                side(&mut app, vec![Event::AccessKitActionRequest(accesskit::ActionRequest { action: accesskit::Action::Click, target_tree: accesskit::TreeId::ROOT, target_node: *id, data: None })]);
+            }
+        }
+        side(&mut app, vec![]);
+        let (left, right) = (f64::from(SCREEN.right() - EDGE - style::WIDE), f64::from(SCREEN.right() - EDGE));
+        let mut seen = 0;
+        for (_, n) in side(&mut app, vec![]) {
+            let Some(b) = n.bounds().filter(|_| matches!(n.role(), Role::Button | Role::Switch | Role::RadioButton | Role::CheckBox | Role::Tab | Role::Slider | Role::ComboBox | Role::SpinButton | Role::TextInput | Role::Label)) else { continue };
+            // (a word that can be pressed has some air round it: 1 is for rounding)
+            if b.x0 < left - 1.0 || b.x1 > right + 1.0 {
+                out.push(format!("tab {tab}: {:?} {:?} is at {}..{}, not in {left}..{right}", n.role(), n.label().or(n.value()), b.x0, b.x1));
+            }
+            seen += 1;
+        }
+        assert!(seen > 10, "tab {tab}: only {seen}");
+    }
+    assert!(out.is_empty(), "{}", out.join("\n"));
+}
+
 /// One tree among fifty: found by typing, picked, hidden, moved, made another of and taken away, all from the list.
 #[test]
 fn one_among_many_is_found_hidden_and_moved_from_the_list() {
@@ -400,6 +439,12 @@ fn pages_to_look_at() {
     paint::painted(&ctx, egui::vec2(330.0, 1900.0), 1.0, |ui| {
         egui::CentralPanel::default().show(ui, |ui| app.props_page(ui));
     }).save(dir.join("props.png")).unwrap();
+    let ctx = egui::Context::default();
+    let mut app = self::app(&ctx);
+    ctx.set_theme(egui::Theme::Dark);
+    app.mine = vec![("From the door".into(), app.camera.clone())];
+    let wide = style::WIDE + 2.0 * EDGE;
+    paint::painted(&ctx, egui::vec2(wide + 60.0, 800.0), 2.0, |ui| _ = egui::Panel::right("side").resizable(false).exact_size(wide).show(ui, |ui| app.side(ui))).save(dir.join("side.png")).unwrap();
     // (each painting has to be given all the textures: a new one)
     let ctx = egui::Context::default();
     let mut app = self::app(&ctx);
