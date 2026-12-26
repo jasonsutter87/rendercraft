@@ -72,7 +72,7 @@ impl Uploaded {
     /// How far one sees through the air. Usually it hides where the ground ends; with mountains round the model it's clearer,
     /// so that they're seen too.
     fn air(&self, usual: f32) -> f32 {
-        let far = self.coats.borrow().props.lands.iter().map(|l| l.at.distance(self.middle) + l.wide * 0.5).fold(0.0, f32::max);
+        let far = self.coats.borrow().props.lands.iter().filter(|l| !l.hidden).map(|l| l.at.distance(self.middle) + l.wide * 0.5).fold(0.0, f32::max);
         if usual > 0.0 { (far * 1.5).clamp(usual, usual.max(2500.0)) } else { usual }
     }
 }

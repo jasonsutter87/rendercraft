@@ -227,7 +227,7 @@ fn rows(all: &[RowArg]) -> Result<Vec<Row>> {
         }
         let usual = Row::new(&[]);
         let of = |v: Option<f32>, usual: f32, most: std::ops::RangeInclusive<f32>| v.unwrap_or(usual).clamp(*most.start(), *most.end());
-        let row = Row { path: r.path.iter().map(|p| Vec3::from(*p)).collect(), kinds: r.kinds.clone(), spacing: of(r.spacing, usual.spacing, SPACINGS), uneven: of(r.uneven, usual.uneven, 0.0..=1.0), aside: of(r.aside, usual.aside, ASIDE), turned: of(r.turned, usual.turned, 0.0..=1.0), size: of(r.size, usual.size, SIZES), sizes: of(r.sizes, usual.sizes, 0.0..=1.0), seed: r.seed };
+        let row = Row { path: r.path.iter().map(|p| Vec3::from(*p)).collect(), kinds: r.kinds.clone(), spacing: of(r.spacing, usual.spacing, SPACINGS), uneven: of(r.uneven, usual.uneven, 0.0..=1.0), aside: of(r.aside, usual.aside, ASIDE), turned: of(r.turned, usual.turned, 0.0..=1.0), size: of(r.size, usual.size, SIZES), sizes: of(r.sizes, usual.sizes, 0.0..=1.0), seed: r.seed, hidden: false };
         ensure!(row.sane(), "a row of plants is too far away");
         Ok(row)
     }).collect()

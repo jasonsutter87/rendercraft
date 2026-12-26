@@ -105,6 +105,9 @@ pub struct Land {
     /// another number, another one of its kind
     #[serde(default)]
     pub seed: u32,
+    /// not drawn, for now
+    #[serde(default)]
+    pub hidden: bool,
 }
 
 fn half() -> f32 {
@@ -114,7 +117,7 @@ fn half() -> f32 {
 impl Land {
     pub fn new(form: Form, at: Vec3) -> Land {
         let (wide, tall) = form.usual();
-        Land { form, at, turn: 0.0, wide, tall, soft: half(), earth: false, seed: 0 }
+        Land { form, at, turn: 0.0, wide, tall, soft: half(), earth: false, seed: 0, hidden: false }
     }
 
     pub fn sane(&self) -> bool {
@@ -123,7 +126,7 @@ impl Land {
 
     /// Would the same shape do for both?
     fn alike(&self, o: &Land) -> bool {
-        Land { at: o.at, turn: o.turn, ..self.clone() } == *o
+        Land { at: o.at, turn: o.turn, hidden: o.hidden, ..self.clone() } == *o
     }
 
     fn make(&self) -> Option<Made> {
@@ -180,7 +183,7 @@ pub fn each(all: &[Land]) -> Vec<(usize, Copy)> {
     if all.is_empty() {
         return vec![];
     }
-    all.iter().zip(made(all)).enumerate().filter_map(|(i, (l, m))| Some((i, Copy { shape: m?.whole, at: l.stands(), tint: Vec3::ONE }))).collect()
+    all.iter().zip(made(all)).enumerate().filter(|(_, (l, _))| !l.hidden).filter_map(|(i, (l, m))| Some((i, Copy { shape: m?.whole, at: l.stands(), tint: Vec3::ONE }))).collect()
 }
 
 pub fn copies(all: &[Land]) -> Vec<Copy> {
@@ -196,7 +199,7 @@ pub fn stand_ins(all: &[Land]) -> Vec<([Vec3; 3], [f32; 3])> {
         let at = l.stands();
         m.map_or(vec![], |m| m.rough.iter().map(|(t, c)| (t.map(|p| at.transform_point3(p)), *c)).collect())
     };
-    all.iter().zip(made(all)).flat_map(one).collect()
+    all.iter().zip(made(all)).filter(|(l, _)| !l.hidden).flat_map(one).collect()
 }
 
 /// How high the highest of them is at a place, if any is there.

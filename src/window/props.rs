@@ -14,6 +14,7 @@ use glam::Vec3;
 use super::lens::Lens;
 use super::stage::stage_id;
 use super::widgets::slider;
+use super::scene_list::Held;
 use super::App;
 
 /// What a click in the picture does with a prop, and which is held.
@@ -126,7 +127,7 @@ impl App {
                             let to = (self.camera.eye - w).truncate();
                             let turn = to.x.atan2(-to.y).to_degrees().rem_euclid(360.0).round();
                             self.props().set.push(Prop { turn, ..Prop::new(kind, w) });
-                            self.prop = Some(self.coats.props.set.len() - 1);
+                            self.prop = Some(Held::Prop(self.coats.props.set.len() - 1));
                         }
                         PropClick::Move(i) => {
                             if let Some(p) = self.props().set.get_mut(i) {
@@ -179,12 +180,12 @@ impl App {
                 if r.drag_started_by(egui::PointerButton::Primary) {
                     let from = ui.input(|i| i.pointer.press_origin()).and_then(|p| self.prop_at(&lens, p));
                     if let Some(i) = from {
-                        (self.prop, self.prop_click) = (Some(i), PropClick::Drag(i));
+                        (self.prop, self.prop_click) = (Some(Held::Prop(i)), PropClick::Drag(i));
                         return true;
                     }
                 }
                 if r.clicked() {
-                    self.prop = self.prop_at(&lens, r.interact_pointer_pos().unwrap_or(space.center()));
+                    self.prop = self.prop_at(&lens, r.interact_pointer_pos().unwrap_or(space.center())).map(Held::Prop);
                 }
                 false
             }
@@ -205,9 +206,10 @@ impl App {
         // (clicked again, it's another mix on the same surface)
         let same = self.coats.props.covers.iter().position(|c| c.same(&new, s, &hills));
         match same {
-            Some(i) => self.props().covers[i].mix = mix,
+            Some(i) => (self.coats.props.covers[i].mix, self.coats.props.covers[i].hidden) = (mix, false),
             None => self.props().covers.push(new),
         }
+        self.prop = Some(Held::Cover(same.unwrap_or(self.coats.props.covers.len() - 1)));
         (self.prop_click, self.cover_trouble) = (PropClick::Pick, None);
         self.touch(false);
     }
@@ -229,11 +231,13 @@ impl App {
         if let Some(t) = self.cover_trouble {
             super::widgets::trouble(ui, &self.art, t);
         }
-        let (mut moving, mut gone) = (false, None);
-        for (i, c) in self.coats.props.covers.iter_mut().enumerate() {
+    }
+
+    /// How a covered surface is set.
+    pub(super) fn cover_settings(&mut self, ui: &mut egui::Ui, i: usize) {
+        let mut moving = false;
+        if let Some(c) = self.coats.props.covers.get_mut(i) {
             ui.push_id(("cover", i), |ui| {
-                ui.add_space(4.0);
-                ui.label(format!("{} {}", c.mix.name(), i + 1));
                 moving |= slider(ui, "Thickness", &mut c.thick, 0.0..=1.0, 0.05, |v| format!("{:.0}%", v * 100.0));
                 moving |= slider(ui, "Height", &mut c.tall, 0.3..=4.0, 0.1, |v| format!("{:.0}%", v * 100.0));
                 ui.horizontal(|ui| {
@@ -241,17 +245,11 @@ impl App {
                         c.seed = c.seed.wrapping_add(1);
                         moving = true;
                     }
-                    if button(ui, None, "Remove", false, None).clicked() {
-                        gone = Some(i);
-                    }
                 });
             });
         }
-        if let Some(i) = gone {
-            self.props().covers.remove(i);
-        }
-        if moving || gone.is_some() {
-            self.touch(moving);
+        if moving {
+            self.touch(true);
         }
     }
 
@@ -259,7 +257,10 @@ impl App {
     fn put_land(&mut self, at: Vec3) {
         let was = self.coats.props.lands.clone();
         match std::mem::take(&mut self.prop_click) {
-            PropClick::Land(form) if was.len() < MOST_LANDS => self.props().lands.push(Land::new(form, at)),
+            PropClick::Land(form) if was.len() < MOST_LANDS => {
+                self.props().lands.push(Land::new(form, at));
+                self.prop = Some(Held::Land(was.len()));
+            }
             PropClick::MoveLand(i) => {
                 if let Some(l) = self.props().lands.get_mut(i) {
                     l.at = at;
@@ -271,7 +272,7 @@ impl App {
     }
 
     /// The hills aren't as they were: what stands on them goes along.
-    fn lands_changed(&mut self, was: &[Land], moving: bool) {
+    pub(super) fn lands_changed(&mut self, was: &[Land], moving: bool) {
         let mut props = self.coats.props.clone();
         if let Some(s) = self.seen() {
             props.follow(s, was);
@@ -306,13 +307,14 @@ impl App {
         if let Some(t) = &self.land_trouble {
             super::widgets::trouble(ui, &self.art, t);
         }
+    }
+
+    /// How a hill is set.
+    pub(super) fn land_settings(&mut self, ui: &mut egui::Ui, i: usize) {
         let was = self.coats.props.lands.clone();
-        let (mut moving, mut gone) = (false, None);
-        for i in 0..was.len() {
+        let mut moving = false;
+        if let Some(l) = self.coats.props.lands.get_mut(i) {
             ui.push_id(("land", i), |ui| {
-                let l = &mut self.coats.props.lands[i];
-                ui.add_space(4.0);
-                ui.label(format!("{} {}", l.form.name(), i + 1));
                 if matches!(&l.form, Form::Map(p) if !p.is_file()) {
                     hint(ui, "Its picture isn't there any more, so it isn't drawn.");
                 }
@@ -335,18 +337,11 @@ impl App {
                         l.seed = l.seed.wrapping_add(1);
                         moving = true;
                     }
-                    if button(ui, None, "Remove", false, None).clicked() {
-                        gone = Some(i);
-                    }
                 });
             });
         }
-        if let Some(i) = gone {
-            self.props().lands.remove(i);
-            self.prop_click = PropClick::Pick;
-        }
-        if moving || gone.is_some() {
-            self.lands_changed(&was, moving);
+        if moving {
+            self.lands_changed(&was, true);
         }
     }
 
@@ -354,13 +349,24 @@ impl App {
     fn row_list(&mut self, ui: &mut egui::Ui) {
         ui.add_space(12.0);
         ui.label(RichText::new("Plant along a path").font(strong(15.0)));
-        let (mut moving, mut gone) = (false, None);
-        for i in 0..self.coats.props.rows.len() {
+        let room = self.coats.props.rows.len() < MOST_ROWS;
+        for (name, says, row) in [
+            ("A row of trees", "Pines to begin with; choose others here. Click the places it goes past, and Esc when done.", Row::new(&["tree-pine", "tree-pine-young"])),
+            ("A hedge", "Click the corners it goes round, and Esc when done.", Row::new(&["hedge"])),
+        ] {
+            if room && style::says(button(ui, None, name, false, Some(WIDE)), says).clicked() {
+                self.new_row(row);
+            }
+        }
+    }
+
+    /// How a row is set.
+    pub(super) fn row_settings(&mut self, ui: &mut egui::Ui, i: usize) {
+        let mut moving = false;
+        let at_it = self.prop_click == PropClick::Path(i);
+        if let Some(r) = self.coats.props.rows.get_mut(i) {
             ui.push_id(("row", i), |ui| {
-                ui.add_space(4.0);
-                let at_it = self.prop_click == PropClick::Path(i);
-                let r = &mut self.coats.props.rows[i];
-                ui.label(format!("Row {}: {}", i + 1, match r.path.len() { 0 => "click where it begins".into(), 1 => "click where it goes".into(), n => format!("{n} places") }));
+                ui.label(format!("{}", match r.path.len() { 0 => "click where it begins".into(), 1 => "click where it goes".into(), n => format!("{n} places") }));
                 ui.horizontal_wrapped(|ui| {
                     for e in shapes::LIBRARY.iter().filter(|e| rows::grows(e.id)) {
                         let on = r.kinds.iter().position(|k| k == e.id);
@@ -388,34 +394,19 @@ impl App {
                         r.seed = r.seed.wrapping_add(1);
                         moving = true;
                     }
-                    if button(ui, None, "Remove", false, None).clicked() {
-                        gone = Some(i);
-                    }
                 });
             });
         }
-        if let Some(i) = gone {
-            self.props().rows.remove(i);
-            self.prop_click = PropClick::Pick;
-        }
-        if moving || gone.is_some() {
-            self.touch(moving);
-        }
-        let room = self.coats.props.rows.len() < MOST_ROWS;
-        for (name, says, row) in [
-            ("A row of trees", "Pines to begin with; choose others here. Click the places it goes past, and Esc when done.", Row::new(&["tree-pine", "tree-pine-young"])),
-            ("A hedge", "Click the corners it goes round, and Esc when done.", Row::new(&["hedge"])),
-        ] {
-            if room && style::says(button(ui, None, name, false, Some(WIDE)), says).clicked() {
-                self.new_row(row);
-            }
+        if moving {
+            self.touch(true);
         }
     }
 
     /// A row that has no places yet: the next clicks say where it goes.
     pub(super) fn new_row(&mut self, row: Row) {
         self.props().rows.push(row);
-        (self.prop, self.prop_click) = (None, PropClick::Path(self.coats.props.rows.len() - 1));
+        let i = self.coats.props.rows.len() - 1;
+        (self.prop, self.prop_click) = (Some(Held::Row(i)), PropClick::Path(i));
     }
 
     /// The path that's being clicked, over the picture.
@@ -436,7 +427,7 @@ impl App {
     /// A ring at the foot of the one that's picked.
     pub(super) fn show_picked_prop(&self, ui: &egui::Ui, space: egui::Rect) {
         self.show_path(ui, &Lens::of(&self.camera, space, self.taller(space)));
-        let Some(p) = self.prop.and_then(|i| self.coats.props.set.get(i)) else { return };
+        let Some(p) = self.prop.and_then(|h| if let Held::Prop(i) = h { self.coats.props.set.get(i) } else { None }) else { return };
         let lens = Lens::of(&self.camera, space, self.taller(space));
         let wide = (0.35 * p.scale).max(0.15);
         let ring: Option<Vec<_>> = (0..32).map(|i| lens.shows(p.at + crate::sun::toward(i as f32 * 11.25, 0.0) * wide)).collect();
@@ -465,6 +456,7 @@ impl App {
             PropClick::New(_) | PropClick::Move(_) => hint(ui, "Click in the picture where it goes. Esc stops."),
             _ => hint(ui, "Pick something, then click where it goes. Drag it in the picture to move it."),
         }
+        self.scene_list(ui);
         let room = self.coats.props.set.len() < MOST_PROPS;
         for (group, title) in [(Group::People, "People"), (Group::Plants, "Plants"), (Group::Furniture, "Furniture")] {
             ui.add_space(8.0);
@@ -482,7 +474,6 @@ impl App {
                 }
             });
         }
-        self.placed_list(ui);
         self.row_list(ui);
         self.cover_list(ui);
         self.lawn_list(ui);
@@ -495,24 +486,11 @@ impl App {
         }
     }
 
-    /// Those that were put down, and how the one that's picked is set.
-    fn placed_list(&mut self, ui: &mut egui::Ui) {
-        if self.coats.props.set.is_empty() {
+    /// How one that was put down is set.
+    pub(super) fn prop_settings(&mut self, ui: &mut egui::Ui, i: usize) {
+        if i >= self.coats.props.set.len() {
             return;
         }
-        ui.add_space(12.0);
-        ui.label(RichText::new("In the picture").font(strong(15.0)));
-        let names: Vec<String> = self.coats.props.set.iter().map(|p| shapes::LIBRARY.iter().find(|e| e.id == p.kind).map_or_else(|| format!("{} (not known here)", p.kind), |e| e.name.to_string())).collect();
-        egui::ScrollArea::vertical().id_salt("placed").max_height(150.0).auto_shrink([false, true]).show(ui, |ui| {
-            for (i, name) in names.iter().enumerate() {
-                let many = names.iter().filter(|n| *n == name).count() > 1;
-                let name = if many { format!("{name} {}", names[..=i].iter().filter(|n| *n == name).count()) } else { name.clone() };
-                if ui.selectable_label(self.prop == Some(i), name).clicked() {
-                    self.prop = if self.prop == Some(i) { None } else { Some(i) };
-                }
-            }
-        });
-        let Some(i) = self.prop.filter(|i| *i < names.len()) else { return };
         let p = &mut self.coats.props.set[i];
         ui.add_space(6.0);
         let mut moving = slider(ui, "Turn", &mut p.turn, 0.0..=360.0, 1.0, |v| format!("{v:.0}°"));
@@ -529,11 +507,6 @@ impl App {
                 if let Some(e) = shapes::LIBRARY.iter().find(|e| e.id == p.kind) {
                     self.prop_click = PropClick::New(e.id);
                 }
-            }
-            if button(ui, None, "Remove", false, None).clicked() {
-                self.props().set.remove(i);
-                (self.prop, self.prop_click) = (None, PropClick::Pick);
-                self.touch(false);
             }
         });
         if self.coats.props.set.get(i).is_some_and(Prop::can_walk) {
@@ -564,8 +537,21 @@ impl App {
     fn lawn_list(&mut self, ui: &mut egui::Ui) {
         ui.add_space(12.0);
         ui.label(RichText::new("Grass").font(strong(15.0)));
-        let (mut moving, mut gone) = (false, None);
-        for (i, l) in self.coats.props.lawns.iter_mut().enumerate() {
+        let room = self.coats.props.lawns.len() < MOST_LAWNS && self.coats.props.lawns.is_empty();
+        if room && style::says(button(ui, None, "Grass round the model", false, Some(WIDE)), "A lawn on the ground the model stands on. It doesn't come up through floors.").clicked() {
+            if let Some((lo, hi)) = self.seen().map(Scene::extent).filter(|e| e.0.is_finite()) {
+                let out = Vec3::new(ROUND, ROUND, 0.0);
+                self.prop = Some(Held::Lawn(self.coats.props.lawns.len()));
+                self.props().lawns.push(Lawn::new((lo - out).with_z(lo.z), (hi + out).with_z(lo.z)));
+                self.touch(false);
+            }
+        }
+    }
+
+    /// How a lawn is set.
+    pub(super) fn lawn_settings(&mut self, ui: &mut egui::Ui, i: usize) {
+        let mut moving = false;
+        if let Some(l) = self.coats.props.lawns.get_mut(i) {
             ui.push_id(("lawn", i), |ui| {
                 moving |= slider(ui, "Thickness", &mut l.thick, 0.0..=1.0, 0.05, |v| format!("{:.0}%", v * 100.0));
                 moving |= slider(ui, "Length", &mut l.tall, 0.3..=4.0, 0.1, |v| format!("{:.0}%", v * 100.0));
@@ -580,24 +566,10 @@ impl App {
                         moving = true;
                     }
                 }
-                if button(ui, None, "Remove the grass", false, Some(WIDE)).clicked() {
-                    gone = Some(i);
-                }
             });
         }
-        if let Some(i) = gone {
-            self.props().lawns.remove(i);
-        }
-        if moving || gone.is_some() {
-            self.touch(moving);
-        }
-        let room = self.coats.props.lawns.len() < MOST_LAWNS && self.coats.props.lawns.is_empty();
-        if room && style::says(button(ui, None, "Grass round the model", false, Some(WIDE)), "A lawn on the ground the model stands on. It doesn't come up through floors.").clicked() {
-            if let Some((lo, hi)) = self.seen().map(Scene::extent).filter(|e| e.0.is_finite()) {
-                let out = Vec3::new(ROUND, ROUND, 0.0);
-                self.props().lawns.push(Lawn::new((lo - out).with_z(lo.z), (hi + out).with_z(lo.z)));
-                self.touch(false);
-            }
+        if moving {
+            self.touch(true);
         }
     }
 

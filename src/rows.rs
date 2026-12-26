@@ -46,6 +46,9 @@ pub struct Row {
     /// another number, another arrangement
     #[serde(default)]
     pub seed: u32,
+    /// not drawn, for now
+    #[serde(default)]
+    pub hidden: bool,
 }
 
 fn one() -> f32 {
@@ -78,7 +81,7 @@ fn ground(s: &Scene, lands: &[Copy], p: Vec3) -> f32 {
 
 impl Row {
     pub fn new(kinds: &[&str]) -> Row {
-        Row { path: vec![], kinds: kinds.iter().map(|k| k.to_string()).collect(), spacing: 4.0, uneven: 0.5, aside: 0.8, turned: 1.0, size: 1.0, sizes: 0.3, seed: 0 }
+        Row { path: vec![], kinds: kinds.iter().map(|k| k.to_string()).collect(), spacing: 4.0, uneven: 0.5, aside: 0.8, turned: 1.0, size: 1.0, sizes: 0.3, seed: 0, hidden: false }
     }
 
     pub fn sane(&self) -> bool {
@@ -125,7 +128,7 @@ impl Row {
     /// Which plants, and where.
     fn plants(&self, s: &Scene, lands: &[Copy]) -> Vec<(&str, Affine3A, Vec3)> {
         let kinds: Vec<&str> = self.kinds.iter().map(String::as_str).filter(|k| grows(k)).collect();
-        if self.path.len() < 2 || kinds.is_empty() {
+        if self.hidden || self.path.len() < 2 || kinds.is_empty() {
             return vec![];
         }
         let roll = |i: i32, which: u32| chance(i, 7, which.wrapping_add(self.seed.wrapping_mul(1009)));
