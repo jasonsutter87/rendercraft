@@ -61,15 +61,42 @@ fn within<T>(longest: Duration, work: impl FnOnce() -> Result<T>) -> Result<T> {
 
 const UNPAINTED: [f32; 3] = [0.95, 0.94, 0.91];
 
-/// A .sketchcraft file, or one of SketchUp's (.skp), an .fbx or an .obj.
+/// The kinds of files that are opened.
+pub const OPENS: [&str; 7] = ["sketchcraft", "skp", "fbx", "obj", "glb", "gltf", "dxf"];
+
+/// One of the kinds the engine reads, but not as a whole model by itself (`library::load_file`).
+fn brought_in(path: &Path, kind: &str) -> Result<Model> {
+    let bytes = std::fs::read(path)?;
+    let called = sketchcraft::library::nice_name(&path.file_stem().unwrap_or_default().to_string_lossy());
+    let mut m = Model::default();
+    if kind == "dxf" {
+        let drawn = sketchcraft::dxf::import(&mut m, &String::from_utf8_lossy(&bytes), &called, None, DVec3::ZERO)?;
+        ensure!(drawn.faces > 0, "there are only lines in this drawing, and no surfaces to light: save it as a 3D model, or draw its walls and floors as faces");
+    } else {
+        // (the engine's reader is only reached as a command)
+        let mut engine = sketchcraft::Engine::new();
+        let done = engine.exec_json(&serde_json::json!({ "cmd": "import_gltf", "path": path, "name": called }).to_string());
+        ensure!(done["ok"] == true, "{}", short(done["error"].as_str().unwrap_or("it couldn't be read"), 400));
+        m = std::mem::take(&mut engine.model);
+        crate::gltf::finish(&mut m, &bytes);
+    }
+    sketchcraft::library::ready_to_place(&mut m, &called)?;
+    Ok(m)
+}
+
+/// A model from a file of one of the kinds in `OPENS`.
 pub fn open(path: &Path) -> Result<Model> {
     let name = path.to_str().ok_or_else(|| anyhow!("the file's name isn't text"))?;
     let meta = path.metadata().with_context(|| format!("couldn't read {name}"))?;
     ensure!(meta.is_file(), "{name} isn't a file");
     ensure!(meta.len() <= MAX_FILE, "{name} is too big: RenderCraft opens models up to {} MB", MAX_FILE >> 20);
-    let m = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("sketchcraft")) {
+    let kind = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_lowercase();
+    ensure!(OPENS.contains(&kind.as_str()), "{name} isn't a kind of file RenderCraft opens: it opens {}", OPENS.map(|e| format!(".{e}")).join(", "));
+    let m = if kind == "sketchcraft" {
         let text = std::fs::read_to_string(path).with_context(|| format!("couldn't read {name}"))?;
         sketchcraft::library::parse_model(&text, name).map_err(|e| anyhow!(short(&format!("{e:#}"), 400)))?.0
+    } else if matches!(kind.as_str(), "glb" | "gltf" | "dxf") {
+        brought_in(path, &kind).with_context(|| format!("couldn't open {name}"))?
     } else {
         sketchcraft::library::load_file(name).with_context(|| format!("couldn't open {name}"))?
     };

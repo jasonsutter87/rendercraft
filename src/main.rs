@@ -9,6 +9,7 @@ mod contributors;
 #[allow(dead_code)]
 mod denoise;
 mod film;
+mod gltf;
 mod look;
 mod materials;
 mod mcp;
@@ -59,7 +60,7 @@ rendercraft plugins [PATH...]       lists the plugins (JavaScript that runs sand
 rendercraft plugin NAME|PATH [--input key=value ...]    runs one, by its name there or by the path of its folder or .js file
 rendercraft gpus                    lists the graphics cards here, to choose one with --gpu
 rendercraft --version               says which version this is
-rendercraft <model> [options]       draws a picture without one (.sketchcraft, .skp, .fbx, .obj)
+rendercraft <model> [options]       draws a picture without one (.sketchcraft, .skp, .fbx, .obj, .glb, .gltf, .dxf)
 
   -o picture.png        where to put it (beside the model if you don't say)
   --replace             write over a file that's there
