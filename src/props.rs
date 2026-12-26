@@ -1,6 +1,7 @@
 //! What a person puts in a scene beside the model: people, plants, furniture, and grass over an area. The model's own file is
 //! left alone; these are kept with its materials and lights on this computer.
 
+use crate::cover::{Cover, MOST_COVERS};
 use crate::setup::usual;
 use crate::shapes;
 use crate::trace::placed::{self, Copy, Shape};
@@ -75,6 +76,8 @@ pub struct Lawn {
 pub struct Props {
     pub set: Vec<Prop>,
     pub lawns: Vec<Lawn>,
+    /// surfaces of the model that are covered
+    pub covers: Vec<Cover>,
     /// how much the plants move in a film, 0 (not at all) to 1
     pub breeze: f32,
     /// in a film: how far into it this is (seconds). Not kept.
@@ -82,8 +85,8 @@ pub struct Props {
     pub now: Option<f32>,
 }
 
-/// Lawns, and what grew in them.
-pub type Grown = (Vec<Lawn>, Vec<Copy>);
+/// Lawns and covered surfaces, and what grew in them.
+pub type Grown = (Vec<Lawn>, Vec<Cover>, Vec<Copy>);
 
 fn place(v: Vec3) -> bool {
     v.to_array().into_iter().all(usual)
@@ -94,7 +97,7 @@ impl Props {
     pub fn sane(&self) -> bool {
         let prop = |p: &Prop| p.kind.len() <= 100 && place(p.at) && usual(p.turn) && SIZES.contains(&p.scale) && p.walk.len() <= MOST_STEPS && p.walk.iter().all(|w| place(*w)) && PACES.contains(&p.pace);
         let lawn = |l: &Lawn| place(l.from) && place(l.to) && [l.thick, l.plants].iter().all(|v| (0.0..=1.0).contains(v)) && (0.1..=10.0).contains(&l.tall);
-        (0.0..=1.0).contains(&self.breeze) && self.set.len() <= MOST_PROPS && self.lawns.len() <= MOST_LAWNS && self.set.iter().all(prop) && self.lawns.iter().all(lawn)
+        (0.0..=1.0).contains(&self.breeze) && self.set.len() <= MOST_PROPS && self.lawns.len() <= MOST_LAWNS && self.set.iter().all(prop) && self.lawns.iter().all(lawn) && self.covers.len() <= MOST_COVERS && self.covers.iter().all(Cover::sane)
     }
 
     /// Everything there is to draw, in this scene.
@@ -103,7 +106,8 @@ impl Props {
         self.each(s).into_iter().map(|c| c.1).collect()
     }
 
-    /// The same, each with which it's of: the things in their order, then the lawns (each with all that grows in it).
+    /// The same, each with which it's of: the things in their order, then the lawns and the covered
+    /// surfaces (each with all that grows in it).
     pub fn each(&self, s: &Scene) -> Vec<(u32, Copy)> {
         let mut grown = self.grown(s);
         self.sway(grown.iter_mut().map(|c| &mut c.1));
@@ -112,7 +116,7 @@ impl Props {
 
     /// Does any of it move in a film?
     pub fn moves(&self) -> bool {
-        self.set.iter().any(Prop::walks) || self.breeze > 0.0 && (!self.lawns.is_empty() || self.set.iter().any(Prop::grows))
+        self.set.iter().any(Prop::walks) || self.breeze > 0.0 && (!self.lawns.is_empty() || !self.covers.is_empty() || self.set.iter().any(Prop::grows))
     }
 
     /// The same, as it is this far into a film.
@@ -152,16 +156,18 @@ impl Props {
 
     fn grown(&self, s: &Scene) -> Vec<(u32, Copy)> {
         let lawn = |(i, l): (usize, &Lawn)| l.copies(s).into_iter().map(move |c| ((self.set.len() + i) as u32, c));
-        self.lawns.iter().enumerate().flat_map(lawn).collect()
+        let after = self.set.len() + self.lawns.len();
+        let cover = |(i, c): (usize, &Cover)| c.copies(s).into_iter().map(move |c| ((after + i) as u32, c));
+        self.lawns.iter().enumerate().flat_map(lawn).chain(self.covers.iter().enumerate().flat_map(cover)).collect()
     }
 
     /// `copies`, with what grew last time in this scene used again if the lawns are the same: finding where grass can stand
     /// takes a while, and a thing that's dragged about is placed anew many times a second.
     pub fn copies_after(&self, s: &Scene, last: &mut Grown) -> Vec<Copy> {
-        if last.0 != self.lawns {
-            *last = (self.lawns.clone(), self.grown(s).into_iter().map(|c| c.1).collect());
+        if last.0 != self.lawns || last.1 != self.covers {
+            *last = (self.lawns.clone(), self.covers.clone(), self.grown(s).into_iter().map(|c| c.1).collect());
         }
-        let mut grown = last.1.clone();
+        let mut grown = last.2.clone();
         self.sway(grown.iter_mut());
         self.things().into_iter().map(|c| c.1).chain(grown).collect()
     }
@@ -174,8 +180,9 @@ impl Props {
         placed::hit(&all, o, d).map(|h| (h.0, which[h.2]))
     }
 
-    /// What's drawn for them in the sketch: something simple for each, and a green sheet for grass.
-    pub fn stand_ins(&self) -> Vec<([Vec3; 3], [f32; 3])> {
+    /// What's drawn for them in the sketch: something simple for each, and a green sheet for grass (for a surface of
+    /// the model that's covered, in this scene).
+    pub fn stand_ins(&self, s: Option<&Scene>) -> Vec<([Vec3; 3], [f32; 3])> {
         let mut out = vec![];
         for p in &self.set {
             if out.len() > MOST_STAND_INS {
@@ -191,6 +198,9 @@ impl Props {
             let p = |x: f32, y: f32| Vec3::new(x, y, lo.z - 0.001);
             let green = [0.55, 0.66, 0.42];
             out.extend([([p(lo.x, lo.y), p(hi.x, lo.y), p(hi.x, hi.y)], green), ([p(lo.x, lo.y), p(hi.x, hi.y), p(lo.x, hi.y)], green)]);
+        }
+        for c in &self.covers {
+            out.extend(s.map_or(vec![], |s| c.stand_in(s)));
         }
         out
     }
@@ -266,7 +276,7 @@ fn leant(at: Affine3A, breeze: f32, t: f32, most: f32, speed: f32) -> Affine3A {
 }
 
 /// A number from 0 to 1 that is always the same for the same place in a lawn.
-fn chance(x: i32, y: i32, which: u32) -> f32 {
+pub fn chance(x: i32, y: i32, which: u32) -> f32 {
     let mut h = (x as u32).wrapping_mul(0x9E37_79B1) ^ (y as u32).wrapping_mul(0x85EB_CA77) ^ which.wrapping_mul(0xC2B2_AE3D);
     h = (h ^ (h >> 15)).wrapping_mul(0x2C1B_3C6D);
     h = (h ^ (h >> 12)).wrapping_mul(0x297A_2D39);
@@ -362,8 +372,22 @@ fn ready(s: shapes::Shape) -> Shape {
 const SCATTERED: [&str; 2] = ["grass-ornamental", "shrub"];
 
 /// One of the library, ready to draw. None if there's none called that.
-fn shape(kind: &str) -> Option<Arc<Shape>> {
+pub fn shape(kind: &str) -> Option<Arc<Shape>> {
     Some(made(kind, || shapes::make(kind))?.whole.clone())
+}
+
+pub use shapes::TILE_PARTS;
+
+/// A tile to cover a surface with, or one part of it: a kind (0 to 3 as grass has them, 4 groundcover, 5 fallen leaves) and
+/// 6 times how thin it is (0 to 2).
+pub fn tile(which: u32, part: Option<u32>) -> Option<Arc<Shape>> {
+    let (kind, level) = (which % 6, which / 6 % 3);
+    let make = || Some(match kind {
+        4 => shapes::groundcover_part(level, part),
+        5 => shapes::litter_part(level, part),
+        k => shapes::grass_part(k + 4 * level, part),
+    }).filter(|s| !s.tris.is_empty());
+    Some(made(&format!("tile {kind} {level} {part:?}"), make)?.whole.clone())
 }
 
 fn grass(which: u32) -> Option<Arc<Shape>> {
@@ -433,7 +457,7 @@ mod tests {
         let (t, i) = props.hit(Vec3::new(0.0, 0.0, 0.3), Vec3::Y).unwrap();
         assert!(i == 1 && (3.5..5.5).contains(&t), "{t}");
         assert_eq!(props.copies(&room()).len(), 1);
-        assert!(!props.stand_ins().is_empty());
+        assert!(!props.stand_ins(None).is_empty());
     }
 
     #[test]

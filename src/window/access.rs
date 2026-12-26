@@ -154,6 +154,31 @@ fn a_prop_is_put_down_picked_and_dragged() {
 }
 
 #[test]
+fn a_surface_is_covered_with_a_click_and_a_wall_is_not() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    app.tab = 3;
+    let look = |app: &mut App, e| _ = show(&ctx, e, |ui| app.stage(ui));
+    let click = |app: &mut App| {
+        look(app, vec![]);
+        ctx.memory_mut(|m| m.request_focus(stage::stage_id()));
+        look(app, vec![]);
+        look(app, press(Key::Enter, Modifiers::NONE));
+    };
+    use crate::cover::Mix;
+    let (from, way) = (app.camera.eye, (app.camera.target - app.camera.eye).with_z(0.0).normalize());
+    let (floor, wall) = (from + way * 1.5 - Vec3::Z * from.z.max(0.5), from + way);
+    for (at, mix, some) in [(floor, Mix::Lawn, 1), (floor, Mix::Forest, 1), (wall, Mix::Lawn, 1)] {
+        (app.camera.target, app.prop_click) = (at, props::PropClick::Cover(mix));
+        click(&mut app);
+        assert_eq!(app.coats.props.covers.len(), some);
+        // (clicked again it's another mix; a wall is refused, and says so)
+        assert!(app.coats.props.covers[0].mix == if at == floor { mix } else { Mix::Forest });
+        assert_eq!(app.cover_trouble.is_some(), at == wall);
+    }
+}
+
+#[test]
 fn the_film_is_gone_along_from_the_keyboard() {
     let ctx = egui::Context::default();
     let mut app = app(&ctx);

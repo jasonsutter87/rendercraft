@@ -1,6 +1,7 @@
 //! The page of props: people, plants, furniture and grass, to put in the picture beside the model. Pick one here, click where
 //! it goes, and drag it about in the picture after that.
 
+use crate::cover::{Cover, Mix, MOST_COVERS};
 use crate::props::{Lawn, Prop, MOST_LAWNS, MOST_PROPS, MOST_STEPS, PACES, SIZES};
 use crate::shapes::{self, Group};
 use crate::style::{self, button, hint, strong, WIDE};
@@ -23,6 +24,8 @@ pub(super) enum PropClick {
     Move(usize),
     /// the next place this one walks to
     Walk(usize),
+    /// covers the surface there
+    Cover(Mix),
     /// this one is being dragged
     Drag(usize),
 }
@@ -71,6 +74,13 @@ impl App {
         let at = r.interact_pointer_pos().or(r.hover_pos());
         let to = |app: &App, p: egui::Pos2| { let (o, d) = lens.ray_from(p); standing(app.seen()?, o, d) };
         match self.prop_click.clone() {
+            PropClick::Cover(mix) => {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+                if r.clicked() {
+                    self.cover(&lens, r.interact_pointer_pos().unwrap_or(space.center()), mix);
+                }
+                r.clicked()
+            }
             PropClick::New(_) | PropClick::Move(_) | PropClick::Walk(_) => {
                 if let Some(p) = r.hover_pos() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
@@ -144,6 +154,69 @@ impl App {
         }
     }
 
+    /// Covers the surface seen at a point of the picture.
+    fn cover(&mut self, lens: &Lens, p: egui::Pos2, mix: Mix) {
+        let (o, d) = lens.ray_from(p);
+        let Some(s) = self.seen() else { return };
+        let Some((at, _)) = super::placing::surface(s, o, d) else { return };
+        let new = Cover::new(at, mix);
+        if !new.fits(s) {
+            self.cover_trouble = Some("That can't be covered. Click a surface of the model that faces up. For the open ground, use Grass round the model.");
+            return;
+        }
+        // (clicked again, it's another mix on the same surface)
+        let same = self.coats.props.covers.iter().position(|c| c.same(&new, s));
+        match same {
+            Some(i) => self.props().covers[i].mix = mix,
+            None => self.props().covers.push(new),
+        }
+        (self.prop_click, self.cover_trouble) = (PropClick::Pick, None);
+        self.touch(false);
+    }
+
+    /// Surfaces of the model with something growing on them.
+    fn cover_list(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(12.0);
+        ui.label(RichText::new("Cover a surface").font(strong(15.0)));
+        let room = self.coats.props.covers.len() < MOST_COVERS;
+        ui.horizontal_wrapped(|ui| {
+            for mix in Mix::ALL {
+                let on = self.prop_click == PropClick::Cover(mix);
+                let r = ui.add_enabled_ui(room, |ui| ui.selectable_label(on, mix.name())).inner;
+                if style::says(r, "Then click a surface of the model. It's covered to its edges, up and down slopes.").clicked() {
+                    (self.prop_click, self.prop, self.cover_trouble) = (if on { PropClick::Pick } else { PropClick::Cover(mix) }, None, None);
+                }
+            }
+        });
+        if let Some(t) = self.cover_trouble {
+            super::widgets::trouble(ui, &self.art, t);
+        }
+        let (mut moving, mut gone) = (false, None);
+        for (i, c) in self.coats.props.covers.iter_mut().enumerate() {
+            ui.push_id(("cover", i), |ui| {
+                ui.add_space(4.0);
+                ui.label(format!("{} {}", c.mix.name(), i + 1));
+                moving |= slider(ui, "Thickness", &mut c.thick, 0.0..=1.0, 0.05, |v| format!("{:.0}%", v * 100.0));
+                moving |= slider(ui, "Height", &mut c.tall, 0.3..=4.0, 0.1, |v| format!("{:.0}%", v * 100.0));
+                ui.horizontal(|ui| {
+                    if style::says(button(ui, None, "Another way", false, None), "The same planting, arranged differently").clicked() {
+                        c.seed = c.seed.wrapping_add(1);
+                        moving = true;
+                    }
+                    if button(ui, None, "Remove", false, None).clicked() {
+                        gone = Some(i);
+                    }
+                });
+            });
+        }
+        if let Some(i) = gone {
+            self.props().covers.remove(i);
+        }
+        if moving || gone.is_some() {
+            self.touch(moving);
+        }
+    }
+
     /// A ring at the foot of the one that's picked.
     pub(super) fn show_picked_prop(&self, ui: &egui::Ui, space: egui::Rect) {
         let Some(p) = self.prop.and_then(|i| self.coats.props.set.get(i)) else { return };
@@ -168,6 +241,7 @@ impl App {
         ui.add_space(6.0);
         match self.prop_click {
             PropClick::Walk(_) => hint(ui, "Click in the picture where to walk, one place after the other. Esc when done."),
+            PropClick::Cover(_) => hint(ui, "Click a surface of the model to cover it. Esc stops."),
             PropClick::New(_) | PropClick::Move(_) => hint(ui, "Click in the picture where it goes. Esc stops."),
             _ => hint(ui, "Pick something, then click where it goes. Drag it in the picture to move it."),
         }
@@ -189,8 +263,9 @@ impl App {
             });
         }
         self.placed_list(ui);
+        self.cover_list(ui);
         self.lawn_list(ui);
-        if !self.coats.props.lawns.is_empty() || self.coats.props.set.iter().any(Prop::grows) {
+        if !self.coats.props.covers.is_empty() || !self.coats.props.lawns.is_empty() || self.coats.props.set.iter().any(Prop::grows) {
             ui.add_space(12.0);
             if slider(ui, "Breeze in the video", &mut self.coats.props.breeze, 0.0..=1.0, 0.05, |v| if v == 0.0 { "None".into() } else { format!("{:.0}%", v * 100.0) }) {
                 self.touch(true);
@@ -308,6 +383,7 @@ impl App {
     pub(super) fn props_say(&self) -> &'static str {
         match self.prop_click {
             PropClick::Walk(_) => "Click where to walk next, and press Esc when done",
+            PropClick::Cover(_) => "Click a surface to cover it",
             PropClick::New(_) | PropClick::Move(_) => "Click where it goes",
             _ if self.coats.props.set.is_empty() => "Pick something on the right to put in the picture",
             _ => "Drag a thing to move it, click it to change it",

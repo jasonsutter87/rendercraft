@@ -87,6 +87,14 @@ impl Builder {
         }
     }
 
+    /// Leaves out all that came after the first `n` triangles.
+    pub fn cut(&mut self, n: usize) {
+        self.tris.truncate(n);
+        self.normals.truncate(n);
+        self.uv.truncate(n);
+        self.mat.truncate(n);
+    }
+
     pub fn len(&self) -> usize {
         self.tris.len()
     }

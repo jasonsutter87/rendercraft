@@ -71,7 +71,7 @@ impl App {
             let mut kept = self.stand_ins.borrow_mut();
             let now = self.coats_now().props;
             if kept.0 != now {
-                let drawn = Arc::new(sketch::plain(&now.stand_ins()));
+                let drawn = Arc::new(sketch::plain(&now.stand_ins(self.seen())));
                 *kept = (now, drawn);
             }
             kept.1.clone()
