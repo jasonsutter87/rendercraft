@@ -1,5 +1,5 @@
-//! Who has written code for RenderCraft, for the thank-you in Help › About. Nothing is kept by hand: `build.rs` reads git
-//! history when the app is built, with this.
+//! Who has written code for RenderCraft, for the thank-you in Help › About. `build.rs` reads git history when the app is
+//! built, with this. The only names kept by hand are in `ALSO`.
 //!
 //! - Authors only: `Co-authored-by` lines aren't read.
 //! - Bots (dependabot, github-actions, anything ending in `[bot]`) are left out.
@@ -10,6 +10,12 @@
 //! (Also built into `build.rs`, so it uses nothing but std.)
 
 #![allow(dead_code)]
+
+/// People whose code isn't in the history, as a line of the log each (name, tab, email): they come last. With their GitHub
+/// no-reply address, they are still named once when a commit of theirs is merged.
+///
+/// - Praveenduddu: pull request #81, which the `.glb` and `.dxf` import was taken up from.
+pub const ALSO: &str = "Praveenduddu\t119926998+Praveenduddu@users.noreply.github.com\n";
 
 /// Is it a bot, or GitHub itself?
 pub fn is_bot(name: &str, email: &str) -> bool {
@@ -71,5 +77,13 @@ mod tests {
                    Ming\tming@example.net\n";
         assert_eq!(from_log(log), ["Jason Sutter", "Rodrigo Siqueira", "Ming"]);
         assert!(from_log("").is_empty() && from_log("no tab here").is_empty());
+    }
+
+    #[test]
+    fn someone_added_by_hand_is_named_once_after_their_code_is_merged_too() {
+        let log = "Jason Sutter\tjason@example.com\n";
+        assert_eq!(from_log(&format!("{log}{ALSO}")), ["Jason Sutter", "Praveenduddu"]);
+        let merged = format!("{log}Praveenduddu\tsomeone@example.com\nMing\tming@example.net\n");
+        assert_eq!(from_log(&format!("{merged}{ALSO}")), ["Jason Sutter", "Praveenduddu", "Ming"]);
     }
 }
