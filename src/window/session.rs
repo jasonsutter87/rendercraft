@@ -75,7 +75,7 @@ impl App {
     }
 
     pub(super) fn pick(&mut self) {
-        if let Some(p) = rfd::FileDialog::new().add_filter("Models", &["sketchcraft", "skp", "fbx", "obj"]).pick_file() {
+        if let Some(p) = rfd::FileDialog::new().add_filter("Models", &crate::model::OPENS).pick_file() {
             self.load(p);
         }
     }

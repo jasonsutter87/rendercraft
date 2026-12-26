@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use std::io::{BufRead, Read, Write};
 
 const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
-const ABOUT: &str = "RenderCraft draws realistic pictures and films of 3D models (.sketchcraft, .skp, .fbx, .obj). Start with open_model: it says which views and lights there are (scene_info says more: its materials, which render_picture can change). Then render_picture, with few samples until it looks right. Lengths are metres, z is up, y is north. make_film comes back at once and works on; ask film_status how far it is. A minute of film can take hours. plugins and run_plugin list and run the user's installed plugins.";
+const ABOUT: &str = "RenderCraft draws realistic pictures and films of 3D models (.sketchcraft, .skp, .fbx, .obj, .glb, .gltf, .dxf). Start with open_model: it says which views and lights there are (scene_info says more: its materials, which render_picture can change). Then render_picture, with few samples until it looks right. Lengths are metres, z is up, y is north. make_film comes back at once and works on; ask film_status how far it is. A minute of film can take hours. plugins and run_plugin list and run the user's installed plugins.";
 
 fn wrong(id: Value, code: i32, what: &str) -> Option<Value> {
     Some(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": what } }))
