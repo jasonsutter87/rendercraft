@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use std::io::{BufRead, Read, Write};
 
 const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
-const ABOUT: &str = "RenderCraft draws realistic pictures and films of 3D models (.sketchcraft, .skp, .fbx, .obj, .glb, .gltf, .dxf). Start with open_model: it says which views and lights there are (scene_info says more: its materials, which render_picture can change). Then render_picture, with few samples until it looks right. Lengths are metres, z is up, y is north. make_film comes back at once and works on; ask film_status how far it is. A minute of film can take hours. plugins and run_plugin list and run the user's installed plugins.";
+const ABOUT: &str = "RenderCraft draws realistic pictures and films of 3D models (.sketchcraft, .skp, .fbx, .obj, .glb, .gltf, .dxf). Start with open_model: it says which views and lights there are (scene_info says more: its materials, which render_picture can change). Then render_picture, with few samples until it looks right. Lengths are meters, z is up, y is north. make_film comes back at once and works on; ask film_status how far it is. A minute of film can take hours. plugins and run_plugin list and run the user's installed plugins.";
 
 fn wrong(id: Value, code: i32, what: &str) -> Option<Value> {
     Some(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": what } }))
@@ -206,7 +206,7 @@ mod tests {
         assert!((4.0..20.0).contains(&wide), "{about}");
         let small = json!({ "model": room, "size": [160, 90], "samples": 4, "time": "night" });
         let with = |more: Value| Value::Object(small.as_object().unwrap().clone().into_iter().chain(more.as_object().unwrap().clone()).collect());
-        let (bad, said) = call(&s, "render_picture", with(json!({ "save_to": at("a.png"), "lights": [{ "name": "table lamp", "on": false }], "add_lights": [{ "kind": "panel", "at": [3.2, 4.2, 1.5], "aim": [3.2, 0.0, 1.5], "colour": "#2050ff" }, { "kind": "spotlight", "at": [2.4, 2.5, 2.3] }] })));
+        let (bad, said) = call(&s, "render_picture", with(json!({ "save_to": at("a.png"), "lights": [{ "name": "table lamp", "on": false }], "add_lights": [{ "kind": "panel", "at": [3.2, 4.2, 1.5], "aim": [3.2, 0.0, 1.5], "color": "#2050ff" }, { "kind": "spotlight", "at": [2.4, 2.5, 2.3] }] })));
         assert!(!bad && said[1]["mimeType"] == "image/jpeg" && said[1]["data"].as_str().unwrap().starts_with("/9j/"), "{:?}", said[0]);
         assert_eq!(image::open(at("a.png")).unwrap().width(), 160);
         // what's wrong is said so that it can be put right

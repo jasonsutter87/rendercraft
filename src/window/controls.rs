@@ -136,7 +136,7 @@ impl App {
         }
         let mut on = self.post.passes;
         plain_row(ui, "Save the passes too", |ui| {
-            style::says(style::switch(ui, &mut on, "Save the passes too"), "Beside the picture: an OpenEXR of its light (high range, before the film look) with depth, normals, colour and material and object ids; and pictures of the depth, the normals and the ids. For finishing in another program.");
+            style::says(style::switch(ui, &mut on, "Save the passes too"), "Beside the picture: an OpenEXR of its light (high range, before the film look) with depth, normals, color and material and object ids; and pictures of the depth, the normals and the ids. For finishing in another program.");
         });
         if on != self.post.passes {
             self.post.passes = on;
@@ -202,7 +202,7 @@ impl App {
         let kind = |b: &Backdrop| match b {
             Backdrop::Sky => "The sky",
             Backdrop::Clear => "Nothing (see-through)",
-            Backdrop::Colour(_) => "A colour",
+            Backdrop::Colour(_) => "A color",
             Backdrop::Photo(_) => "A picture",
         };
         plain_row(ui, "Behind", |ui| {
@@ -226,7 +226,7 @@ impl App {
         });
         match &mut back {
             Backdrop::Colour(c) => {
-                plain_row(ui, "Colour", |ui| {
+                plain_row(ui, "Color", |ui| {
                     ui.color_edit_button_srgb(c);
                 });
             }

@@ -11,13 +11,16 @@
 - **Photographed skies**, under **Sky and weather**: pick one of six (clear midday, partly cloudy, overcast, golden hour, dusk, night) or your own `.hdr` file, and it lights the scene in place of the sun. **Turn** it, and set how strongly it lights the scene (**Light**) and how bright it looks behind it (**Behind**) apart. The six are by Poly Haven (CC0). Each comes from polyhaven.com the first time you pick it, and is only used if it's the very file we chose; after that it's on your computer. It's kept per model, and the model's file is left alone. On the command line, `--sky` and `--sky-turn`; in the commands, `sky`, `sky_turn`, `sky_light` and `sky_behind`. (#84)
 - **Cover a surface**, on the **Props** page: pick a lawn, a meadow, groundcover or a forest floor, and click a surface of the model. It's covered to its edges, whatever its outline, and up and down slopes, but not under floors or anything else less than 2.5 m overhead. Set how thick and how tall it grows, or arrange it another way. In the commands, `cover`. Lawns you had stay as they are. (#85)
 - **Pines and hedges**, on the **Props** page: an old pine with a bare trunk, a young one, and a clipped hedge. **Plant along a path**: click the places a row goes past, and choose what's in it, how far apart, how uneven, and how much the plants differ in turn and size. Each stands on the ground under it, and a hedge follows a slope from end to end. In the commands, `rows`. (#86)
-- **Hills and mountains** round the model, on the **Props** page: a hill, a ridge, a mountain, a volcano or a crater, or your own height map from a greyscale picture. Set the turn, width, height and how softly the edge meets the ground; the steep parts are rock, and the rest grass or bare earth. Props, rows of trees and planting stand on them, and go along when you change them. In the commands, `terrain`. (#87)
+- **Hills and mountains** round the model, on the **Props** page: a hill, a ridge, a mountain, a volcano or a crater, or your own height map from a grayscale picture. Set the turn, width, height and how softly the edge meets the ground; the steep parts are rock, and the rest grass or bare earth. Props, rows of trees and planting stand on them, and go along when you change them. In the commands, `terrain`. (#87)
 - **A library** of everything you can put in a scene, with a picture of each: skies, plants, planting, terrain, people, furniture and materials. Open it with **Browse the library…** on the Props and Materials pages, or **View › Library…** (⌘L, or Ctrl+L). Type a few letters, press Enter or click one, then click in the picture where it goes. (#88)
 - **A list of what's in the scene**, on the **Props** page: every prop, row, covered surface, lawn, hill and light you've added, with a search box. Pick one to set it, type its exact position, turn and size, hide it for now, duplicate it or remove it. (#89)
 
 ### Fixed
 - The panel beside the picture keeps its margin on both sides. With **My views** open (or **Location**, or **Save several views**) everything in it was pushed against the left edge, and the button ran up to the right one.
 - The **Props** tab no longer lies partly under the panel's ••• button.
+
+### Changed
+- American spelling throughout: color, meter, gray. In the commands it's now `color`; `colour` still works, and `scene_info` gives both.
 
 ## 0.3.2
 

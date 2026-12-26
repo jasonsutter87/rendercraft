@@ -45,6 +45,8 @@ struct LightArg {
     on: Option<bool>,
     brightness: Option<f32>,
     kelvin: Option<f32>,
+    // (it was spelled "colour" up to 0.3.2)
+    #[serde(rename = "color", alias = "colour")]
     colour: Option<String>,
     beam: Option<f32>,
     aim: Option<[f32; 3]>,
@@ -69,6 +71,8 @@ struct MaterialArg {
     name: String,
     /// a ready-made one from the shelf (`scene_info` lists them), as a start that the rest changes
     ready: Option<String>,
+    // (it was spelled "colour" up to 0.3.2)
+    #[serde(rename = "color", alias = "colour")]
     colour: Option<String>,
     /// matte (1) to glossy (0)
     rough: Option<f32>,
@@ -99,7 +103,7 @@ impl MaterialArg {
         c.glow = self.glow.map(|v| v.clamp(0.0, 1e4)).or(c.glow);
         c.ripple = self.ripple.map(|v| v.clamp(0.0, 1.0)).or(c.ripple);
         c.caustics = self.caustics.map(|v| v.clamp(0.0, 2.0)).or(c.caustics);
-        ensure!(!c.bare() && c.sane(), "the material \"{}\" has to say what it becomes: ready, or colour, rough, metal, glass, glow, ripple or caustics", self.name);
+        ensure!(!c.bare() && c.sane(), "the material \"{}\" has to say what it becomes: ready, or color, rough, metal, glass, glow, ripple or caustics", self.name);
         Ok(c)
     }
 }
@@ -273,6 +277,8 @@ struct GroupArg {
     on: Option<bool>,
     brightness: Option<f32>,
     kelvin: Option<f32>,
+    // (it was spelled "colour" up to 0.3.2)
+    #[serde(rename = "color", alias = "colour")]
     colour: Option<String>,
 }
 
@@ -298,6 +304,8 @@ struct AddArg {
     on: Option<bool>,
     brightness: Option<f32>,
     kelvin: Option<f32>,
+    // (it was spelled "colour" up to 0.3.2)
+    #[serde(rename = "color", alias = "colour")]
     colour: Option<String>,
     beam: Option<f32>,
     profile: Option<String>,
@@ -453,11 +461,11 @@ fn camera(stage: &Stage, mine: &[(String, Camera)], a: &CameraArgs) -> Result<Ca
     c.fov = a.fov.unwrap_or(c.fov).clamp(5.0, 120.0);
     c.shape = a.shape.unwrap_or(c.shape);
     if let Some(h) = a.cut_above {
-        ensure!(h.is_finite(), "cut_above is a height in metres");
+        ensure!(h.is_finite(), "cut_above is a height in meters");
         c.cut = Some(crate::trace::Cut { toward: Vec3::Z, at: h });
     }
     ensure!(c.eye.distance(c.target) > 1e-3, "the camera is where it's looking: eye and target have to differ");
-    ensure!(a.focus.is_none_or(|f| f.is_finite() && f > 0.0), "focus is how far from the camera is sharp, in metres, more than 0");
+    ensure!(a.focus.is_none_or(|f| f.is_finite() && f > 0.0), "focus is how far from the camera is sharp, in meters, more than 0");
     ensure!(a.blur.is_none_or(f32::is_finite), "blur is a number from 0 to 100");
     // (the blur a view was saved with is kept, as how much of it there is, wherever what's sharp is moved to)
     let blur = a.blur.map_or_else(|| c.blur(), |b| b.clamp(0.0, 100.0) / 100.0);
@@ -485,7 +493,7 @@ fn names<'a>(of: impl Iterator<Item = &'a str>) -> String {
 
 fn colour(text: &str) -> Result<Vec3> {
     let hex = text.trim_start_matches('#');
-    let n = u32::from_str_radix(hex, 16).ok().filter(|_| hex.len() == 6).with_context(|| format!("a colour is like #ff8800, not \"{text}\""))?;
+    let n = u32::from_str_radix(hex, 16).ok().filter(|_| hex.len() == 6).with_context(|| format!("a color is like #ff8800, not \"{text}\""))?;
     Ok(window::linear([(n >> 16) as u8, (n >> 8) as u8, n as u8]))
 }
 
@@ -603,7 +611,7 @@ fn setup(stage: &Stage, camera: &Camera, ceiling: bool, a: &LightArgs, real: Opt
     for d in &a.decals {
         let (at, facing) = match d.facing {
             Some(f) => (Vec3::from(d.at), Vec3::from(f).try_normalize().context("a decal's facing is which way it faces, not nothing")?),
-            None => surface_near(scene, Vec3::from(d.at)).with_context(|| format!("there's no surface within half a metre of {:?} for a decal to go on", d.at))?,
+            None => surface_near(scene, Vec3::from(d.at)).with_context(|| format!("there's no surface within half a meter of {:?} for a decal to go on", d.at))?,
         };
         let picture = PathBuf::from(&d.picture);
         ensure!(d.at.iter().chain(d.facing.iter().flatten()).chain(&d.width).chain(&d.turn).all(|v| v.is_finite()), "a decal's numbers have to be numbers");
@@ -927,7 +935,7 @@ impl Session {
             let materials: Vec<Value> = scene.paints().into_iter().map(|(name, m)| {
                 // (a grain's picture is kept dark, and its colour multiplied back in)
                 let c = if m.picture.is_some() { m.color / crate::trace::GRAIN_TOP } else { m.color };
-                json!({ "name": name, "colour": hex(c), "kind": match m.kind { crate::trace::Kind::Solid => "solid", crate::trace::Kind::Glass => "glass", crate::trace::Kind::Light => "light" }, "rough": m.rough, "metal": m.metal, "glow": m.glow, "ripple": m.ripple, "picture": m.picture.is_some() })
+                json!({ "name": name, "color": hex(c), "colour": hex(c), "kind": match m.kind { crate::trace::Kind::Solid => "solid", crate::trace::Kind::Glass => "glass", crate::trace::Kind::Light => "light" }, "rough": m.rough, "metal": m.metal, "glow": m.glow, "ripple": m.ripple, "picture": m.picture.is_some() })
             }).collect();
             Ok(json!({
                 "model": s.open.as_ref().map(|o| o.0.clone()),
@@ -935,7 +943,7 @@ impl Session {
                 "triangles": scene.bvh.tris.len(),
                 "objects": things.len(),
                 "materials": materials,
-                "ready_materials": READY.iter().map(|r| json!({ "name": r.name, "group": r.group.name(), "colour": hex(window::linear(r.chip())) })).collect::<Vec<_>>(),
+                "ready_materials": READY.iter().map(|r| json!({ "name": r.name, "group": r.group.name(), "color": hex(window::linear(r.chip())), "colour": hex(window::linear(r.chip())) })).collect::<Vec<_>>(),
                 "lights": scene.fixtures.iter().map(|f| json!({ "name": f.name, "middle": (f.lo + f.hi) * 0.5, "size": f.hi - f.lo })).collect::<Vec<_>>(),
                 "views": stage.views.iter().chain(&mine).map(|v| v.0.as_str()).collect::<Vec<_>>(),
             }))
@@ -1149,7 +1157,7 @@ pub fn catalog() -> Value {
         "on": { "type": "boolean" },
         "brightness": number("in stops: 1 is twice as bright, -1 half"),
         "kelvin": number("1800 is candlelight, 2700 a warm bulb, 6500 daylight"),
-        "colour": { "type": "string", "description": "like #ff8800, in place of kelvin" },
+        "color": { "type": "string", "description": "like #ff8800, in place of kelvin" },
         "beam": number("how wide a spotlight's beam is, in degrees; a lamp given one shines only that way"),
         "aim": place("what it shines at"),
         "profile": { "type": "string", "description": "a real fitting's shape of light, pointing at aim (straight down if not said): \"downlight\", \"spot\", \"wall_wash\", the path of an IES file (LM-63, type C), or \"none\"" },
@@ -1160,10 +1168,10 @@ pub fn catalog() -> Value {
         "eye": place("where the camera is, in place of a view's"),
         "target": place("what it looks at"),
         "fov": number("how much it sees from top to bottom, in degrees"),
-        "cut_above": number("a section: everything above this height (metres) is cut away, to see in from above like a plan; cut walls are filled in"),
+        "cut_above": number("a section: everything above this height (meters) is cut away, to see in from above like a plan; cut walls are filled in"),
         "shape": { "type": "string", "enum": ["usual", "upright", "flat"], "description": "usual: as the eye sees; upright: walls stay upright however the camera tips (two-point perspective); flat: no perspective (orthographic), as big far off as near" },
         "blur": number("0 to 100: how blurred what's out of focus is (a view saved with a blur keeps it)"),
-        "focus": number("how far from the camera is sharp, in metres (what it looks at, if not said). The picture is sharp there and soft in front and behind, if there's any blur"),
+        "focus": number("how far from the camera is sharp, in meters (what it looks at, if not said). The picture is sharp there and soft in front and behind, if there's any blur"),
     });
     let light = json!({
         "time": { "type": "string", "enum": ["day", "dusk", "night"] },
@@ -1174,28 +1182,28 @@ pub fn catalog() -> Value {
         "sky_behind": number("how bright it is where the camera sees it, 0 to 4 (1 as it is)"),
         "brighter": number("the whole picture, in stops"),
         "passes": { "type": "boolean", "description": "with save_to: also save the picture's passes beside it, named after it: \"<name> passes.exr\" (the light before the film curve, high range, with A, Z depth, N.X/N.Y/N.Z normals, albedo and material and object ids) and \"<name> depth.png\", \"normal.png\", \"material id.png\", \"object id.png\"" },
-        "backdrop": { "type": "string", "description": "what's behind the model where the sky would be (pictures only): \"sky\" (as usual), \"clear\" (see-through; save as .png), a colour \"#rrggbb\", or a picture's file" },
+        "backdrop": { "type": "string", "description": "what's behind the model where the sky would be (pictures only): \"sky\" (as usual), \"clear\" (see-through; save as .png), a color \"#rrggbb\", or a picture's file" },
         "haze": number("0 to 100: smoke in the air, which shows beams"),
         "lamps": { "type": "boolean", "description": "false puts out every lamp" },
         "lights": { "type": "array", "description": "changes to the model's own lights", "items": { "type": "object", "required": ["name"], "properties": join(&[&json!({ "name": { "type": "string", "description": "as open_model says" } }), &dial]) } },
         "add_lights": { "type": "array", "description": "more lights", "items": { "type": "object", "required": ["kind", "at"], "properties": join(&[&json!({
             "kind": { "type": "string", "enum": ["bulb", "spotlight", "panel"], "description": "a panel is a glowing rectangle" },
-            "at": place("where"), "name": { "type": "string" }, "size": number("how wide a bulb is (metres); a bigger one has softer shadows"), "width": number("of a panel"), "height": number("of a panel"),
+            "at": place("where"), "name": { "type": "string" }, "size": number("how wide a bulb is (meters); a bigger one has softer shadows"), "width": number("of a panel"), "height": number("of a panel"),
         }), &dial]) } },
         "decals": { "type": "array", "description": "pictures laid on surfaces, like a sign, a logo or a poster (pictures only)", "items": { "type": "object", "required": ["picture", "at"], "properties": {
             "picture": { "type": "string", "description": "a picture's file; what's see-through in a PNG is left as the surface was" },
-            "at": place("its middle: it goes onto the surface nearest there, within half a metre"),
+            "at": place("its middle: it goes onto the surface nearest there, within half a meter"),
             "facing": place("which way it faces, with at right on the surface; if not said, as the nearest surface does"),
-            "width": number("metres across (1 if not said); it's as tall as its picture makes it"),
+            "width": number("meters across (1 if not said); it's as tall as its picture makes it"),
             "turn": number("degrees, anticlockwise as one faces it"),
         } } },
-        "materials": { "type": "array", "description": "surfaces made another material for this picture only (the model's file is left alone), by the names scene_info gives: a ready-made one, a colour, or how glossy, metal, see-through or glowing", "items": { "type": "object", "required": ["name"], "properties": {
+        "materials": { "type": "array", "description": "surfaces made another material for this picture only (the model's file is left alone), by the names scene_info gives: a ready-made one, a color, or how glossy, metal, see-through or glowing", "items": { "type": "object", "required": ["name"], "properties": {
             "name": { "type": "string", "description": "the material, as scene_info lists it (capitals don't matter)" },
             "ready": { "type": "string", "description": "a ready-made material to start from, like \"Brass\", \"Walnut\" or \"Clear glass\" (scene_info lists them); the rest below changes it" },
-            "colour": { "type": "string", "description": "like #ff8800" },
+            "color": { "type": "string", "description": "like #ff8800" },
             "rough": number("0 (glossy) to 1 (matte)"),
             "metal": number("0 (not) to 1 (bright metal)"),
-            "glass": { "type": "boolean", "description": "see-through; how clear comes from the colour (white is clearest)" },
+            "glass": { "type": "boolean", "description": "see-through; how clear comes from the color (white is clearest)" },
             "glow": number("how brightly it shines by itself (0 for not)"),
             "ripple": number("0 to 1: makes it water, with ripples this choppy"),
             "caustics": number("0 to 2: how much a water's ripples gather light into bright lines (1 as real water)"),
@@ -1206,7 +1214,7 @@ pub fn catalog() -> Value {
             "turn": number("degrees, anticlockwise from above; at 0 its front is to the south (-y)"),
             "scale": number("1 is life size (0.1 to 10)"),
             "walk": { "type": "array", "description": "in a film: the places this person walks to, one after the other, from `at`; then they stand (the four grown-ups who stand can)", "items": place("where to") },
-            "pace": number("how fast they walk, metres a second (1.3 if not said)"),
+            "pace": number("how fast they walk, meters a second (1.3 if not said)"),
         } } },
         "grass": { "type": "array", "description": "grass over level pieces of ground; it doesn't come up through floors", "items": { "type": "object", "required": ["from", "to"], "properties": {
             "from": place("one corner"),
@@ -1225,9 +1233,9 @@ pub fn catalog() -> Value {
         "rows": { "type": "array", "description": "plants along paths: rows of trees, or a hedge (which goes from end to end, whatever the spacing). Each stands on the ground under it", "items": { "type": "object", "required": ["path", "kinds"], "properties": {
             "path": { "type": "array", "minItems": 2, "items": place("a place on the path"), "description": "from one place to the next" },
             "kinds": { "type": "array", "items": { "type": "string", "enum": crate::shapes::LIBRARY.iter().map(|e| e.id).filter(|k| crate::rows::grows(k)).collect::<Vec<_>>() }, "description": "which plants, mixed by chance (one said twice is twice as likely)" },
-            "spacing": number("metres from one to the next, more or less (4 if not said)"),
+            "spacing": number("meters from one to the next, more or less (4 if not said)"),
             "uneven": number("how much that differs, 0 to 1 (0.5 if not said)"),
-            "aside": number("how far to the side of the path they may be, metres (0.8 if not said)"),
+            "aside": number("how far to the side of the path they may be, meters (0.8 if not said)"),
             "turned": number("0 (all the same way round) to 1 (any way, if not said)"),
             "size": number("1 is life size (0.1 to 10)"),
             "sizes": number("how much their sizes differ, 0 to 1 (0.3 if not said)"),
@@ -1235,23 +1243,23 @@ pub fn catalog() -> Value {
         } } },
         "terrain": { "type": "array", "description": "hills and mountains round the model, rock where they're steep. Props, plants and people that are given places on the open ground stand on them", "items": { "type": "object", "required": ["form", "at"], "properties": {
             "form": { "type": "string", "enum": Form::MADE.iter().map(Form::id).chain(["map"]).collect::<Vec<_>>(), "description": "map: from a height map of yours" },
-            "file": { "type": "string", "description": "for a map: a greyscale PNG or JPEG, black for low and white for high, north at its top" },
+            "file": { "type": "string", "description": "for a map: a grayscale PNG or JPEG, black for low and white for high, north at its top" },
             "at": place("the middle of it, on the ground"),
             "turn": number("degrees, from above and to the left"),
-            "wide": number("metres across (5 to 5000)"),
-            "tall": number("metres high (0.2 to 2000)"),
+            "wide": number("meters across (5 to 5000)"),
+            "tall": number("meters high (0.2 to 2000)"),
             "soft": number("how gently its edge meets the ground, 0 to 1 (0.5 if not said)"),
             "earth": { "type": "boolean", "description": "bare earth where it isn't rock, and not grass" },
             "seed": { "type": "integer", "minimum": 0, "description": "another number, another one of its kind" },
         } } },
         "breeze": number("in a film: how much plants and grass move, 0 (not at all, if not said) to 1"),
-        "light_groups": { "type": "array", "description": "lights set together (a light mix): each group dials all its lights up, down, or to one colour, on top of how each is set", "items": { "type": "object", "required": ["name", "lights"], "properties": {
+        "light_groups": { "type": "array", "description": "lights set together (a light mix): each group dials all its lights up, down, or to one color, on top of how each is set", "items": { "type": "object", "required": ["name", "lights"], "properties": {
             "name": { "type": "string" },
             "lights": { "type": "array", "items": { "type": "string" }, "description": "the names of the model's lights (as open_model says) and of added ones" },
             "on": { "type": "boolean" },
             "brightness": number("in stops, on top of each light's own: 1 is twice as bright"),
             "kelvin": number("all of them this warm (2700) or cool (6500)"),
-            "colour": { "type": "string", "description": "all of them this colour, \"#rrggbb\"" },
+            "color": { "type": "string", "description": "all of them this color, \"#rrggbb\"" },
         } } },
     });
     let model = json!({ "model": { "type": "string", "description": "the model's file (.sketchcraft, .skp, .fbx, .obj, .glb, .gltf or .dxf), best as a whole path" } });
@@ -1283,14 +1291,14 @@ pub fn catalog() -> Value {
     });
     let walk = json!({
         "views": { "type": "array", "items": { "type": "string" }, "description": "the places, as views of the model or saved in the window, by name; \"all\" is every one, and is what's used if no place is said. Up to 12 places (8 at height 2048)" },
-        "places": { "type": "array", "description": "and places of your own, each looking north to begin with", "items": { "type": "object", "required": ["eye"], "properties": { "eye": place("where the eye is, in metres"), "name": { "type": "string", "description": "what to call it (Place 2, Place 3... if not said)" } } } },
+        "places": { "type": "array", "description": "and places of your own, each looking north to begin with", "items": { "type": "object", "required": ["eye"], "properties": { "eye": place("where the eye is, in meters"), "name": { "type": "string", "description": "what to call it (Place 2, Place 3... if not said)" } } } },
         "height": { "type": "integer", "enum": crate::walk::HEIGHTS, "description": "how tall each panorama is in pixels, and twice that wide: 512 (a small file), 1024 (if not said; about 0.3 MB a place) or 2048 (sharper in a headset; about 1 MB a place, and up to 8 places)" },
     });
     let tool = |name: &str, what: &str, props: Value, needs: &[&str], reads: bool| json!({ "name": name, "description": what, "inputSchema": { "type": "object", "properties": props, "required": needs }, "annotations": { "readOnlyHint": reads, "openWorldHint": false } });
     let save = |what: &str| json!({ "save_to": { "type": "string", "description": what } });
     json!([
         tool("open_model", "Opens a model, and says which views and lights it has, how big it is, where the sun would be good, and where on Earth it says it is (location), if it does.", model.clone(), &["model"], true),
-        tool("scene_info", "Says what's in a model that a picture can be changed by: its materials (names to use in materials, with their colour and finish), the ready-made ones, its lights and views, and how big it is. Opens the model if it isn't the one open.", model_or_open.clone(), &[], true),
+        tool("scene_info", "Says what's in a model that a picture can be changed by: its materials (names to use in materials, with their color and finish), the ready-made ones, its lights and views, and how big it is. Opens the model if it isn't the one open.", model_or_open.clone(), &[], true),
         tool("render_picture", "Draws a picture of a model and shows it. It's only kept if save_to says where.", join(&[&model_or_open, &camera, &light, &real, &out, &save("where to keep it, ending in .png or .jpg")]), &[], false),
         tool("make_film", "Makes a film of a model: the camera moves, the sun goes round, lights change. It works on after it answers.", join(&[&model_or_open, &camera, &light, &real, &out, &film, &save("where to put it, ending in .mp4 or .gif")]), &["save_to"], false),
         tool("make_walkthrough", "Makes a walkthrough of a model: a web page of 360 panoramas from several places (views of the model, saved ones, or places to stand), with rings to go from one to the next. It works offline on a computer, a phone and in a headset's browser (not live: each place is a picture). It answers when it's done, which takes a while.", join(&[&model_or_open, &walk, &light, &real, &json!({
@@ -1379,7 +1387,7 @@ mod tests {
         vec![
             json!({ "cmd": "open_model", "model": "scene/room.sketchcraft" }),
             json!({ "cmd": "scene_info", "model": "scene/room.sketchcraft" }),
-            json!({ "cmd": "render_picture", "model": "m.sketchcraft", "view": "Sofa", "materials": [{ "name": "fabric", "ready": "Walnut", "colour": "#ff8800" }], "eye": [1, 2, 3], "blur": 40, "focus": 2.5, "size": [64, 36], "samples": 1, "time": "dusk", "cover": [{ "at": [1, 2, 0], "mix": "forest", "seed": 3 }], "terrain": [{ "form": "mountain", "at": [0, 900, 0] }], "rows": [{ "path": [[0, 0, 0], [9, 0, 0]], "kinds": ["tree-pine"], "spacing": 3 }], "sky": "sky.hdr", "sky_turn": 90, "sky_behind": 0.5, "lights": [{ "name": "Lamp", "on": false }], "date": "2026-06-21", "clock": "15:30", "image": true }),
+            json!({ "cmd": "render_picture", "model": "m.sketchcraft", "view": "Sofa", "materials": [{ "name": "fabric", "ready": "Walnut", "color": "#ff8800" }], "eye": [1, 2, 3], "blur": 40, "focus": 2.5, "size": [64, 36], "samples": 1, "time": "dusk", "cover": [{ "at": [1, 2, 0], "mix": "forest", "seed": 3 }], "terrain": [{ "form": "mountain", "at": [0, 900, 0] }], "rows": [{ "path": [[0, 0, 0], [9, 0, 0]], "kinds": ["tree-pine"], "spacing": 3 }], "sky": "sky.hdr", "sky_turn": 90, "sky_behind": 0.5, "lights": [{ "name": "Lamp", "on": false }], "date": "2026-06-21", "clock": "15:30", "image": true }),
             json!({ "cmd": "make_film", "model": "m.sketchcraft", "save_to": "f.mp4", "seconds": 2, "move": "push-in", "ease": "soft", "fps": 30, "camera_points": [{ "at": 0 }] }),
             json!({ "cmd": "make_walkthrough", "model": "m.sketchcraft", "save_to": "w.html", "views": ["all", "Sofa"], "places": [{ "eye": [1, 2, 1.6], "name": "Hall" }], "height": 512, "samples": 4, "time": "dusk" }),
             json!({ "cmd": "film_status" }),
@@ -1490,16 +1498,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// "colour" is how it was spelled up to 0.3.2: what was written for that goes on working.
+    #[test]
+    fn both_spellings_of_color_are_understood_and_one_is_told() {
+        for key in ["color", "colour"] {
+            let m: MaterialArg = serde_json::from_value(json!({ "name": "x", key: "#ff0000" })).unwrap();
+            assert_eq!(m.colour.as_deref(), Some("#ff0000"));
+            let l: LightArg = serde_json::from_value(json!({ "name": "x", key: "#ff0000" })).unwrap();
+            assert_eq!(l.colour.as_deref(), Some("#ff0000"));
+        }
+        let told = format!("{}{}", catalog(), include_str!("../docs/COMMANDS.md")).to_lowercase();
+        for word in ["colour", "metre", "grey"] {
+            assert!(!told.contains(word), "{word}");
+        }
+    }
+
     #[test]
     fn a_material_is_made_from_what_is_said() {
         let m = |v: Value| serde_json::from_value::<MaterialArg>(v).unwrap().coat().map_err(|e| e.to_string());
         let c = m(json!({ "name": "x", "ready": " brass ", "rough": 0.9 })).unwrap();
         assert_eq!((c.metal, c.rough, c.glass), (Some(1.0), Some(0.9), Some(false)));
-        let c = m(json!({ "name": "x", "colour": "#ff0000", "rough": 5, "glass": true })).unwrap();
+        let c = m(json!({ "name": "x", "color": "#ff0000", "rough": 5, "glass": true })).unwrap();
         assert!(c.rough == Some(1.0) && c.glass == Some(true) && c.color.unwrap().x > 0.9);
         assert!(m(json!({ "name": "x" })).unwrap_err().contains("has to say what it becomes"));
         assert!(m(json!({ "name": "x", "ready": "Gold leaf" })).unwrap_err().contains("Brass"));
-        assert!(m(json!({ "name": "x", "colour": "red" })).unwrap_err().contains("#ff8800"));
+        assert!(m(json!({ "name": "x", "color": "red" })).unwrap_err().contains("#ff8800"));
         assert!(m(json!({ "name": "x", "metal": f64::MAX })).unwrap_err().contains("numbers") && m(json!({ "name": "x", "metal": 1e9 })).is_ok() && serde_json::from_value::<MaterialArg>(json!({ "name": "x", "shiny": 1 })).is_err());
         assert_eq!(hex(window::linear([160, 48, 32])), "#a03020");
     }

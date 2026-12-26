@@ -295,7 +295,7 @@ impl App {
                 }
             }
         });
-        if room && style::says(button(ui, None, "Your own height map…", false, Some(WIDE)), "A greyscale picture: black is low, white is high, and north is at its top").clicked() {
+        if room && style::says(button(ui, None, "Your own height map…", false, Some(WIDE)), "A grayscale picture: black is low, white is high, and north is at its top").clicked() {
             if let Some(p) = rfd::FileDialog::new().add_filter("Height maps", &["png", "jpg", "jpeg"]).pick_file() {
                 let form = Form::Map(p);
                 match form.check() {
