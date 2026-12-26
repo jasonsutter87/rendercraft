@@ -17,6 +17,7 @@ pub(super) enum Act {
     Example,
     Save,
     Pano,
+    Library,
     PanelsBack,
     Bigger,
     Smaller,
@@ -28,7 +29,7 @@ pub(super) enum Act {
     Quit,
 }
 
-const ALL: [Act; 13] = [Act::Open, Act::Example, Act::Save, Act::Pano, Act::PanelsBack, Act::Bigger, Act::Smaller, Act::ActualSize, Act::Website, Act::Updates, Act::Report, Act::About, Act::Quit];
+const ALL: [Act; 14] = [Act::Open, Act::Example, Act::Save, Act::Pano, Act::Library, Act::PanelsBack, Act::Bigger, Act::Smaller, Act::ActualSize, Act::Website, Act::Updates, Act::Report, Act::About, Act::Quit];
 
 impl Act {
     fn id(self) -> String {
@@ -45,6 +46,7 @@ impl Act {
             Act::Example => "Open the example room",
             Act::Save => "Save picture…",
             Act::Pano => "Save 360° panorama…",
+            Act::Library => "Library…",
             Act::PanelsBack => "Put the panels back",
             Act::Bigger => "Bigger",
             Act::Smaller => "Smaller",
@@ -63,6 +65,7 @@ impl Act {
             Act::Open => Some((false, Key::O)),
             Act::Save => Some((false, Key::S)),
             Act::Pano => Some((true, Key::S)),
+            Act::Library => Some((false, Key::L)),
             Act::Bigger => Some((false, Key::Plus)),
             Act::Smaller => Some((false, Key::Minus)),
             Act::ActualSize => Some((false, Key::Num0)),
@@ -79,7 +82,7 @@ impl Act {
 
 /// The menus all have, in order: `None` is a line between.
 const FILE: &[Option<Act>] = &[Some(Act::Open), Some(Act::Example), None, Some(Act::Save), Some(Act::Pano)];
-const VIEW: &[Option<Act>] = &[Some(Act::PanelsBack), None, Some(Act::Bigger), Some(Act::Smaller), Some(Act::ActualSize)];
+const VIEW: &[Option<Act>] = &[Some(Act::Library), None, Some(Act::PanelsBack), None, Some(Act::Bigger), Some(Act::Smaller), Some(Act::ActualSize)];
 const HELP: &[Option<Act>] = &[Some(Act::Website), Some(Act::Report)];
 
 #[derive(Default)]
@@ -133,6 +136,7 @@ impl App {
             Act::Save => open && !self.waiting,
             Act::Pano => open && !self.waiting && !self.reel.on,
             Act::PanelsBack => open,
+            Act::Library => open && idle,
             _ => true,
         }
     }
@@ -150,7 +154,7 @@ impl App {
         }
         // the keys: the system's menu does them on a Mac; elsewhere they come here (the size keys egui does itself)
         if !cfg!(target_os = "macos") || !self.menu.is_native() {
-            for a in [Act::Pano, Act::Open, Act::Save, Act::Quit] {
+            for a in [Act::Pano, Act::Open, Act::Save, Act::Library, Act::Quit] {
                 if let Some(k) = a.shortcut() {
                     if ctx.input_mut(|i| i.consume_shortcut(&k)) {
                         chosen.push(a);
@@ -210,6 +214,7 @@ impl App {
             Act::Save if self.reel.on => self.save_film(),
             Act::Save => self.save(),
             Act::Pano => self.save_pano(),
+            Act::Library => self.open_library(),
             Act::PanelsBack => (self.desk.panels, self.opened) = (Desk::default().panels, [None; 2]),
             Act::Bigger => egui::gui_zoom::zoom_in(ctx),
             Act::Smaller => egui::gui_zoom::zoom_out(ctx),
@@ -244,6 +249,7 @@ mod native {
         match k {
             Key::O => Code::KeyO,
             Key::S => Code::KeyS,
+            Key::L => Code::KeyL,
             Key::Q => Code::KeyQ,
             Key::Plus => Code::Equal,
             Key::Minus => Code::Minus,

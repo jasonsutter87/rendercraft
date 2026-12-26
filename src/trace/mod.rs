@@ -10,7 +10,7 @@ mod profile;
 
 pub use bvh::{Bvh, Tri};
 pub use coats::{Coat, Coats, Decal, MOST_DECALS};
-pub use library::{Group, READY};
+pub use library::{Group, Ready, READY};
 pub use gpu::{cards, prefer, Card, Uploaded};
 #[cfg(test)]
 pub use lights::Within;

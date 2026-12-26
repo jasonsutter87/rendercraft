@@ -2,7 +2,7 @@
 //! way the lights do — click a surface in the picture, or pick it here, then nudge a slider and watch the picture change.
 
 use crate::style::{self, button, hint, strong, WIDE};
-use crate::trace::{Coat, Decal, Kind, Mat, Group, GRAIN_TOP, MOST_DECALS, READY};
+use crate::trace::{Coat, Decal, Kind, Mat, Group, GRAIN_TOP, MOST_DECALS, READY, Ready};
 use eframe::egui::{self, Align, Color32, RichText};
 use glam::Vec3;
 use super::App;
@@ -70,7 +70,7 @@ impl App {
     /// Over the picture, on the Materials page: the name of the surface under the pointer, and a click to pick it.
     pub(super) fn pick_material(&mut self, ui: &egui::Ui, r: &egui::Response, space: egui::Rect) {
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            (self.paint, self.decal_click) = (None, None);
+            (self.paint, self.decal_click, self.mat_put) = (None, None, None);
         }
         let lens = Lens::of(&self.camera, space, self.taller(space));
         if let Some(how) = self.decal_click.clone() {
@@ -103,7 +103,8 @@ impl App {
         if let Some(p) = r.hover_pos().filter(|_| !r.dragged()) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             // the name of what's under the pointer, in a little tag above it
-            if let Some(name) = at(p).and_then(|id| self.paint_label(&id)) {
+            let name = at(p).and_then(|id| self.paint_label(&id)).map(|n| self.mat_put.map_or(n.clone(), |m| format!("{} on {n}", m.name)));
+            if let Some(name) = name {
                 let words = ui.painter().layout_no_wrap(name, strong(13.0), Color32::WHITE);
                 let tag = egui::Rect::from_center_size(p - egui::vec2(0.0, 24.0), words.size() + egui::vec2(16.0, 8.0));
                 ui.painter().rect_filled(tag, 4.0, style::NIGHT);
@@ -112,6 +113,9 @@ impl App {
         }
         if r.clicked() {
             if let Some(id) = at(r.interact_pointer_pos().unwrap_or(space.center())) {
+                if let Some(m) = self.mat_put.take() {
+                    self.put_ready(&id, m);
+                }
                 (self.paint, self.mat_reveal) = (Some(id), true);
                 self.mat_find.clear();
             }
@@ -127,6 +131,10 @@ impl App {
     pub(super) fn materials_page(&mut self, ui: &mut egui::Ui) {
         ui.set_width(WIDE);
         ui.add_space(6.0);
+        self.browse(ui);
+        if let Some(m) = self.mat_put {
+            hint(ui, &format!("Click the surface that's to be {}. Esc stops.", m.name.to_lowercase()));
+        }
         let all = self.all_paints();
         if all.is_empty() {
             hint(ui, "There's nothing here to change.");
@@ -366,11 +374,15 @@ impl App {
             }
         });
         if let Some(r) = chosen {
-            // keep a name of their own; everything else is the ready-made one's
-            let name = self.coats.set.get(id).and_then(|c| c.name.clone());
-            self.change_coat(id, |c| *c = Coat { name, ..r.coat() });
+            self.put_ready(id, r);
         }
         ui.add_space(4.0);
+    }
+
+    /// Puts a ready-made material on one of the model's. It keeps a name of their own; everything else is the ready-made one's.
+    fn put_ready(&mut self, id: &str, r: &Ready) {
+        let name = self.coats.set.get(id).and_then(|c| c.name.clone());
+        self.change_coat(id, |c| *c = Coat { name, ..r.coat() });
     }
 
     /// The name shown for a material, if it's one there is.

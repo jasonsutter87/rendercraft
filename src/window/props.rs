@@ -220,7 +220,7 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             for mix in Mix::ALL {
                 let on = self.prop_click == PropClick::Cover(mix);
-                let r = ui.add_enabled_ui(room, |ui| ui.selectable_label(on, mix.name())).inner;
+                let r = ui.add_enabled(room, egui::Button::selectable(on, mix.name()));
                 if style::says(r, "Then click a surface of the model. It's covered to its edges, up and down slopes.").clicked() {
                     (self.prop_click, self.prop, self.cover_trouble) = (if on { PropClick::Pick } else { PropClick::Cover(mix) }, None, None);
                 }
@@ -288,7 +288,7 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             for form in Form::MADE {
                 let on = self.prop_click == PropClick::Land(form.clone());
-                let r = ui.add_enabled_ui(room, |ui| ui.selectable_label(on, form.name())).inner;
+                let r = ui.add_enabled(room, egui::Button::selectable(on, form.name()));
                 if style::says(r, "Then click the ground where the middle of it goes").clicked() {
                     (self.prop_click, self.prop, self.land_trouble) = (if on { PropClick::Pick } else { PropClick::Land(form) }, None, None);
                 }
@@ -407,10 +407,15 @@ impl App {
             ("A hedge", "Click the corners it goes round, and Esc when done.", Row::new(&["hedge"])),
         ] {
             if room && style::says(button(ui, None, name, false, Some(WIDE)), says).clicked() {
-                self.props().rows.push(row);
-                (self.prop, self.prop_click) = (None, PropClick::Path(self.coats.props.rows.len() - 1));
+                self.new_row(row);
             }
         }
+    }
+
+    /// A row that has no places yet: the next clicks say where it goes.
+    pub(super) fn new_row(&mut self, row: Row) {
+        self.props().rows.push(row);
+        (self.prop, self.prop_click) = (None, PropClick::Path(self.coats.props.rows.len() - 1));
     }
 
     /// The path that's being clicked, over the picture.
@@ -451,6 +456,7 @@ impl App {
     pub(super) fn props_page(&mut self, ui: &mut egui::Ui) {
         ui.set_width(WIDE);
         ui.add_space(6.0);
+        self.browse(ui);
         match self.prop_click {
             PropClick::Walk(_) => hint(ui, "Click in the picture where to walk, one place after the other. Esc when done."),
             PropClick::Path(_) => hint(ui, "Click in the picture where the row goes, one place after the other. Esc when done."),
@@ -466,7 +472,7 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 for e in shapes::LIBRARY.iter().filter(|e| e.group == group) {
                     let on = self.prop_click == PropClick::New(e.id);
-                    let r = ui.add_enabled_ui(room, |ui| ui.selectable_label(on, e.name)).inner;
+                    let r = ui.add_enabled(room, egui::Button::selectable(on, e.name));
                     if r.clicked() {
                         if r.has_focus() {
                             ui.memory_mut(|m| m.request_focus(stage_id()));

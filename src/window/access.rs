@@ -206,6 +206,50 @@ fn a_hill_is_put_down_and_what_stood_there_stands_on_it() {
     assert!(app.setup().coats.props == props);
 }
 
+/// Words typed in the library, Enter, and Enter again in the picture: it's there, and no mouse was needed.
+#[test]
+fn anything_in_the_library_is_found_and_put_down_from_the_keyboard() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    let (from, way) = (app.camera.eye, (app.camera.target - app.camera.eye).with_z(0.0).normalize());
+    app.camera.target = from + way * 1.5 - Vec3::Z * from.z.max(0.5);
+    let both = |app: &mut App, e| show(&ctx, e, |ui| {
+        app.stage(ui);
+        app.library_window(ui.ctx());
+    });
+    both(&mut app, vec![]);
+    let mut pick = |app: &mut App, words: &str| {
+        app.open_library();
+        both(app, vec![]);
+        let nodes = both(app, vec![]);
+        assert!(nodes.iter().filter(|(_, n)| n.role() == Role::Button).all(|(_, n)| n.label().is_some_and(|l| !l.is_empty())));
+        both(app, vec![Event::Text(words.into())]);
+        both(app, press(Key::Enter, Modifiers::NONE));
+        for _ in 0..2 {
+            both(app, vec![]);
+        }
+        both(app, press(Key::Enter, Modifiers::NONE));
+        both(app, vec![]);
+    };
+    pick(&mut app, "sofa");
+    assert!(app.coats.props.set.len() == 1 && app.coats.props.set[0].kind == "sofa" && app.tab == 3);
+    pick(&mut app, "meadow");
+    assert!(app.coats.props.covers.len() == 1);
+    pick(&mut app, "volc");
+    assert!(app.coats.props.lands.len() == 1);
+    pick(&mut app, "walnut");
+    assert!(app.tab == 2 && app.mat_put.is_none() && app.coats.set.len() == 1, "{:?}", app.coats.set);
+    // nothing by that name: it stays open, and Esc puts it away
+    app.open_library();
+    both(&mut app, vec![]);
+    both(&mut app, vec![Event::Text("zzz".into())]);
+    both(&mut app, press(Key::Enter, Modifiers::NONE));
+    assert!(app.shelf.open);
+    both(&mut app, press(Key::Escape, Modifiers::NONE));
+    both(&mut app, vec![]);
+    assert!(!app.shelf.open);
+}
+
 #[test]
 fn a_surface_is_covered_with_a_click_and_a_wall_is_not() {
     let ctx = egui::Context::default();
@@ -265,4 +309,22 @@ fn how_big_things_are_is_kept() {
     assert!(d.zoom == 1.0 && crate::setup::Sane::sane(&d));
     d.zoom = 0.0;
     assert!(!crate::setup::Sane::sane(&d));
+}
+
+#[test]
+#[ignore = "paints pages of the window to look at: set PAGES_OUT to a folder"]
+fn pages_to_look_at() {
+    let Ok(dir) = std::env::var("PAGES_OUT").map(std::path::PathBuf::from) else { return println!("no folder: not painted") };
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    ctx.set_theme(egui::Theme::Light);
+    app.coats.props.set.push(crate::props::Prop::new("tree-pine", Vec3::X * 9.0));
+    app.coats.props.lands.push(crate::land::Land::new(crate::land::Form::Mountain, Vec3::Y * 900.0));
+    app.coats.props.rows.push(crate::rows::Row { path: vec![Vec3::X * 5.0, Vec3::X * 9.0], ..crate::rows::Row::new(&["hedge"]) });
+    app.tab = 3;
+    paint::painted(&ctx, egui::vec2(330.0, 1900.0), 1.0, |ui| {
+        egui::CentralPanel::default().show(ui, |ui| app.props_page(ui));
+    }).save(dir.join("props.png")).unwrap();
+    app.open_library();
+    paint::painted(&ctx, egui::vec2(1100.0, 800.0), 1.0, |ui| app.library_window(ui.ctx())).save(dir.join("library.png")).unwrap();
 }

@@ -10,6 +10,7 @@
 - **Cover a surface**, on the **Props** page: pick a lawn, a meadow, groundcover or a forest floor, and click a surface of the model. It's covered to its edges, whatever its outline, and up and down slopes, but not under floors or anything else less than 2.5 m overhead. Set how thick and how tall it grows, or arrange it another way. In the commands, `cover`. Lawns you had stay as they are. (#85)
 - **Pines and hedges**, on the **Props** page: an old pine with a bare trunk, a young one, and a clipped hedge. **Plant along a path**: click the places a row goes past, and choose what's in it, how far apart, how uneven, and how much the plants differ in turn and size. Each stands on the ground under it, and a hedge follows a slope from end to end. In the commands, `rows`. (#86)
 - **Hills and mountains** round the model, on the **Props** page: a hill, a ridge, a mountain, a volcano or a crater, or your own height map from a greyscale picture. Set the turn, width, height and how softly the edge meets the ground; the steep parts are rock, and the rest grass or bare earth. Props, rows of trees and planting stand on them, and go along when you change them. In the commands, `terrain`. (#87)
+- **A library** of everything you can put in a scene, with a picture of each: skies, plants, planting, terrain, people, furniture and materials. Open it with **Browse the library…** on the Props and Materials pages, or **View › Library…** (⌘L, or Ctrl+L). Type a few letters, press Enter or click one, then click in the picture where it goes. (#88)
 
 ## 0.3.2
 

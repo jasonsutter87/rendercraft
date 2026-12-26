@@ -1,6 +1,6 @@
 //! Picking a photographed sky (#84): a ready-made one, which is fetched the first time, or a `.hdr` file of one's own.
 
-use crate::skies::{self, From, Sky, READY, STRENGTHS};
+use crate::skies::{From, Sky, READY, STRENGTHS};
 use crate::style::{self, hint};
 use eframe::egui;
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -99,6 +99,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::skies;
 
     #[test]
     fn a_picked_sky_comes_and_one_that_cannot_be_used_is_said() {
