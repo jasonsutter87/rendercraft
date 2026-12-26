@@ -199,6 +199,7 @@ impl App {
             let materials = self.tab == 2;
             let say = match self.click {
                 Click::Look if props => self.props_say(),
+                Click::Look if materials && self.mat_put.is_some() => "Click the surface it goes on",
                 Click::Look if materials && keys => "Bring a surface to the dot in the middle with the arrows, and press Enter to change it",
                 Click::Look if materials => "Click a surface to change what it's made of",
                 Click::Look if keys => "Arrows look around (shift: step aside), + and - walk, Enter picks the light in the middle",

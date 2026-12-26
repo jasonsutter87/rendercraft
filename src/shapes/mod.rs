@@ -15,14 +15,14 @@ mod rng;
 mod sdf;
 mod textures;
 #[cfg(test)]
-mod sheet;
+pub mod sheet;
 #[cfg(test)]
 mod tests;
 
 use crate::trace::{Mat, Picture};
 use glam::{Vec2, Vec3};
 
-pub use grass::{grass_part, grass_tile, groundcover_part, litter_part, GRASS_TILES, TILE_PARTS};
+pub use grass::{grass_part, grass_tile, groundcover_part, litter_part, TILE_PARTS};
 pub use land::{land, Form, Heights, ROCKY};
 pub use people::{walking, STRIDE};
 
