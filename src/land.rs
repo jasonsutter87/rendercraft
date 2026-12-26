@@ -121,7 +121,9 @@ impl Land {
     }
 
     pub fn sane(&self) -> bool {
-        self.at.to_array().into_iter().all(usual) && usual(self.turn) && WIDTHS.contains(&self.wide) && HEIGHTS.contains(&self.tall) && (0.0..=1.0).contains(&self.soft)
+        // (a file on another computer isn't even looked for: on Windows that says who you are)
+        let near = !matches!(&self.form, Form::Map(p) if safe::here(p).is_err());
+        near && self.at.to_array().into_iter().all(usual) && usual(self.turn) && WIDTHS.contains(&self.wide) && HEIGHTS.contains(&self.tall) && (0.0..=1.0).contains(&self.soft)
     }
 
     /// Would the same shape do for both?
@@ -323,6 +325,7 @@ mod tests {
         assert!(height(&all, Vec2::new(-100.0, 100.0)).is_none() && height(&all, Vec2::new(100.0, -100.0)).is_none());
         std::fs::write(&at, b"no picture").unwrap();
         assert!(Form::Map(at).check().is_err() && Form::Map(dir.join("none.png")).check().is_err() && Form::Map(dir.clone()).check().is_err());
+        assert!(!Land::new(Form::Map(r"\\there\share\a.png".into()), Vec3::ZERO).sane());
         assert!(copies(&[Land::new(Form::Map(dir.join("none.png")), Vec3::ZERO)]).is_empty());
         std::fs::remove_dir_all(dir).unwrap();
     }

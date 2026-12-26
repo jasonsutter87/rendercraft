@@ -18,6 +18,8 @@ const MOST_FILE: u64 = 128 << 20;
 /// The widest picture read, and the widest that's kept of it (a wider one is made smaller: it has to fit on the card).
 const WIDEST: usize = 8192;
 const KEPT: usize = 4096;
+/// Brighter than any sun in a photograph: past it, sums of them aren't numbers any more.
+const BRIGHTEST: f32 = 1e7;
 /// How strongly a sky can light the scene, and how bright it can be behind it.
 pub const STRENGTHS: std::ops::RangeInclusive<f32> = 0.0..=4.0;
 
@@ -189,7 +191,7 @@ fn parse(bytes: &[u8]) -> Result<Hdr> {
     let [w, h] = size(bytes)?;
     let picture = image::codecs::hdr::HdrDecoder::new(Cursor::new(bytes)).and_then(image::DynamicImage::from_decoder).context("the file is damaged")?.into_rgb32f();
     ensure!(picture.dimensions() == (w as u32, h as u32), "the file is damaged");
-    let px = picture.pixels().map(|p| Vec3::from(p.0)).collect();
+    let px = picture.pixels().map(|p| Vec3::from(p.0).min(Vec3::splat(BRIGHTEST))).collect();
     Ok(smaller(Hdr { w, h, px }))
 }
 
