@@ -4,6 +4,7 @@
 
 use crate::film::{self, Film, MOVES};
 use crate::props::{Lawn, Prop, Props, SIZES};
+use crate::cover::{Cover, Mix};
 use crate::setup::Setup;
 use crate::studio::{self, Stage, Take};
 use crate::trace::{Camera, Card, Coat, Dial, Dials, Own, Scene, MOST_OWN, READY};
@@ -134,6 +135,29 @@ struct GrassArg {
     plants: Option<f32>,
 }
 
+/// Grass or planting over a surface of the model: the one at a place.
+#[derive(Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+struct CoverArg {
+    at: [f32; 3],
+    #[serde(default)]
+    mix: Mix,
+    thick: Option<f32>,
+    tall: Option<f32>,
+    #[serde(default)]
+    seed: u32,
+}
+
+fn covers(s: &Scene, all: &[CoverArg]) -> Result<Vec<Cover>> {
+    ensure!(all.len() <= crate::cover::MOST_COVERS, "not more than {} surfaces can be covered", crate::cover::MOST_COVERS);
+    all.iter().map(|c| {
+        ensure!(c.at.iter().chain(&c.thick).chain(&c.tall).all(|v| v.is_finite()), "a cover's numbers have to be numbers");
+        let cover = Cover { thick: c.thick.unwrap_or(1.0).clamp(0.0, 1.0), tall: c.tall.unwrap_or(1.0).clamp(0.1, 10.0), seed: c.seed, ..Cover::new(c.at.into(), c.mix) };
+        ensure!(cover.sane() && cover.fits(s), "there is no surface of the model at {:?} (within 25 cm) that can be covered: it has to face up, and not be too steep", c.at);
+        Ok(cover)
+    }).collect()
+}
+
 fn props(set: &[PropArg], grass: &[GrassArg], breeze: f32) -> Result<Props> {
     ensure!(breeze.is_finite(), "breeze has to be a number");
     ensure!(set.len() <= crate::props::MOST_PROPS, "not more than {} props", crate::props::MOST_PROPS);
@@ -222,6 +246,7 @@ struct LightArgs {
     /// surfaces made another material, by the names `scene_info` gives (a film takes them from the top, not from light_points)
     materials: Vec<MaterialArg>,
     props: Vec<PropArg>,
+    cover: Vec<CoverArg>,
     grass: Vec<GrassArg>,
     breeze: f32,
     /// what's behind the model where the sky would be: "sky", "clear", "#rrggbb" or a picture's file
@@ -487,7 +512,7 @@ fn setup(stage: &Stage, camera: &Camera, ceiling: bool, a: &LightArgs, real: Opt
         });
     }
     ensure!(a.decals.len() <= crate::trace::MOST_DECALS, "not more than {} decals", crate::trace::MOST_DECALS);
-    let mut coats = crate::trace::Coats { props: props(&a.props, &a.grass, a.breeze)?, ..Default::default() };
+    let mut coats = crate::trace::Coats { props: Props { covers: covers(scene, &a.cover)?, ..props(&a.props, &a.grass, a.breeze)? }, ..Default::default() };
     for d in &a.decals {
         let (at, facing) = match d.facing {
             Some(f) => (Vec3::from(d.at), Vec3::from(f).try_normalize().context("a decal's facing is which way it faces, not nothing")?),
@@ -1103,6 +1128,13 @@ pub fn catalog() -> Value {
             "tall": number("how long it is: 1 is an ordinary lawn's"),
             "plants": number("small plants among it, 0 (none, if not said) to 1 (a meadow)"),
         } } },
+        "cover": { "type": "array", "description": "grass or planting over surfaces of the model, whatever their outline, up and down slopes: each goes over the surface at a place, and what joins on to it and is of the same material", "items": { "type": "object", "required": ["at"], "properties": {
+            "at": place("a place on the surface"),
+            "mix": { "type": "string", "enum": ["lawn", "meadow", "groundcover", "forest"], "description": "lawn if not said" },
+            "thick": number("0 (hardly any) to 1 (if not said)"),
+            "tall": number("how tall it is: 1 is as it usually is"),
+            "seed": { "type": "integer", "minimum": 0, "description": "another number, another arrangement" },
+        } } },
         "breeze": number("in a film: how much plants and grass move, 0 (not at all, if not said) to 1"),
         "light_groups": { "type": "array", "description": "lights set together (a light mix): each group dials all its lights up, down, or to one colour, on top of how each is set", "items": { "type": "object", "required": ["name", "lights"], "properties": {
             "name": { "type": "string" },
@@ -1238,7 +1270,7 @@ mod tests {
         vec![
             json!({ "cmd": "open_model", "model": "scene/room.sketchcraft" }),
             json!({ "cmd": "scene_info", "model": "scene/room.sketchcraft" }),
-            json!({ "cmd": "render_picture", "model": "m.sketchcraft", "view": "Sofa", "materials": [{ "name": "fabric", "ready": "Walnut", "colour": "#ff8800" }], "eye": [1, 2, 3], "blur": 40, "focus": 2.5, "size": [64, 36], "samples": 1, "time": "dusk", "sky": "sky.hdr", "sky_turn": 90, "sky_behind": 0.5, "lights": [{ "name": "Lamp", "on": false }], "date": "2026-06-21", "clock": "15:30", "image": true }),
+            json!({ "cmd": "render_picture", "model": "m.sketchcraft", "view": "Sofa", "materials": [{ "name": "fabric", "ready": "Walnut", "colour": "#ff8800" }], "eye": [1, 2, 3], "blur": 40, "focus": 2.5, "size": [64, 36], "samples": 1, "time": "dusk", "cover": [{ "at": [1, 2, 0], "mix": "forest", "seed": 3 }], "sky": "sky.hdr", "sky_turn": 90, "sky_behind": 0.5, "lights": [{ "name": "Lamp", "on": false }], "date": "2026-06-21", "clock": "15:30", "image": true }),
             json!({ "cmd": "make_film", "model": "m.sketchcraft", "save_to": "f.mp4", "seconds": 2, "move": "push-in", "ease": "soft", "fps": 30, "camera_points": [{ "at": 0 }] }),
             json!({ "cmd": "make_walkthrough", "model": "m.sketchcraft", "save_to": "w.html", "views": ["all", "Sofa"], "places": [{ "eye": [1, 2, 1.6], "name": "Hall" }], "height": 512, "samples": 4, "time": "dusk" }),
             json!({ "cmd": "film_status" }),

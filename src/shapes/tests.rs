@@ -215,3 +215,14 @@ fn report_sizes_and_times() {
         println!("walking broad {phase:<8} {:>7} triangles {:>6.0} ms", s.tris.len(), t.elapsed().as_secs_f64() * 1000.0);
     }
 }
+
+#[test]
+fn the_parts_of_a_tile_make_up_the_whole() {
+    use super::{grass_part, groundcover_part, litter_part, TILE_PARTS};
+    let kinds: [fn(Option<u32>) -> super::Shape; 4] = [|p| grass_part(2, p), |p| grass_part(7, p), |p| groundcover_part(0, p), |p| litter_part(1, p)];
+    for make in kinds {
+        let whole = make(None).tris.len();
+        assert!(whole > 1000 && whole < 40_000, "{whole}");
+        assert_eq!((0..TILE_PARTS * TILE_PARTS).map(|p| make(Some(p)).tris.len()).sum::<usize>(), whole);
+    }
+}
