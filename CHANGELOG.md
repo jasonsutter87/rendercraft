@@ -13,6 +13,7 @@
 - **Pines and hedges**, on the **Props** page: an old pine with a bare trunk, a young one, and a clipped hedge. **Plant along a path**: click the places a row goes past, and choose what's in it, how far apart, how uneven, and how much the plants differ in turn and size. Each stands on the ground under it, and a hedge follows a slope from end to end. In the commands, `rows`. (#86)
 - **Hills and mountains** round the model, on the **Props** page: a hill, a ridge, a mountain, a volcano or a crater, or your own height map from a greyscale picture. Set the turn, width, height and how softly the edge meets the ground; the steep parts are rock, and the rest grass or bare earth. Props, rows of trees and planting stand on them, and go along when you change them. In the commands, `terrain`. (#87)
 - **A library** of everything you can put in a scene, with a picture of each: skies, plants, planting, terrain, people, furniture and materials. Open it with **Browse the library…** on the Props and Materials pages, or **View › Library…** (⌘L, or Ctrl+L). Type a few letters, press Enter or click one, then click in the picture where it goes. (#88)
+- **A list of what's in the scene**, on the **Props** page: every prop, row, covered surface, lawn, hill and light you've added, with a search box. Pick one to set it, type its exact position, turn and size, hide it for now, duplicate it or remove it. (#89)
 
 ## 0.3.2
 

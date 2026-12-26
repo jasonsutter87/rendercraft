@@ -94,6 +94,9 @@ pub struct Cover {
     /// another number, another arrangement
     #[serde(default)]
     pub seed: u32,
+    /// not drawn, for now
+    #[serde(default)]
+    pub hidden: bool,
 }
 
 fn one() -> f32 {
@@ -196,7 +199,7 @@ impl Field {
 
 impl Cover {
     pub fn new(at: Vec3, mix: Mix) -> Cover {
-        Cover { at, mix, thick: 1.0, tall: 1.0, seed: 0 }
+        Cover { at, mix, thick: 1.0, tall: 1.0, seed: 0, hidden: false }
     }
 
     pub fn sane(&self) -> bool {
@@ -216,7 +219,7 @@ impl Cover {
 
     /// All that grows on it.
     pub fn copies(&self, s: &Scene, lands: &[Copy]) -> Vec<Copy> {
-        let Some(f) = Field::at(s, lands, self.at) else { return vec![] };
+        let Some(f) = Field::at(s, lands, self.at).filter(|_| !self.hidden) else { return vec![] };
         let size = f.hi - f.lo;
         let across = (size.x * size.y / MOST_TILES).sqrt().max(1.0);
         let n = (size / across).ceil().max(Vec2::ONE);
@@ -270,7 +273,7 @@ impl Cover {
 
     /// What's drawn for it in the sketch: the surface itself, green, and just above where it was.
     pub fn stand_in(&self, s: &Scene, lands: &[Copy]) -> Vec<([Vec3; 3], [f32; 3])> {
-        Field::at(s, lands, self.at).map_or(vec![], |f| f.tris.iter().map(|t| (t.map(|p| p + Vec3::Z * 0.01), self.mix.green())).collect())
+        Field::at(s, lands, self.at).filter(|_| !self.hidden).map_or(vec![], |f| f.tris.iter().map(|t| (t.map(|p| p + Vec3::Z * 0.01), self.mix.green())).collect())
     }
 }
 

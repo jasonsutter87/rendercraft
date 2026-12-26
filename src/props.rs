@@ -40,6 +40,9 @@ pub struct Prop {
     /// how fast (metres a second)
     #[serde(default = "pace")]
     pub pace: f32,
+    /// not drawn, for now
+    #[serde(default)]
+    pub hidden: bool,
 }
 
 /// An easy walk, and how slow and how fast one can be.
@@ -70,6 +73,9 @@ pub struct Lawn {
     /// small plants among it, 0 (none) to 1 (a meadow)
     #[serde(default)]
     pub plants: f32,
+    /// not drawn, for now
+    #[serde(default)]
+    pub hidden: bool,
 }
 
 /// All of it.
@@ -149,6 +155,9 @@ impl Props {
 
     /// One of the things, as it is now.
     fn thing(&self, p: &Prop) -> Option<Copy> {
+        if p.hidden {
+            return None;
+        }
         let mut c = Copy { shape: shape(&p.kind)?, at: p.stands(), tint: Vec3::ONE };
         let Some(t) = self.now else { return Some(c) };
         if p.walks() {
@@ -204,7 +213,7 @@ impl Props {
     /// the model that's covered, in this scene).
     pub fn stand_ins(&self, s: Option<&Scene>) -> Vec<([Vec3; 3], [f32; 3])> {
         let mut out = vec![];
-        for p in &self.set {
+        for p in self.set.iter().filter(|p| !p.hidden) {
             if out.len() > MOST_STAND_INS {
                 break;
             }
@@ -212,7 +221,7 @@ impl Props {
             let at = self.now.filter(|_| p.walks()).map_or_else(|| p.stands(), |t| p.walked(t).0);
             out.extend(m.rough.iter().map(|(t, c)| (t.map(|v| at.transform_point3(v)), *c)));
         }
-        for l in &self.lawns {
+        for l in self.lawns.iter().filter(|l| !l.hidden) {
             let (lo, hi) = (l.from.min(l.to), l.from.max(l.to));
             // (above the ground, and under any floor)
             let p = |x: f32, y: f32| Vec3::new(x, y, lo.z - 0.001);
@@ -239,7 +248,7 @@ const MOST_STAND_INS: usize = 600_000;
 
 impl Prop {
     pub fn new(kind: &str, at: Vec3) -> Prop {
-        Prop { kind: kind.into(), at, turn: 0.0, scale: 1.0, walk: vec![], pace: pace() }
+        Prop { kind: kind.into(), at, turn: 0.0, scale: 1.0, walk: vec![], pace: pace(), hidden: false }
     }
 
     fn entry(&self) -> Option<&'static shapes::Entry> {
@@ -319,14 +328,14 @@ pub fn chance(x: i32, y: i32, which: u32) -> f32 {
 
 impl Lawn {
     pub fn new(a: Vec3, b: Vec3) -> Lawn {
-        Lawn { from: a.min(b), to: a.max(b).with_z(a.z.min(b.z)), thick: 1.0, tall: 1.0, plants: 0.0 }
+        Lawn { from: a.min(b), to: a.max(b).with_z(a.z.min(b.z)), thick: 1.0, tall: 1.0, plants: 0.0, hidden: false }
     }
 
     /// The tiles of it. None where something of the model stands: grass doesn't come up through a floor.
     fn copies(&self, s: &Scene) -> Vec<Copy> {
         let (lo, hi) = (self.from.min(self.to), self.from.max(self.to));
         let size = (hi - lo).truncate();
-        if size.min_element() < 0.05 {
+        if self.hidden || size.min_element() < 0.05 {
             return vec![];
         }
         // (whole tiles, squeezed a little to end where the lawn does; a very big one gets bigger tiles)

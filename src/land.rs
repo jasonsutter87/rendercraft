@@ -105,6 +105,9 @@ pub struct Land {
     /// another number, another one of its kind
     #[serde(default)]
     pub seed: u32,
+    /// not drawn, for now
+    #[serde(default)]
+    pub hidden: bool,
 }
 
 fn half() -> f32 {
@@ -114,16 +117,18 @@ fn half() -> f32 {
 impl Land {
     pub fn new(form: Form, at: Vec3) -> Land {
         let (wide, tall) = form.usual();
-        Land { form, at, turn: 0.0, wide, tall, soft: half(), earth: false, seed: 0 }
+        Land { form, at, turn: 0.0, wide, tall, soft: half(), earth: false, seed: 0, hidden: false }
     }
 
     pub fn sane(&self) -> bool {
-        self.at.to_array().into_iter().all(usual) && usual(self.turn) && WIDTHS.contains(&self.wide) && HEIGHTS.contains(&self.tall) && (0.0..=1.0).contains(&self.soft)
+        // (a file on another computer isn't even looked for: on Windows that says who you are)
+        let near = !matches!(&self.form, Form::Map(p) if safe::here(p).is_err());
+        near && self.at.to_array().into_iter().all(usual) && usual(self.turn) && WIDTHS.contains(&self.wide) && HEIGHTS.contains(&self.tall) && (0.0..=1.0).contains(&self.soft)
     }
 
     /// Would the same shape do for both?
     fn alike(&self, o: &Land) -> bool {
-        Land { at: o.at, turn: o.turn, ..self.clone() } == *o
+        Land { at: o.at, turn: o.turn, hidden: o.hidden, ..self.clone() } == *o
     }
 
     fn make(&self) -> Option<Made> {
@@ -180,7 +185,7 @@ pub fn each(all: &[Land]) -> Vec<(usize, Copy)> {
     if all.is_empty() {
         return vec![];
     }
-    all.iter().zip(made(all)).enumerate().filter_map(|(i, (l, m))| Some((i, Copy { shape: m?.whole, at: l.stands(), tint: Vec3::ONE }))).collect()
+    all.iter().zip(made(all)).enumerate().filter(|(_, (l, _))| !l.hidden).filter_map(|(i, (l, m))| Some((i, Copy { shape: m?.whole, at: l.stands(), tint: Vec3::ONE }))).collect()
 }
 
 pub fn copies(all: &[Land]) -> Vec<Copy> {
@@ -196,7 +201,7 @@ pub fn stand_ins(all: &[Land]) -> Vec<([Vec3; 3], [f32; 3])> {
         let at = l.stands();
         m.map_or(vec![], |m| m.rough.iter().map(|(t, c)| (t.map(|p| at.transform_point3(p)), *c)).collect())
     };
-    all.iter().zip(made(all)).flat_map(one).collect()
+    all.iter().zip(made(all)).filter(|(l, _)| !l.hidden).flat_map(one).collect()
 }
 
 /// How high the highest of them is at a place, if any is there.
@@ -320,6 +325,7 @@ mod tests {
         assert!(height(&all, Vec2::new(-100.0, 100.0)).is_none() && height(&all, Vec2::new(100.0, -100.0)).is_none());
         std::fs::write(&at, b"no picture").unwrap();
         assert!(Form::Map(at).check().is_err() && Form::Map(dir.join("none.png")).check().is_err() && Form::Map(dir.clone()).check().is_err());
+        assert!(!Land::new(Form::Map(r"\\there\share\a.png".into()), Vec3::ZERO).sane());
         assert!(copies(&[Land::new(Form::Map(dir.join("none.png")), Vec3::ZERO)]).is_empty());
         std::fs::remove_dir_all(dir).unwrap();
     }

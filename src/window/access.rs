@@ -48,7 +48,7 @@ fn everything_that_can_be_used_has_a_name() {
     };
     app.coats.props.set.push(crate::props::Prop::new("sofa", Vec3::ONE));
     app.coats.props.lawns.push(crate::props::Lawn::new(Vec3::ZERO, Vec3::ONE));
-    app.prop = Some(0);
+    app.prop = Some(scene_list::Held::Prop(0));
     app.coats.props.covers.push(crate::cover::Cover::new(Vec3::ZERO, crate::cover::Mix::Lawn));
     app.coats.props.rows.push(crate::rows::Row::new(&["hedge"]));
     app.coats.props.lands.push(crate::land::Land::new(crate::land::Form::Hill, Vec3::X * 90.0));
@@ -135,7 +135,7 @@ fn a_prop_is_put_down_picked_and_dragged() {
     app.camera.target = from + way * 1.5 - Vec3::Z * from.z.max(0.5);
     app.prop_click = props::PropClick::New("sofa");
     look(&mut app, press(Key::Enter, Modifiers::NONE));
-    assert!(app.coats.props.set.len() == 1 && app.prop == Some(0) && app.prop_click == props::PropClick::Pick, "{:?}", app.coats.props);
+    assert!(app.coats.props.set.len() == 1 && app.prop == Some(scene_list::Held::Prop(0)) && app.prop_click == props::PropClick::Pick, "{:?}", app.coats.props);
     let first = app.coats.props.set[0].clone();
     assert!(first.at.is_finite() && first.at.z < from.z);
     // dragged with the mouse, it moves and the camera doesn't
@@ -250,6 +250,78 @@ fn anything_in_the_library_is_found_and_put_down_from_the_keyboard() {
     assert!(!app.shelf.open);
 }
 
+/// One tree among fifty: found by typing, picked, hidden, moved, made another of and taken away, all from the list.
+#[test]
+fn one_among_many_is_found_hidden_and_moved_from_the_list() {
+    use scene_list::Held;
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    app.coats.props.set = (0..50).map(|i| crate::props::Prop::new("tree-pine", Vec3::X * i as f32 * 3.0)).collect();
+    app.tab = 3;
+    let page = |app: &mut App, e: Vec<Event>| show(&ctx, e, |ui| app.props_page(ui));
+    // presses the one that's called this, as a screen reader does
+    let press_on = |app: &mut App, name: &str| {
+        let nodes = page(app, vec![]);
+        let id = nodes.iter().find(|(_, n)| n.label() == Some(name)).unwrap_or_else(|| panic!("no {name}")).0;
+        page(app, vec![Event::AccessKitActionRequest(accesskit::ActionRequest { action: accesskit::Action::Click, target_tree: accesskit::TreeId::ROOT, target_node: id, data: None })]);
+        page(app, vec![]);
+    };
+    app.scene_find = "pine 37".into();
+    let nodes = page(&mut app, vec![]);
+    assert!(nodes.iter().filter(|(_, n)| n.label().is_some_and(|l| l.starts_with("Hide "))).count() == 1);
+    press_on(&mut app, "Pine 37");
+    assert!(app.prop == Some(Held::Prop(36)));
+    press_on(&mut app, "Hide Pine 37");
+    assert!(app.coats.props.set[36].hidden && app.coats.props.copies(app.seen().unwrap()).len() == 49);
+    press_on(&mut app, "Show Pine 37");
+    assert!(app.coats.props.copies(app.seen().unwrap()).len() == 50);
+    // its place is there to be typed
+    let nodes = page(&mut app, vec![]);
+    assert!(["x", "y", "z", "Turn", "Size"].iter().all(|l| nodes.iter().any(|(_, n)| n.role() == Role::SpinButton && n.label() == Some(l))));
+    press_on(&mut app, "Duplicate");
+    assert!(app.coats.props.set.len() == 51 && app.prop == Some(Held::Prop(50)) && app.coats.props.set[50].at.x == 109.0);
+    app.scene_find.clear();
+    press_on(&mut app, "Remove");
+    assert!(app.coats.props.set.len() == 50 && app.prop.is_none());
+}
+
+#[test]
+fn every_kind_of_thing_in_the_list_is_hidden_doubled_and_removed() {
+    use scene_list::Held;
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    let p = &mut app.coats.props;
+    p.set.push(crate::props::Prop::new("sofa", Vec3::ONE));
+    p.rows.push(crate::rows::Row { path: vec![Vec3::ZERO, Vec3::X * 4.0], ..crate::rows::Row::new(&["hedge"]) });
+    p.lawns.push(crate::props::Lawn::new(Vec3::new(50.0, 50.0, 0.0), Vec3::new(60.0, 60.0, 0.0)));
+    p.lands.push(crate::land::Land::new(crate::land::Form::Hill, Vec3::X * 200.0));
+    app.add_own(crate::trace::Own::new(Vec3::ONE, Default::default()));
+    let kinds = [Held::Prop(0), Held::Row(0), Held::Lawn(0), Held::Land(0), Held::Lamp(0)];
+    assert!(app.all_held().iter().map(|h| h.0).eq(kinds));
+    let drawn = |app: &App| app.coats.props.copies(app.seen().unwrap()).len();
+    for h in kinds {
+        app.prop = Some(h);
+        app.tab = 3;
+        for (_, n) in show(&ctx, vec![], |ui| app.props_page(ui)) {
+            if matches!(n.role(), Role::Button | Role::CheckBox | Role::Slider | Role::SpinButton | Role::TextInput) {
+                assert!(n.label().is_some_and(|l| !l.trim().is_empty()) || !n.labelled_by().is_empty(), "{h:?}: {n:?}");
+            }
+        }
+        let before = drawn(&app);
+        app.hide(h, true);
+        assert!(if h == Held::Lamp(0) { !app.dials.own[0].dial.on } else { drawn(&app) < before }, "{h:?} isn't hidden");
+        app.hide(h, false);
+        assert_eq!(drawn(&app), before);
+        app.duplicate(h);
+        assert!(app.all_held().len() == 6 && app.prop != Some(h) && app.setup().coats.props.sane());
+        let new = app.prop.unwrap();
+        app.remove_held(new);
+        assert!(app.all_held().len() == 5 && app.prop.is_none());
+    }
+    kinds.into_iter().for_each(|h| app.remove_held(h));
+    assert!(app.all_held().is_empty() && app.coats.props == crate::props::Props::default());
+}
+
 #[test]
 fn a_surface_is_covered_with_a_click_and_a_wall_is_not() {
     let ctx = egui::Context::default();
@@ -321,10 +393,17 @@ fn pages_to_look_at() {
     app.coats.props.set.push(crate::props::Prop::new("tree-pine", Vec3::X * 9.0));
     app.coats.props.lands.push(crate::land::Land::new(crate::land::Form::Mountain, Vec3::Y * 900.0));
     app.coats.props.rows.push(crate::rows::Row { path: vec![Vec3::X * 5.0, Vec3::X * 9.0], ..crate::rows::Row::new(&["hedge"]) });
+    app.coats.props.set.extend((1..8).map(|i| crate::props::Prop::new("tree-birch", Vec3::Y * i as f32)));
+    app.coats.props.set[3].hidden = true;
+    app.prop = Some(scene_list::Held::Prop(2));
     app.tab = 3;
     paint::painted(&ctx, egui::vec2(330.0, 1900.0), 1.0, |ui| {
         egui::CentralPanel::default().show(ui, |ui| app.props_page(ui));
     }).save(dir.join("props.png")).unwrap();
+    // (each painting has to be given all the textures: a new one)
+    let ctx = egui::Context::default();
+    let mut app = self::app(&ctx);
+    ctx.set_theme(egui::Theme::Light);
     app.open_library();
     paint::painted(&ctx, egui::vec2(1100.0, 800.0), 1.0, |ui| app.library_window(ui.ctx())).save(dir.join("library.png")).unwrap();
 }
