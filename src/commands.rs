@@ -1193,8 +1193,8 @@ pub fn catalog() -> Value {
             "colour": { "type": "string", "description": "all of them this colour, \"#rrggbb\"" },
         } } },
     });
-    let model = json!({ "model": { "type": "string", "description": "the model's file (.sketchcraft, .skp, .fbx or .obj), best as a whole path" } });
-    let model_or_open = json!({ "model": { "type": "string", "description": "the model's file (.sketchcraft, .skp, .fbx or .obj), best as a whole path; if not said, the one opened last" } });
+    let model = json!({ "model": { "type": "string", "description": "the model's file (.sketchcraft, .skp, .fbx, .obj, .glb, .gltf or .dxf), best as a whole path" } });
+    let model_or_open = json!({ "model": { "type": "string", "description": "the model's file (.sketchcraft, .skp, .fbx, .obj, .glb, .gltf or .dxf), best as a whole path; if not said, the one opened last" } });
     let real = json!({
         "date": { "type": "string", "description": "for the real sun at the place the model says it is (open_model says if it does): the day, like 2026-06-21 (today if not said). sun said outright wins over it" },
         "clock": { "type": "string", "description": "the time of day for the real sun, like 15:30 (13:00 if not said); a model with no place has no real sun" },

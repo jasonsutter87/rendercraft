@@ -10,7 +10,7 @@
 Nobody set up that picture. RenderCraft saw a sofa, a wooden table and two lamps, gave each one the right material, found
 where the sun would come in, and set the brightness. It took about a minute on an M1 Mac.
 
-It's one app, and you don't need SketchCraft, SketchUp or Blender to use it. It opens `.sketchcraft`, `.skp`, `.fbx` and `.obj` files.
+It's one app, and you don't need SketchCraft, SketchUp or Blender to use it. It opens `.sketchcraft`, `.skp`, `.fbx`, `.obj`, `.glb`, `.gltf` and `.dxf` files.
 
 ## What you can do with it
 

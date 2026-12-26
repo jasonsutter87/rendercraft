@@ -166,7 +166,9 @@ pub fn kind_of(material: &str, props: Option<&Material>, color: [f32; 3], names:
         }
     }
     let (rough, metal) = (props.and_then(|m| m.roughness), props.and_then(|m| m.metalness));
-    if metal.is_some_and(|m| m >= 0.5) {
+    // (with a picture of where it's metal, the number alone doesn't say)
+    let by_picture = props.and_then(|m| m.maps.as_ref()).is_some_and(|m| m.metalness.is_some());
+    if metal.is_some_and(|m| m >= 0.5) && !by_picture {
         return if rough.is_some_and(|r| r < 0.25) { Chrome } else { Metal };
     }
     match names.iter().rev().find_map(|n| part(n)) {

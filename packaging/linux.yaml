@@ -7,7 +7,7 @@ section: graphics
 maintainer: Jason Sutter <jasonsutter87@users.noreply.github.com>
 description: |
   Realistic pictures from SketchCraft models
-  Opens .sketchcraft, .skp, .fbx and .obj models and makes realistic pictures and films of them.
+  Opens .sketchcraft, .skp, .fbx, .obj, .glb, .gltf and .dxf models and makes realistic pictures and films of them.
 vendor: RenderCraft
 homepage: https://tryrendercraft.com/
 license: MIT
