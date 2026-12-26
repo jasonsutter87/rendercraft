@@ -5,6 +5,7 @@
 use crate::film::{self, Film, MOVES};
 use crate::props::{Lawn, Prop, Props, SIZES};
 use crate::cover::{Cover, Mix};
+use crate::rows::Row;
 use crate::setup::Setup;
 use crate::studio::{self, Stage, Take};
 use crate::trace::{Camera, Card, Coat, Dial, Dials, Own, Scene, MOST_OWN, READY};
@@ -148,6 +149,41 @@ struct CoverArg {
     seed: u32,
 }
 
+/// Plants along a path.
+#[derive(Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+struct RowArg {
+    path: Vec<[f32; 3]>,
+    kinds: Vec<String>,
+    spacing: Option<f32>,
+    uneven: Option<f32>,
+    aside: Option<f32>,
+    turned: Option<f32>,
+    size: Option<f32>,
+    sizes: Option<f32>,
+    #[serde(default)]
+    seed: u32,
+}
+
+fn rows(all: &[RowArg]) -> Result<Vec<Row>> {
+    use crate::rows::{grows, ASIDE, MOST_PLACES, MOST_ROWS, SPACINGS};
+    ensure!(all.len() <= MOST_ROWS, "not more than {MOST_ROWS} rows of plants");
+    all.iter().map(|r| {
+        ensure!(r.path.iter().flatten().chain([&r.spacing, &r.uneven, &r.aside, &r.turned, &r.size, &r.sizes].into_iter().flatten()).all(|v| v.is_finite()), "a row's numbers have to be numbers");
+        ensure!((2..=MOST_PLACES).contains(&r.path.len()), "a row's path has 2 to {MOST_PLACES} places");
+        let plants = || names(crate::shapes::LIBRARY.iter().map(|e| e.id).filter(|k| grows(k)));
+        ensure!(!r.kinds.is_empty(), "a row has to say its kinds; there is: {}", plants());
+        if let Some(k) = r.kinds.iter().find(|k| !grows(k)) {
+            bail!("\"{k}\" can't be planted in a row; these can: {}", plants());
+        }
+        let usual = Row::new(&[]);
+        let of = |v: Option<f32>, usual: f32, most: std::ops::RangeInclusive<f32>| v.unwrap_or(usual).clamp(*most.start(), *most.end());
+        let row = Row { path: r.path.iter().map(|p| Vec3::from(*p)).collect(), kinds: r.kinds.clone(), spacing: of(r.spacing, usual.spacing, SPACINGS), uneven: of(r.uneven, usual.uneven, 0.0..=1.0), aside: of(r.aside, usual.aside, ASIDE), turned: of(r.turned, usual.turned, 0.0..=1.0), size: of(r.size, usual.size, SIZES), sizes: of(r.sizes, usual.sizes, 0.0..=1.0), seed: r.seed };
+        ensure!(row.sane(), "a row of plants is too far away");
+        Ok(row)
+    }).collect()
+}
+
 fn covers(s: &Scene, all: &[CoverArg]) -> Result<Vec<Cover>> {
     ensure!(all.len() <= crate::cover::MOST_COVERS, "not more than {} surfaces can be covered", crate::cover::MOST_COVERS);
     all.iter().map(|c| {
@@ -247,6 +283,7 @@ struct LightArgs {
     materials: Vec<MaterialArg>,
     props: Vec<PropArg>,
     cover: Vec<CoverArg>,
+    rows: Vec<RowArg>,
     grass: Vec<GrassArg>,
     breeze: f32,
     /// what's behind the model where the sky would be: "sky", "clear", "#rrggbb" or a picture's file
@@ -512,7 +549,7 @@ fn setup(stage: &Stage, camera: &Camera, ceiling: bool, a: &LightArgs, real: Opt
         });
     }
     ensure!(a.decals.len() <= crate::trace::MOST_DECALS, "not more than {} decals", crate::trace::MOST_DECALS);
-    let mut coats = crate::trace::Coats { props: Props { covers: covers(scene, &a.cover)?, ..props(&a.props, &a.grass, a.breeze)? }, ..Default::default() };
+    let mut coats = crate::trace::Coats { props: Props { covers: covers(scene, &a.cover)?, rows: rows(&a.rows)?, ..props(&a.props, &a.grass, a.breeze)? }, ..Default::default() };
     for d in &a.decals {
         let (at, facing) = match d.facing {
             Some(f) => (Vec3::from(d.at), Vec3::from(f).try_normalize().context("a decal's facing is which way it faces, not nothing")?),
@@ -1135,6 +1172,17 @@ pub fn catalog() -> Value {
             "tall": number("how tall it is: 1 is as it usually is"),
             "seed": { "type": "integer", "minimum": 0, "description": "another number, another arrangement" },
         } } },
+        "rows": { "type": "array", "description": "plants along paths: rows of trees, or a hedge (which goes from end to end, whatever the spacing). Each stands on the ground under it", "items": { "type": "object", "required": ["path", "kinds"], "properties": {
+            "path": { "type": "array", "minItems": 2, "items": place("a place on the path"), "description": "from one place to the next" },
+            "kinds": { "type": "array", "items": { "type": "string", "enum": crate::shapes::LIBRARY.iter().map(|e| e.id).filter(|k| crate::rows::grows(k)).collect::<Vec<_>>() }, "description": "which plants, mixed by chance (one said twice is twice as likely)" },
+            "spacing": number("metres from one to the next, more or less (4 if not said)"),
+            "uneven": number("how much that differs, 0 to 1 (0.5 if not said)"),
+            "aside": number("how far to the side of the path they may be, metres (0.8 if not said)"),
+            "turned": number("0 (all the same way round) to 1 (any way, if not said)"),
+            "size": number("1 is life size (0.1 to 10)"),
+            "sizes": number("how much their sizes differ, 0 to 1 (0.3 if not said)"),
+            "seed": { "type": "integer", "minimum": 0, "description": "another number, another arrangement" },
+        } } },
         "breeze": number("in a film: how much plants and grass move, 0 (not at all, if not said) to 1"),
         "light_groups": { "type": "array", "description": "lights set together (a light mix): each group dials all its lights up, down, or to one colour, on top of how each is set", "items": { "type": "object", "required": ["name", "lights"], "properties": {
             "name": { "type": "string" },
@@ -1270,7 +1318,7 @@ mod tests {
         vec![
             json!({ "cmd": "open_model", "model": "scene/room.sketchcraft" }),
             json!({ "cmd": "scene_info", "model": "scene/room.sketchcraft" }),
-            json!({ "cmd": "render_picture", "model": "m.sketchcraft", "view": "Sofa", "materials": [{ "name": "fabric", "ready": "Walnut", "colour": "#ff8800" }], "eye": [1, 2, 3], "blur": 40, "focus": 2.5, "size": [64, 36], "samples": 1, "time": "dusk", "cover": [{ "at": [1, 2, 0], "mix": "forest", "seed": 3 }], "sky": "sky.hdr", "sky_turn": 90, "sky_behind": 0.5, "lights": [{ "name": "Lamp", "on": false }], "date": "2026-06-21", "clock": "15:30", "image": true }),
+            json!({ "cmd": "render_picture", "model": "m.sketchcraft", "view": "Sofa", "materials": [{ "name": "fabric", "ready": "Walnut", "colour": "#ff8800" }], "eye": [1, 2, 3], "blur": 40, "focus": 2.5, "size": [64, 36], "samples": 1, "time": "dusk", "cover": [{ "at": [1, 2, 0], "mix": "forest", "seed": 3 }], "rows": [{ "path": [[0, 0, 0], [9, 0, 0]], "kinds": ["tree-pine"], "spacing": 3 }], "sky": "sky.hdr", "sky_turn": 90, "sky_behind": 0.5, "lights": [{ "name": "Lamp", "on": false }], "date": "2026-06-21", "clock": "15:30", "image": true }),
             json!({ "cmd": "make_film", "model": "m.sketchcraft", "save_to": "f.mp4", "seconds": 2, "move": "push-in", "ease": "soft", "fps": 30, "camera_points": [{ "at": 0 }] }),
             json!({ "cmd": "make_walkthrough", "model": "m.sketchcraft", "save_to": "w.html", "views": ["all", "Sofa"], "places": [{ "eye": [1, 2, 1.6], "name": "Hall" }], "height": 512, "samples": 4, "time": "dusk" }),
             json!({ "cmd": "film_status" }),

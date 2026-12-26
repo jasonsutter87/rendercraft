@@ -21,6 +21,7 @@ mod place;
 mod plugin;
 mod props;
 mod rooms;
+mod rows;
 mod safe;
 mod setup;
 mod skies;
