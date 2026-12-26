@@ -9,7 +9,7 @@ rendercraft model.skp -o day.mp4 --day --move track-right --seconds 8
 
 `rendercraft --help` lists the rest: your own camera, size, sun and brightness. A file that's there already is only written over with `--replace`.
 
-A .sketchcraft model with an embedded HDRI uses that picture for its sky, lighting and reflections.
+A .sketchcraft model with an embedded HDRI uses that picture for its sky, lighting and reflections. `--sky` uses another: a ready-made one by name (`--sky golden`; fetched from polyhaven.com the first time) or a `.hdr` file, up to 8192 x 4096. `--sky-turn 90` turns it.
 The map's rotation and strength come from the model. It replaces the procedural sky and direct sun,
 so the sun angle still affects night exposure but won't add a second light. Lamps work as usual.
 

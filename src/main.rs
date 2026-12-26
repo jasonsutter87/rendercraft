@@ -22,6 +22,7 @@ mod props;
 mod rooms;
 mod safe;
 mod setup;
+mod skies;
 mod shapes;
 mod sketch;
 mod steady;
@@ -89,6 +90,9 @@ rendercraft <model> [options]       draws a picture without one (.sketchcraft, .
   --date 2026-06-21     the real sun, for the place the model says it's at, on that day (today if you only
   --time 15:30          give a time); the time is 13:00 if you only give a date. A model without a place has
                         no real sun: it says so. --sun, if given, is used instead
+  --sky NAME            a photographed sky to light it with, in place of the sun: clear, clouds, overcast, golden, dusk
+                        or night (by Poly Haven; fetched from polyhaven.com the first time), or your own .hdr file
+  --sky-turn 90         turns that sky, in degrees, anticlockwise from above
   --exposure 1          2 is twice as bright as it would be, 0.5 half
   --passes              also save the picture's passes beside it: an OpenEXR of the light before the film
                         curve with depth (Z), normals, colour and material and object ids; and pictures of
@@ -131,6 +135,8 @@ struct Args {
     /// the day and the time of day (hours) for the real sun at the model's place
     date: Option<place::Date>,
     time: Option<f32>,
+    sky: Option<skies::Sky>,
+    sky_turn: f32,
     exposure: f32,
     how: Option<film::Move>,
     day: bool,
@@ -154,7 +160,7 @@ fn numbers<T: std::str::FromStr + Copy + Default, const N: usize>(flag: &str, te
 }
 
 fn args() -> Result<Args> {
-    let mut a = Args { model: PathBuf::new(), out: None, view: None, views: vec![], walkthrough: false, stand: vec![], pano_height: walk::USUAL_HEIGHT, eye: None, target: None, fov: None, backdrop: Default::default(), passes: false, shape: None, cut_above: None, size: studio::DEFAULT_SIZE, print: None, landscape: None, dpi: None, samples: 32, sun: None, date: None, time: None, exposure: 1.0, how: None, day: false, seconds: 5.0, ease: 1.0, fps: film::FRAME_RATES[0], dark: false, bare: false, window: false, follow: false, replace: false, codec: codec::Codec::H264 };
+    let mut a = Args { model: PathBuf::new(), out: None, view: None, views: vec![], walkthrough: false, stand: vec![], pano_height: walk::USUAL_HEIGHT, eye: None, target: None, fov: None, backdrop: Default::default(), passes: false, shape: None, cut_above: None, size: studio::DEFAULT_SIZE, print: None, landscape: None, dpi: None, samples: 32, sun: None, date: None, time: None, sky: None, sky_turn: 0.0, exposure: 1.0, how: None, day: false, seconds: 5.0, ease: 1.0, fps: film::FRAME_RATES[0], dark: false, bare: false, window: false, follow: false, replace: false, codec: codec::Codec::H264 };
     let mut given = std::env::args().skip(1);
     while let Some(arg) = given.next() {
         let mut value = || given.next().with_context(|| format!("{arg} needs a value"));
@@ -183,6 +189,8 @@ fn args() -> Result<Args> {
             "--sun" => a.sun = Some(numbers(&arg, &value()?)?),
             "--date" => a.date = Some(place::Date::parse(&value()?).map_err(anyhow::Error::msg)?),
             "--time" => a.time = Some(place::parse_time(&value()?).map_err(anyhow::Error::msg)?),
+            "--sky" => a.sky = Some(skies::Sky::new(skies::said(&value()?))),
+            "--sky-turn" => a.sky_turn = numbers::<_, 1>(&arg, &value()?)?[0],
             "--exposure" => a.exposure = numbers::<_, 1>(&arg, &value()?)?[0],
             "--move" => {
                 let name = value()?;
@@ -210,6 +218,10 @@ fn args() -> Result<Args> {
             _ if arg.starts_with('-') => bail!("there is no {arg}\n\n{HELP}"),
             _ => a.model = arg.into(),
         }
+    }
+    if let Some(s) = &mut a.sky {
+        s.turn = a.sky_turn;
+        ensure!(s.sane(), "--sky-turn is a number of degrees, and --sky a file on this computer");
     }
     Ok(a)
 }
@@ -248,6 +260,11 @@ fn real_sun(a: &Args, location: Option<place::Spot>) -> Result<Option<[f32; 2]>>
     Ok(Some(at))
 }
 
+/// Makes sure the sky that was asked for is here, before the work.
+fn get_sky(a: &Args) -> Result<()> {
+    a.sky.as_ref().map_or(Ok(()), |s| s.from.get())
+}
+
 /// Where the sun goes: as said, or somewhere good for this view.
 fn sun_for(a: &Args, scene: &trace::Scene, camera: &trace::Camera) -> [f32; 2] {
     a.sun.unwrap_or_else(|| {
@@ -261,7 +278,10 @@ fn sun_for(a: &Args, scene: &trace::Scene, camera: &trace::Camera) -> [f32; 2] {
 /// One picture, from `camera`, to `out`, with the sun where it's put.
 fn still(card: &Card, stage: &Stage, a: &Args, camera: &trace::Camera, [direction, height]: [f32; 2], out: &Path) -> Result<()> {
     let up = stage.seen(camera, !a.bare).1;
-    let light = Light { lamps: !a.dark, behind: !a.backdrop.is_sky(), ..sun::light(direction, height) };
+    let mut light = Light { lamps: !a.dark, behind: !a.backdrop.is_sky(), ..sun::light(direction, height) };
+    if let Some(s) = &a.sky {
+        s.over(&mut light);
+    }
     let t = Instant::now();
     let by = studio::meter(card, up, camera, &light, a.size)?;
     let mut job = card.start(up, camera, &light, &studio::shot(a.size, by.exposure))?;
@@ -301,6 +321,7 @@ fn walk_through(mut a: Args) -> Result<()> {
     let out = a.out.clone().unwrap_or_else(|| a.model.with_file_name(format!("{}-walkthrough.html", a.model.file_stem().unwrap_or_default().to_string_lossy())));
     may_write(&out, &["html"], a.replace)?;
     let t = Instant::now();
+    get_sky(&a)?;
     let card = Card::open()?;
     let stage = Stage::open(&card, &a.model, None)?;
     println!("{} triangles on {}, ready in {:.1} s", stage.scene.bvh.tris.len(), card.name, t.elapsed().as_secs_f32());
@@ -309,7 +330,7 @@ fn walk_through(mut a: Args) -> Result<()> {
     let places = walkthrough::choose(&stage.views, &views::load(&a.model), &a.views, &stands)?;
     let first = places.first().map(|p| p.1.clone()).context("a walkthrough needs places")?;
     let [direction, height] = sun_for(&a, stage.seen(&first, !a.bare).0, &first);
-    let setup = setup::Setup { sun: [direction, height], brighter: a.exposure.log2(), lamps: !a.dark, ..Default::default() };
+    let setup = setup::Setup { sun: [direction, height], brighter: a.exposure.log2(), lamps: !a.dark, sky: a.sky.clone(), ..Default::default() };
     let walk = walkthrough::Walk { name: a.model.file_stem().unwrap_or_default().to_string_lossy().into_owned(), places, setup, ceiling: !a.bare, height: a.pano_height, samples: a.samples.max(1), to: out, replace: a.replace };
     walk.check()?;
     println!("{} places: {}", walk.places.len(), walk.places.iter().map(|p| p.0.as_str()).collect::<Vec<_>>().join(", "));
@@ -333,6 +354,7 @@ fn draw(mut a: Args) -> Result<()> {
         may_write(&out, if filmed { &["mp4", "gif"] } else { &["png", "jpg", "jpeg"] }, a.replace)?;
     }
     let t = Instant::now();
+    get_sky(&a)?;
     let card = Card::open()?;
     let stage = Stage::open(&card, &a.model, a.eye)?;
     println!("{} triangles on {}, ready in {:.1} s", stage.scene.bvh.tris.len(), card.name, t.elapsed().as_secs_f32());
@@ -356,7 +378,7 @@ fn draw(mut a: Args) -> Result<()> {
     let scene = stage.seen(&camera, !a.bare).0;
     let [direction, height] = sun_for(&a, scene, &camera);
     if filmed {
-        let setup = setup::Setup { sun: [direction, height], brighter: a.exposure.log2(), lamps: !a.dark, ..Default::default() };
+        let setup = setup::Setup { sun: [direction, height], brighter: a.exposure.log2(), lamps: !a.dark, sky: a.sky.clone(), ..Default::default() };
         let mut film = film::Film { length: a.seconds.clamp(film::SHORTEST, film::LONGEST), ease: a.ease, fps: a.fps, ..Default::default() };
         if let Some(how) = a.how {
             film.go(camera.clone(), how, |p, d| scene.bvh.hit(p, d).map_or(f32::MAX, |h| h.0));

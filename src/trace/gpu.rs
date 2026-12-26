@@ -4,11 +4,12 @@
 use super::lights::{self, Dials, Own, MOST_OWN};
 use super::placed::{self, Copy, Shape};
 use super::{Bvh, Camera, Coats, Corners, Decal, Kind, Lamp, Light, Mat, Picture, Scene, Shot, Sums, MOST_DECALS};
+use crate::skies;
 use anyhow::{bail, ensure, Context, Result};
 use glam::{Vec3, Vec4};
 use std::cell::{Cell, RefCell};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// How long one piece of work should keep the card.
 const PIECE: Duration = Duration::from_millis(60);
@@ -25,6 +26,8 @@ pub struct Card {
     /// the first thing that went wrong
     trouble: Arc<Mutex<Option<String>>>,
     pub name: String,
+    /// the sky a person picked last, as it was when it was read
+    picked: Mutex<Option<(skies::From, Option<SystemTime>, Environment)>>,
 }
 
 /// A scene in the card's memory.
@@ -305,7 +308,7 @@ impl Card {
         // its loops end. The checks this leaves out cost a good part of the time.
         let module = unsafe { device.create_shader_module_trusted(source, wgpu::ShaderRuntimeChecks::unchecked()) };
         let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("trace"), layout: None, module: &module, entry_point: Some("main"), compilation_options: Default::default(), cache: None });
-        let card = Card { device, queue, pipeline, trouble, name: adapter.get_info().name };
+        let card = Card { device, queue, pipeline, trouble, name: adapter.get_info().name, picked: Mutex::default() };
         card.fine()?;
         Ok(card)
     }
@@ -339,6 +342,26 @@ impl Card {
             (vec![[0.0; 4]], [0.0; 4])
         };
         Ok(Environment { pixels: self.buffer(&bytes(&pixels), wgpu::BufferUsages::STORAGE)?, params })
+    }
+
+    /// The sky a person picked, read again only if it's another one, or its file has changed.
+    fn picked(&self, from: &skies::From) -> Result<Environment> {
+        let changed = match from {
+            skies::From::File(p) => p.metadata().and_then(|m| m.modified()).ok(),
+            skies::From::Ready(_) => None,
+        };
+        let mut last = self.picked.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, _, e)) = last.as_ref().filter(|l| l.0 == *from && l.1 == changed) {
+            return Ok(e.clone());
+        }
+        // (the last one goes first: two may be more than fits)
+        *last = None;
+        let hdr = from.read()?;
+        let params = [hdr.w as f32, hdr.h as f32, 0.0, 0.0];
+        let e = Environment { pixels: self.buffer(&bytes(&sky_pixels(hdr, 1.0)), wgpu::BufferUsages::STORAGE)?, params };
+        self.fine()?;
+        *last = Some((from.clone(), changed, e.clone()));
+        Ok(e)
     }
 
     pub fn upload(&self, s: &Scene, environment: &Environment) -> Result<Uploaded> {
@@ -508,16 +531,23 @@ impl Card {
         let make = |usage| self.device.create_buffer(&wgpu::BufferDescriptor { label: None, size, usage, mapped_at_creation: false });
         let sums = make(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
         let back = make(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
-        let params = self.buffer(&[0; 208], wgpu::BufferUsages::UNIFORM)?;
+        let params = self.buffer(&[0; 224], wgpu::BufferUsages::UNIFORM)?;
+        let picked = light.picked.as_ref().map(|s| Ok::<_, anyhow::Error>((s, self.picked(&s.from)?))).transpose()?;
+        let environment = picked.as_ref().map_or(&up.environment, |p| &p.1);
         let (decals, tables) = (up.decals.borrow(), up.tables.borrow());
-        let parts: Vec<&wgpu::Buffer> = std::iter::once(&params).chain(tables.iter()).chain([&sums, &up.environment.pixels, &decals.1]).collect();
+        let parts: Vec<&wgpu::Buffer> = std::iter::once(&params).chain(tables.iter()).chain([&sums, &environment.pixels, &decals.1]).collect();
         let entries: Vec<_> = parts.iter().enumerate().map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32, resource: b.as_entire_binding() }).collect();
         let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &self.pipeline.get_bind_group_layout(0), entries: &entries });
 
         (camera.target - camera.eye).try_normalize().context("the camera is where it's looking")?;
         let f = camera.frame(w as f32 / h as f32);
         // (a zero width is the sky drawn here)
-        let mut sky = if light.map { up.environment.params } else { [0.0; 4] };
+        let mut sky = if light.map || picked.is_some() { environment.params } else { [0.0; 4] };
+        let mut skies = [1.0, 1.0, 0.0, 0.0];
+        if let Some((s, _)) = &picked {
+            sky[2] = s.turn.to_radians();
+            [skies[0], skies[1]] = s.levels();
+        }
         sky[3] = if light.behind { 1.0 } else { 0.0 };
         let fixed = vec![
             // (a panorama only needs which way is forward)
@@ -532,7 +562,7 @@ impl Card {
         let lens = [camera.lens, camera.focus.unwrap_or(camera.eye.distance(camera.target)).max(0.01), light.grey, bits(up.triangles)];
         // (a plane no point is past, when there's no cut)
         let cut = camera.cut.map_or([0.0, 0.0, 0.0, 1.0], |c| v4(c.toward, c.at));
-        let fixed = [fixed, vec![lens, [bits(if light.lamps { up.lamps[0].get() } else { 0 }), bits(up.lamps[1].get()), light.dark, bits(if light.lamps { up.bare.get() } else { 0 })], sky, cut]].concat();
+        let fixed = [fixed, vec![lens, [bits(if light.lamps { up.lamps[0].get() } else { 0 }), bits(up.lamps[1].get()), light.dark, bits(if light.lamps { up.bare.get() } else { 0 })], sky, cut, skies]].concat();
         self.fine()?;
         Ok(Job { card: self, group, params, sums, back, fixed, shot: shot.clone(), samples: 0, pace: 20_000.0 })
     }
@@ -795,6 +825,36 @@ mod tests {
         assert!((aside - none).length() < 0.02 * none.length(), "{aside} {none}");
         // (the map is blue and the drawn sky and sun are not, so they can't be mistaken for each other)
         assert!(own.z > own.x * 10.0 && none.x > none.z * 0.5, "{own} {none}");
+    }
+
+    /// A sky a person picked (#84) goes before the model's own; how it lights the scene and how it looks behind it are apart.
+    #[test]
+    fn a_picked_sky_lights_turns_and_is_seen_as_it_is_set() {
+        let Ok(card) = Card::open() else { return println!("no graphics card here: not tested") };
+        // (red toward +X, as in the one above that is blue, and black elsewhere)
+        let mut file = b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 2 +X 4\n".to_vec();
+        for _ in 0..2 {
+            file.extend([[0, 0, 0, 0], [128, 0, 0, 129], [128, 0, 0, 129], [0, 0, 0, 0]].concat());
+        }
+        let at = std::env::temp_dir().join(format!("rendercraft-sky-{}.hdr", crate::safe::fresh()));
+        std::fs::write(&at, file).unwrap();
+        let own = "Iz9SQURJQU5DRQpGT1JNQVQ9MzItYml0X3JsZV9yZ2JlCgotWSAyICtYIDQKAAAAAAAAgIEAAICBAAAAAAAAAAAAAICBAACAgQAAAAA=";
+        let own = sketchcraft::model::Hdri { data: own.into(), rotation: 0.0, strength: 1.0 };
+        let wall = [([0.0, -5.0, -5.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0], 0)];
+        let look = |toward: f32, turn, light, behind| {
+            let camera = Camera { eye: Vec3::X, target: Vec3::X * (1.0 + toward), fov: 20.0, lens: 0.0, focus: None, shape: Default::default(), cut: None };
+            let wall_mat = Mat { color: Vec3::splat(0.5), rough: 1.0, ..Default::default() };
+            let picked = skies::Sky { turn, light, behind, ..skies::Sky::new(skies::From::File(at.clone())) };
+            seen_with_sky(&card, vec![wall_mat], &wall, vec![], camera, Light { picked: Some(picked), air: 0.0, ..Default::default() }, Some(&own))
+        };
+        let lit = look(-1.0, 0.0, 1.0, 1.0);
+        assert!((0.44..0.56).contains(&lit.x) && lit.z < 0.001, "{lit}");
+        assert!((look(-1.0, 0.0, 2.0, 1.0).x - 2.0 * lit.x).abs() < 0.03 && look(-1.0, 180.0, 1.0, 1.0).length() < 0.001);
+        assert!((look(-1.0, 0.0, 1.0, 3.0) - lit).length() < 0.03, "how it looks behind lights nothing");
+        let sky = look(1.0, 0.0, 1.0, 1.0);
+        assert!((0.95..1.05).contains(&sky.x), "{sky}");
+        assert!((look(1.0, 0.0, 3.0, 0.5).x - 0.5 * sky.x).abs() < 0.02);
+        std::fs::remove_file(at).unwrap();
     }
 
     /// A lit sheet looks as bright from below as the light it lets through, and what it lets through it doesn't send back.

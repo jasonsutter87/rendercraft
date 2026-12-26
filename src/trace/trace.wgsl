@@ -14,6 +14,7 @@ struct Params {
   lamps: vec4u,    // how many, and where in `mats`; _; how many of them, the first, are seen themselves
   env: vec4f,      // width (0 for procedural sky), height, rotation in radians; w: 1 if open sky seen straight on is left black
   cut: vec4f,      // a section: what's past dot(xyz, p) > w is cut away (xyz 0 and w 1: nothing is)
+  skies: vec4f,    // the picture of a sky: x: how strongly it lights; y: how bright it is looked straight at; _; _
 }
 
 @group(0) @binding(0) var<uniform> P: Params;
@@ -476,8 +477,23 @@ fn sky_sample() -> vec4f {
   return vec4f(r * cos(lon), r * sin(lon), z, f32(lo));
 }
 
+// As it's looked straight at: evenly from one of its pixels to the next, since a screen has many more to each.
+fn sky_seen(d: vec3f) -> vec3f {
+  let size = vec2u(P.env.xy);
+  let longitude = select(atan2(d.y, d.x), 0.0, d.x == 0.0 && d.y == 0.0);
+  let at = vec2f(fract(0.5 - (longitude - P.env.z) / TAU) * P.env.x + P.env.x - 0.5, max(acos(clamp(d.z, -1.0, 1.0)) / PI * P.env.y - 0.5, 0.0));
+  let part = fract(at);
+  let x0 = u32(at.x) % size.x;
+  let x1 = (x0 + 1u) % size.x;
+  let y0 = min(u32(at.y), size.y - 1u);
+  let y1 = min(y0 + 1u, size.y - 1u);
+  let above = mix(environment[y0 * size.x + x0].xyz, environment[y0 * size.x + x1].xyz, part.x);
+  let below = mix(environment[y1 * size.x + x0].xyz, environment[y1 * size.x + x1].xyz, part.x);
+  return mix(above, below, part.y) * P.skies.y;
+}
+
 fn sky(d: vec3f) -> vec3f {
-  if (P.env.x > 0.0) { return environment[sky_cell(d)].xyz; }
+  if (P.env.x > 0.0) { return environment[sky_cell(d)].xyz * P.skies.x; }
   // pale at the horizon, where there is most air to look through, and deep blue overhead
   let z = max(d.z, 0.0);
   let base = mix(vec3f(0.10, 0.22, 0.56), vec3f(0.80, 0.88, 1.0), exp(-4.2 * z));
@@ -715,6 +731,8 @@ fn trace(o0: vec3f, d0: vec3f) -> Path {
         if (P.env.w > 0.5) { break; }
       }
       var l = sky(d);
+      // (still the way it set out: straight, or through a window)
+      if (P.env.x > 0.0 && all(d == d0)) { l = sky_seen(d); }
       if (first) { out.albedo = min(l, vec3f(1.0)); }
       if (P.env.x > 0.0 && bounce_pdf > 0.0) {
         l *= bounce_pdf / (bounce_pdf + sky_pdf(sky_cell(d)));
@@ -776,7 +794,7 @@ fn trace(o0: vec3f, d0: vec3f) -> Path {
       let ci = dot(s.ns, to) * side;
       if (pdf > 0.0 && ci > 0.0 && (side > 0.0 || s.through > 0.0)) {
         let response = bsdf(s, wo, to, p_spec);
-        let light = environment[i].xyz * response.xyz * (ci / (pdf + response.w));
+        let light = environment[i].xyz * P.skies.x * response.xyz * (ci / (pdf + response.w));
         out.light += capped(beta * light * visible(p + s.n * (1e-3 * side), to, FAR));
       }
     } else {

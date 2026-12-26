@@ -8,6 +8,7 @@
 - `rendercraft --version`.
 - Opens `.glb` and `.gltf` models, with their pictures, how rough and metal they are, bumps, glass and glow. A `.gltf` has to have its pictures and shapes inside it: if they are in files beside it, save it as `.glb`.
 - Opens `.dxf` drawings that have surfaces in them (3D faces, closed outlines, hatches). A drawing of only loose lines has nothing to light, and it says so.
+- **Photographed skies**, under **Sky and weather**: pick one of six (clear midday, partly cloudy, overcast, golden hour, dusk, night) or your own `.hdr` file, and it lights the scene in place of the sun. **Turn** it, and set how strongly it lights the scene (**Light**) and how bright it looks behind it (**Behind**) apart. The six are by Poly Haven (CC0). Each comes from polyhaven.com the first time you pick it, and is only used if it's the very file we chose; after that it's on your computer. It's kept per model, and the model's file is left alone. On the command line, `--sky` and `--sky-turn`; in the commands, `sky`, `sky_turn`, `sky_light` and `sky_behind`. (#84)
 
 ## 0.3.2
 

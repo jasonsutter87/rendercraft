@@ -206,6 +206,11 @@ enum Time {
 #[serde(default)]
 struct LightArgs {
     time: Option<Time>,
+    /// a photographed sky in place of the sun: a ready-made one's name, or a .hdr file
+    sky: Option<String>,
+    sky_turn: f32,
+    sky_light: Option<f32>,
+    sky_behind: Option<f32>,
     sun: Option<[f32; 2]>,
     brighter: f32,
     haze: f32,
@@ -500,9 +505,19 @@ fn setup(stage: &Stage, camera: &Camera, ceiling: bool, a: &LightArgs, real: Opt
         let id = known.iter().map(|p| p.0).find(|p| p.eq_ignore_ascii_case(m.name.trim())).with_context(|| format!("there is no material called \"{}\" in this model (scene_info lists them); there is: {}", m.name, names(known.iter().map(|p| p.0).take(30))))?;
         coats.set.insert(id.to_string(), m.coat()?);
     }
+    let sky = match &a.sky {
+        Some(said) => {
+            let of = |v: Option<f32>| v.unwrap_or(1.0).clamp(*crate::skies::STRENGTHS.start(), *crate::skies::STRENGTHS.end());
+            let sky = crate::skies::Sky { turn: a.sky_turn, light: of(a.sky_light), behind: of(a.sky_behind), ..crate::skies::Sky::new(crate::skies::said(said)) };
+            ensure!(sky.sane(), "a sky's numbers have to be numbers, and its file on this computer");
+            sky.from.get()?;
+            Some(sky)
+        }
+        None => None,
+    };
     let backdrop = a.backdrop.as_deref().map(crate::look::Backdrop::parse).transpose().map_err(anyhow::Error::msg)?.unwrap_or_default();
     let post = crate::look::Post { backdrop, passes: a.passes, ..Default::default() };
-    Ok(Setup { sun: [at[0].rem_euclid(360.0), at[1].clamp(sun::NIGHT, 90.0)], brighter: a.brighter.clamp(-8.0, 8.0), haze: a.haze.clamp(0.0, 100.0), lamps: a.lamps.unwrap_or(true), dials, post, coats, ..Default::default() })
+    Ok(Setup { sun: [at[0].rem_euclid(360.0), at[1].clamp(sun::NIGHT, 90.0)], brighter: a.brighter.clamp(-8.0, 8.0), haze: a.haze.clamp(0.0, 100.0), lamps: a.lamps.unwrap_or(true), dials, post, coats, sky, ..Default::default() })
 }
 
 /// A path that's the same however it's written.
@@ -1041,6 +1056,10 @@ pub fn catalog() -> Value {
     let light = json!({
         "time": { "type": "string", "enum": ["day", "dusk", "night"] },
         "sun": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2, "description": "degrees clockwise from north, and above the horizon (-4 is dusk, -14 night); if not said, where it looks good" },
+        "sky": { "type": "string", "description": "a photographed sky (HDRI) that lights the scene in place of the sun and the time: \"clear\", \"clouds\", \"overcast\", \"golden\", \"dusk\" or \"night\" (by Poly Haven, fetched from polyhaven.com the first time one is used), or the path of a .hdr file" },
+        "sky_turn": number("turns that sky, in degrees, anticlockwise from above"),
+        "sky_light": number("how strongly it lights the scene, 0 to 4 (1 as it is)"),
+        "sky_behind": number("how bright it is where the camera sees it, 0 to 4 (1 as it is)"),
         "brighter": number("the whole picture, in stops"),
         "passes": { "type": "boolean", "description": "with save_to: also save the picture's passes beside it, named after it: \"<name> passes.exr\" (the light before the film curve, high range, with A, Z depth, N.X/N.Y/N.Z normals, albedo and material and object ids) and \"<name> depth.png\", \"normal.png\", \"material id.png\", \"object id.png\"" },
         "backdrop": { "type": "string", "description": "what's behind the model where the sky would be (pictures only): \"sky\" (as usual), \"clear\" (see-through; save as .png), a colour \"#rrggbb\", or a picture's file" },
@@ -1219,7 +1238,7 @@ mod tests {
         vec![
             json!({ "cmd": "open_model", "model": "scene/room.sketchcraft" }),
             json!({ "cmd": "scene_info", "model": "scene/room.sketchcraft" }),
-            json!({ "cmd": "render_picture", "model": "m.sketchcraft", "view": "Sofa", "materials": [{ "name": "fabric", "ready": "Walnut", "colour": "#ff8800" }], "eye": [1, 2, 3], "blur": 40, "focus": 2.5, "size": [64, 36], "samples": 1, "time": "dusk", "lights": [{ "name": "Lamp", "on": false }], "date": "2026-06-21", "clock": "15:30", "image": true }),
+            json!({ "cmd": "render_picture", "model": "m.sketchcraft", "view": "Sofa", "materials": [{ "name": "fabric", "ready": "Walnut", "colour": "#ff8800" }], "eye": [1, 2, 3], "blur": 40, "focus": 2.5, "size": [64, 36], "samples": 1, "time": "dusk", "sky": "sky.hdr", "sky_turn": 90, "sky_behind": 0.5, "lights": [{ "name": "Lamp", "on": false }], "date": "2026-06-21", "clock": "15:30", "image": true }),
             json!({ "cmd": "make_film", "model": "m.sketchcraft", "save_to": "f.mp4", "seconds": 2, "move": "push-in", "ease": "soft", "fps": 30, "camera_points": [{ "at": 0 }] }),
             json!({ "cmd": "make_walkthrough", "model": "m.sketchcraft", "save_to": "w.html", "views": ["all", "Sofa"], "places": [{ "eye": [1, 2, 1.6], "name": "Hall" }], "height": 512, "samples": 4, "time": "dusk" }),
             json!({ "cmd": "film_status" }),

@@ -147,8 +147,11 @@ impl App {
     /// The sky to pick: clear, a few clouds, cloudy or overcast. Both the sky and the light change to match. A model that
     /// came with its own picture of the sky is lit by that instead, unless it's set aside here (#50).
     fn weather_controls(&mut self, ui: &mut egui::Ui) {
-        heading(ui, "Weather");
+        heading(ui, "Sky and weather");
         ui.add_space(2.0);
+        if self.sky_controls(ui) {
+            return;
+        }
         if self.has_sky {
             let mut own = !self.drawn_sky;
             const SAYS: &str = "The model came with a picture of the sky (an HDRI). It lights the scene: the sky, the sun and the reflections. Turn it off to set the weather here instead.";
