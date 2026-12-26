@@ -6,6 +6,7 @@
 - Windows: an installer beside the `.zip`. It asks for no administrator, puts RenderCraft in the Start menu, and it can be removed again under Settings › Apps. Your lights and settings stay. The copy it installs updates itself like the one from the `.zip`.
 - Linux: a `.deb` (Ubuntu, Debian, Mint) and an `.rpm` (Fedora, openSUSE) beside the `.tar.gz` and the AppImage. RenderCraft doesn't write over a copy that came as a package: it tells you when there's a new version, and how to put it in.
 - `rendercraft --version`.
+- **Photographed skies**, under **Sky and weather**: pick one of six (clear midday, partly cloudy, overcast, golden hour, dusk, night) or your own `.hdr` file, and it lights the scene in place of the sun. **Turn** it, and set how strongly it lights the scene (**Light**) and how bright it looks behind it (**Behind**) apart. The six are by Poly Haven (CC0). Each comes from polyhaven.com the first time you pick it, and is only used if it's the very file we chose; after that it's on your computer. It's kept per model, and the model's file is left alone. On the command line, `--sky` and `--sky-turn`; in the commands, `sky`, `sky_turn`, `sky_light` and `sky_behind`. (#84)
 
 ## 0.3.2
 
