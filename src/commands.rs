@@ -5,6 +5,7 @@
 use crate::film::{self, Film, MOVES};
 use crate::props::{Lawn, Prop, Props, SIZES};
 use crate::cover::{Cover, Mix};
+use crate::land::{Form, Land};
 use crate::rows::Row;
 use crate::setup::Setup;
 use crate::studio::{self, Stage, Take};
@@ -149,6 +150,54 @@ struct CoverArg {
     seed: u32,
 }
 
+/// A hill or a mountain.
+#[derive(Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+struct LandArg {
+    form: String,
+    file: Option<PathBuf>,
+    at: [f32; 3],
+    turn: Option<f32>,
+    wide: Option<f32>,
+    tall: Option<f32>,
+    soft: Option<f32>,
+    #[serde(default)]
+    earth: bool,
+    #[serde(default)]
+    seed: u32,
+}
+
+fn lands(all: &[LandArg]) -> Result<Vec<Land>> {
+    use crate::land::{HEIGHTS, MOST_LANDS, WIDTHS};
+    ensure!(all.len() <= MOST_LANDS, "not more than {MOST_LANDS} hills");
+    all.iter().map(|l| {
+        ensure!(l.at.iter().chain([&l.turn, &l.wide, &l.tall, &l.soft].into_iter().flatten()).all(|v| v.is_finite()), "a hill's numbers have to be numbers");
+        let form = match (l.form.as_str(), &l.file) {
+            ("map", Some(f)) => Form::Map(f.clone()),
+            ("map", None) => bail!("a height map needs its \"file\""),
+            (_, Some(_)) => bail!("only the form \"map\" has a \"file\""),
+            (id, None) => Form::MADE.into_iter().find(|f| f.id() == id).with_context(|| format!("there's no hill called \"{id}\"; there is: {}, map", names(Form::MADE.iter().map(Form::id))))?,
+        };
+        form.check()?;
+        let usual = Land::new(form, l.at.into());
+        let of = |v: Option<f32>, usual: f32, most: std::ops::RangeInclusive<f32>| v.unwrap_or(usual).clamp(*most.start(), *most.end());
+        let land = Land { turn: l.turn.unwrap_or(0.0).rem_euclid(360.0), wide: of(l.wide, usual.wide, WIDTHS), tall: of(l.tall, usual.tall, HEIGHTS), soft: of(l.soft, usual.soft, 0.0..=1.0), earth: l.earth, seed: l.seed, ..usual };
+        ensure!(land.sane(), "a hill is too far away");
+        Ok(land)
+    }).collect()
+}
+
+/// All that's placed, on the hills if there are any.
+fn placed(s: &Scene, a: &LightArgs) -> Result<Props> {
+    let mut all = Props { covers: covers(&a.cover)?, rows: rows(&a.rows)?, lands: lands(&a.terrain)?, ..props(&a.props, &a.grass, a.breeze)? };
+    all.follow(s, &[]);
+    let hills = crate::land::copies(&all.lands);
+    if let Some(c) = all.covers.iter().find(|c| !c.fits(s, &hills)) {
+        bail!("there is no surface of the model at {:?} (within 25 cm) that can be covered: it has to face up, and not be too steep", c.at.to_array());
+    }
+    Ok(all)
+}
+
 /// Plants along a path.
 #[derive(Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
@@ -184,12 +233,12 @@ fn rows(all: &[RowArg]) -> Result<Vec<Row>> {
     }).collect()
 }
 
-fn covers(s: &Scene, all: &[CoverArg]) -> Result<Vec<Cover>> {
+fn covers(all: &[CoverArg]) -> Result<Vec<Cover>> {
     ensure!(all.len() <= crate::cover::MOST_COVERS, "not more than {} surfaces can be covered", crate::cover::MOST_COVERS);
     all.iter().map(|c| {
         ensure!(c.at.iter().chain(&c.thick).chain(&c.tall).all(|v| v.is_finite()), "a cover's numbers have to be numbers");
         let cover = Cover { thick: c.thick.unwrap_or(1.0).clamp(0.0, 1.0), tall: c.tall.unwrap_or(1.0).clamp(0.1, 10.0), seed: c.seed, ..Cover::new(c.at.into(), c.mix) };
-        ensure!(cover.sane() && cover.fits(s), "there is no surface of the model at {:?} (within 25 cm) that can be covered: it has to face up, and not be too steep", c.at);
+        ensure!(cover.sane(), "a cover is too far away");
         Ok(cover)
     }).collect()
 }
@@ -284,6 +333,7 @@ struct LightArgs {
     props: Vec<PropArg>,
     cover: Vec<CoverArg>,
     rows: Vec<RowArg>,
+    terrain: Vec<LandArg>,
     grass: Vec<GrassArg>,
     breeze: f32,
     /// what's behind the model where the sky would be: "sky", "clear", "#rrggbb" or a picture's file
@@ -549,7 +599,7 @@ fn setup(stage: &Stage, camera: &Camera, ceiling: bool, a: &LightArgs, real: Opt
         });
     }
     ensure!(a.decals.len() <= crate::trace::MOST_DECALS, "not more than {} decals", crate::trace::MOST_DECALS);
-    let mut coats = crate::trace::Coats { props: Props { covers: covers(scene, &a.cover)?, rows: rows(&a.rows)?, ..props(&a.props, &a.grass, a.breeze)? }, ..Default::default() };
+    let mut coats = crate::trace::Coats { props: placed(scene, a)?, ..Default::default() };
     for d in &a.decals {
         let (at, facing) = match d.facing {
             Some(f) => (Vec3::from(d.at), Vec3::from(f).try_normalize().context("a decal's facing is which way it faces, not nothing")?),
@@ -1183,6 +1233,17 @@ pub fn catalog() -> Value {
             "sizes": number("how much their sizes differ, 0 to 1 (0.3 if not said)"),
             "seed": { "type": "integer", "minimum": 0, "description": "another number, another arrangement" },
         } } },
+        "terrain": { "type": "array", "description": "hills and mountains round the model, rock where they're steep. Props, plants and people that are given places on the open ground stand on them", "items": { "type": "object", "required": ["form", "at"], "properties": {
+            "form": { "type": "string", "enum": Form::MADE.iter().map(Form::id).chain(["map"]).collect::<Vec<_>>(), "description": "map: from a height map of yours" },
+            "file": { "type": "string", "description": "for a map: a greyscale PNG or JPEG, black for low and white for high, north at its top" },
+            "at": place("the middle of it, on the ground"),
+            "turn": number("degrees, from above and to the left"),
+            "wide": number("metres across (5 to 5000)"),
+            "tall": number("metres high (0.2 to 2000)"),
+            "soft": number("how gently its edge meets the ground, 0 to 1 (0.5 if not said)"),
+            "earth": { "type": "boolean", "description": "bare earth where it isn't rock, and not grass" },
+            "seed": { "type": "integer", "minimum": 0, "description": "another number, another one of its kind" },
+        } } },
         "breeze": number("in a film: how much plants and grass move, 0 (not at all, if not said) to 1"),
         "light_groups": { "type": "array", "description": "lights set together (a light mix): each group dials all its lights up, down, or to one colour, on top of how each is set", "items": { "type": "object", "required": ["name", "lights"], "properties": {
             "name": { "type": "string" },
@@ -1318,7 +1379,7 @@ mod tests {
         vec![
             json!({ "cmd": "open_model", "model": "scene/room.sketchcraft" }),
             json!({ "cmd": "scene_info", "model": "scene/room.sketchcraft" }),
-            json!({ "cmd": "render_picture", "model": "m.sketchcraft", "view": "Sofa", "materials": [{ "name": "fabric", "ready": "Walnut", "colour": "#ff8800" }], "eye": [1, 2, 3], "blur": 40, "focus": 2.5, "size": [64, 36], "samples": 1, "time": "dusk", "cover": [{ "at": [1, 2, 0], "mix": "forest", "seed": 3 }], "rows": [{ "path": [[0, 0, 0], [9, 0, 0]], "kinds": ["tree-pine"], "spacing": 3 }], "sky": "sky.hdr", "sky_turn": 90, "sky_behind": 0.5, "lights": [{ "name": "Lamp", "on": false }], "date": "2026-06-21", "clock": "15:30", "image": true }),
+            json!({ "cmd": "render_picture", "model": "m.sketchcraft", "view": "Sofa", "materials": [{ "name": "fabric", "ready": "Walnut", "colour": "#ff8800" }], "eye": [1, 2, 3], "blur": 40, "focus": 2.5, "size": [64, 36], "samples": 1, "time": "dusk", "cover": [{ "at": [1, 2, 0], "mix": "forest", "seed": 3 }], "terrain": [{ "form": "mountain", "at": [0, 900, 0] }], "rows": [{ "path": [[0, 0, 0], [9, 0, 0]], "kinds": ["tree-pine"], "spacing": 3 }], "sky": "sky.hdr", "sky_turn": 90, "sky_behind": 0.5, "lights": [{ "name": "Lamp", "on": false }], "date": "2026-06-21", "clock": "15:30", "image": true }),
             json!({ "cmd": "make_film", "model": "m.sketchcraft", "save_to": "f.mp4", "seconds": 2, "move": "push-in", "ease": "soft", "fps": 30, "camera_points": [{ "at": 0 }] }),
             json!({ "cmd": "make_walkthrough", "model": "m.sketchcraft", "save_to": "w.html", "views": ["all", "Sofa"], "places": [{ "eye": [1, 2, 1.6], "name": "Hall" }], "height": 512, "samples": 4, "time": "dusk" }),
             json!({ "cmd": "film_status" }),

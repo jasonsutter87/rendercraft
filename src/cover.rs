@@ -4,7 +4,8 @@
 
 use crate::props::{chance, shape, tile, TILE_PARTS};
 use crate::setup::usual;
-use crate::trace::placed::Copy;
+use crate::shapes::ROCKY;
+use crate::trace::placed::{self, Copy};
 use crate::trace::{Scene, GROUND};
 use glam::{Affine3A, Mat3A, Quat, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
@@ -18,6 +19,8 @@ const MOST_TILES: f32 = 8_000.0;
 const STEEP: f32 = 0.42;
 /// Nothing grows where something is this close overhead (metres): under a floor, or in a room.
 const OVERHEAD: f32 = 2.5;
+/// How far from the place that was clicked a hill is covered (metres): a mountain has no edge to stop at.
+const ROUND: f32 = 40.0;
 /// How far off the plane of its middle the ground may be for a tile to lie on it whole.
 const FLAT: f32 = 0.03;
 
@@ -109,7 +112,16 @@ struct Field {
 
 impl Field {
     /// The surface at a place: the triangle there, and all that join on to it, are of the same material and aren't too steep.
-    fn at(s: &Scene, at: Vec3) -> Option<Field> {
+    fn at(s: &Scene, lands: &[Copy], at: Vec3) -> Option<Field> {
+        // (on a hill that was put there, it's a part of it: only so far from the place, and not where it's rock)
+        let hill = placed::hit(lands, at + Vec3::Z * 0.25, -Vec3::Z).filter(|h| h.0 < 0.5);
+        if let Some((far, _, which, _)) = hill.filter(|h| s.bvh.hit(at + Vec3::Z * 0.25, -Vec3::Z).is_none_or(|m| h.0 <= m.0)) {
+            let c = &lands[which];
+            let tris = c.shape.bvh.tris.iter().map(|t| [t.a, t.a + t.e1, t.a + t.e2].map(|p| c.at.transform_point3(p)));
+            let near = |t: &[Vec3; 3]| t.iter().any(|p| p.truncate().distance(at.truncate()) < ROUND) && (t[1] - t[0]).cross(t[2] - t[0]).normalize_or_zero().z > ROCKY;
+            let f = Field::of(tris.filter(near).collect())?;
+            return f.height(at.truncate()).filter(|(z, _)| (at.z + 0.25 - far - z).abs() < 0.05).map(|_| f);
+        }
         // (a click is on it as nearly as numbers go; a person may give it by hand)
         let (_, first) = s.bvh.hit(at + Vec3::Z * 0.25, -Vec3::Z).filter(|h| h.0 < 0.5)?;
         let first = &s.bvh.tris[first];
@@ -136,6 +148,13 @@ impl Field {
             for p in all[i] {
                 todo.extend(meet.remove(&corner(p)).unwrap_or_default().into_iter().map(|j| j as usize).filter(|j| !taken[*j]));
             }
+        }
+        Field::of(tris)
+    }
+
+    fn of(tris: Vec<[Vec3; 3]>) -> Option<Field> {
+        if tris.is_empty() {
+            return None;
         }
         let (lo, hi) = tris.iter().flatten().fold((Vec2::INFINITY, Vec2::NEG_INFINITY), |(lo, hi), p| (lo.min(p.truncate()), hi.max(p.truncate())));
         let cell = ((hi - lo).max_element() / 128.0).max(0.5);
@@ -185,19 +204,19 @@ impl Cover {
     }
 
     /// Is there a surface there that can be covered?
-    pub fn fits(&self, s: &Scene) -> bool {
-        Field::at(s, self.at).is_some()
+    pub fn fits(&self, s: &Scene, lands: &[Copy]) -> bool {
+        Field::at(s, lands, self.at).is_some()
     }
 
     /// Is it on the same surface as another?
-    pub fn same(&self, other: &Cover, s: &Scene) -> bool {
+    pub fn same(&self, other: &Cover, s: &Scene, lands: &[Copy]) -> bool {
         let near = |f: Field| f.height(other.at.truncate()).is_some_and(|(z, _)| (z - other.at.z).abs() < 0.05);
-        Field::at(s, self.at).is_some_and(near)
+        Field::at(s, lands, self.at).is_some_and(near)
     }
 
     /// All that grows on it.
-    pub fn copies(&self, s: &Scene) -> Vec<Copy> {
-        let Some(f) = Field::at(s, self.at) else { return vec![] };
+    pub fn copies(&self, s: &Scene, lands: &[Copy]) -> Vec<Copy> {
+        let Some(f) = Field::at(s, lands, self.at) else { return vec![] };
         let size = f.hi - f.lo;
         let across = (size.x * size.y / MOST_TILES).sqrt().max(1.0);
         let n = (size / across).ceil().max(Vec2::ONE);
@@ -250,8 +269,8 @@ impl Cover {
     }
 
     /// What's drawn for it in the sketch: the surface itself, green, and just above where it was.
-    pub fn stand_in(&self, s: &Scene) -> Vec<([Vec3; 3], [f32; 3])> {
-        Field::at(s, self.at).map_or(vec![], |f| f.tris.iter().map(|t| (t.map(|p| p + Vec3::Z * 0.01), self.mix.green())).collect())
+    pub fn stand_in(&self, s: &Scene, lands: &[Copy]) -> Vec<([Vec3; 3], [f32; 3])> {
+        Field::at(s, lands, self.at).map_or(vec![], |f| f.tris.iter().map(|t| (t.map(|p| p + Vec3::Z * 0.01), self.mix.green())).collect())
     }
 }
 
@@ -284,8 +303,8 @@ mod tests {
     fn it_goes_up_a_slope_to_its_edges_and_not_past_them() {
         let s = hill();
         let c = Cover::new(Vec3::new(5.0, 3.0, 2.5), Mix::Meadow);
-        assert!(c.fits(&s) && c.sane());
-        let all = c.copies(&s);
+        assert!(c.fits(&s, &[]) && c.sane());
+        let all = c.copies(&s, &[]);
         let feet: Vec<Vec3> = all.iter().map(|c| {
             let of = c.shape.bvh.tris.iter().map(|t| t.a).min_by(|a, b| a.z.total_cmp(&b.z)).unwrap();
             c.at.transform_point3(of)
@@ -298,19 +317,19 @@ mod tests {
         }
         assert!(feet.iter().any(|p| p.x > 9.0) && feet.iter().any(|p| p.x < -1.0));
         // the same again, and another way with another seed
-        assert!(all.iter().zip(c.copies(&s)).all(|(a, b)| a.at == b.at));
-        assert!(all.iter().zip(Cover { seed: 1, ..c.clone() }.copies(&s)).any(|(a, b)| a.at != b.at));
-        assert_eq!(c.stand_in(&s).len(), 4);
+        assert!(all.iter().zip(c.copies(&s, &[])).all(|(a, b)| a.at == b.at));
+        assert!(all.iter().zip(Cover { seed: 1, ..c.clone() }.copies(&s, &[])).any(|(a, b)| a.at != b.at));
+        assert_eq!(c.stand_in(&s, &[]).len(), 4);
         for mix in Mix::ALL {
-            assert!(!Cover { mix, ..c.clone() }.copies(&s).is_empty());
+            assert!(!Cover { mix, ..c.clone() }.copies(&s, &[]).is_empty());
         }
     }
 
     #[test]
     fn a_wall_or_nothing_at_all_is_not_covered() {
         let s = hill();
-        assert!(!Cover::new(Vec3::new(10.0, 3.0, 7.0), Mix::Lawn).fits(&s));
-        assert!(Cover::new(Vec3::new(50.0, 3.0, 7.0), Mix::Lawn).copies(&s).is_empty());
+        assert!(!Cover::new(Vec3::new(10.0, 3.0, 7.0), Mix::Lawn).fits(&s, &[]));
+        assert!(Cover::new(Vec3::new(50.0, 3.0, 7.0), Mix::Lawn).copies(&s, &[]).is_empty());
         assert!(!Cover { tall: 0.0, ..Cover::new(Vec3::ONE, Mix::Lawn) }.sane() && !Cover::new(Vec3::NAN, Mix::Lawn).sane());
     }
 }

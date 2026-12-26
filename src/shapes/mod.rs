@@ -5,6 +5,7 @@
 
 mod furniture;
 mod grass;
+mod land;
 mod leaf;
 mod mesh;
 mod people;
@@ -22,6 +23,7 @@ use crate::trace::{Mat, Picture};
 use glam::{Vec2, Vec3};
 
 pub use grass::{grass_part, grass_tile, groundcover_part, litter_part, GRASS_TILES, TILE_PARTS};
+pub use land::{land, Form, Heights, ROCKY};
 pub use people::{walking, STRIDE};
 
 /// A thing that can be placed: metres, z up, standing on z = 0 at the origin, its front facing -Y.

@@ -590,6 +590,15 @@ fn capped(l: vec3f) -> vec3f {
 }
 
 /// What the smoke between here and `far` sends this way: light from the sun and from a lamp, once scattered.
+// The colour of the air far off along `d`: the sky's at the horizon. (Of a picture of a sky, a wide piece of it: the
+// horizon's own trees and clouds would come down over the ground as stripes.)
+fn far_air(d: vec3f) -> vec3f {
+  if (P.env.x <= 0.0) { return sky(normalize(vec3f(d.xy, 0.01))); }
+  let by = (rnd() - 0.5) * 0.7;
+  let turned = vec2f(d.x * cos(by) - d.y * sin(by), d.x * sin(by) + d.y * cos(by));
+  return sky(normalize(vec3f(turned, (0.01 + 0.05 * rnd()) * length(turned))));
+}
+
 // How much of the light that meets smoke goes on toward the eye, by how far it's turned: dust and haze send most of it on
 // nearly as it was going (Henyey-Greenstein), so a shaft is bright looking toward its light and the air aside stays clear.
 const FORWARD: f32 = 0.55;
@@ -721,7 +730,7 @@ fn trace(o0: vec3f, d0: vec3f) -> Path {
       if (P.air.x > 0.0 && t > 30.0) {
         // the air between
         let haze = 1.0 - exp(-(t - 30.0) / P.air.x);
-        out.light += capped(beta * haze * sky(normalize(vec3f(d.xy, 0.01))));
+        out.light += capped(beta * haze * far_air(d));
         beta *= 1.0 - haze;
       }
     } else {

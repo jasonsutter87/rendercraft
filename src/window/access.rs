@@ -49,6 +49,9 @@ fn everything_that_can_be_used_has_a_name() {
     app.coats.props.set.push(crate::props::Prop::new("sofa", Vec3::ONE));
     app.coats.props.lawns.push(crate::props::Lawn::new(Vec3::ZERO, Vec3::ONE));
     app.prop = Some(0);
+    app.coats.props.covers.push(crate::cover::Cover::new(Vec3::ZERO, crate::cover::Mix::Lawn));
+    app.coats.props.rows.push(crate::rows::Row::new(&["hedge"]));
+    app.coats.props.lands.push(crate::land::Land::new(crate::land::Form::Hill, Vec3::X * 90.0));
     for page in ["welcome", "top", "scene", "lights", "props", "film", "timeline", "picture", "saving"] {
         app.tab = match page { "lights" => 1, "props" => 3, _ => 0 };
         app.reel.on = page == "film" || page == "timeline";
@@ -171,11 +174,36 @@ fn a_row_is_planted_with_clicks_from_place_to_place() {
     }
     let row = app.coats.props.rows[0].clone();
     assert!(row.path.len() == 3 && row.path[0] != row.path[2] && app.prop_click == props::PropClick::Path(0));
-    assert!(row.copies(app.seen().unwrap()).len() > 1);
+    assert!(row.copies(app.seen().unwrap(), &[]).len() > 1);
     look(&mut app, press(Key::Escape, Modifiers::NONE));
     assert!(app.prop_click == props::PropClick::Pick, "Esc didn't stop it");
     // and it's kept with the model's other settings
     assert!(app.setup().coats.props.rows == [row]);
+}
+
+#[test]
+fn a_hill_is_put_down_and_what_stood_there_stands_on_it() {
+    use crate::land::Form;
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    app.tab = 3;
+    let look = |app: &mut App, e| _ = show(&ctx, e, |ui| app.stage(ui));
+    look(&mut app, vec![]);
+    ctx.memory_mut(|m| m.request_focus(stage::stage_id()));
+    look(&mut app, vec![]);
+    // (out on the open ground, beside the model)
+    let (_, hi) = app.seen().unwrap().extent();
+    app.camera.eye = hi + Vec3::new(30.0, 30.0, 20.0);
+    app.camera.target = app.camera.eye + Vec3::new(0.2, 0.1, -1.0);
+    for click in [props::PropClick::New("shrub"), props::PropClick::Land(Form::Hill)] {
+        app.prop_click = click;
+        look(&mut app, press(Key::Enter, Modifiers::NONE));
+    }
+    let (props, ground) = (app.coats.props.clone(), app.coats.props.lands[0].at.z);
+    assert!(props.lands.len() == 1 && app.prop_click == props::PropClick::Pick);
+    assert!(props.set[0].at.z > ground + 5.0, "the shrub is in the hill: {props:?}");
+    // and it's kept with the model's other settings
+    assert!(app.setup().coats.props == props);
 }
 
 #[test]

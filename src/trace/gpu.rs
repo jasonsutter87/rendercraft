@@ -58,10 +58,23 @@ pub struct Uploaded {
     decals: RefCell<(Vec<Decal>, wgpu::Buffer)>,
     /// the shapes that are on the card, and where the boxes of each start
     shapes: RefCell<Vec<(Arc<Shape>, u32)>>,
+    /// the middle of the model
+    middle: Vec3,
+    /// how much of each table is the model's own (bytes)
+    own: [u64; 5],
     /// the placed things as the shader has them, and how many rows of that are their tree
     placed: RefCell<(Vec<[u32; 4]>, u32)>,
     /// the lawns they were placed with last, and what grew in them here
     grown: RefCell<crate::props::Grown>,
+}
+
+impl Uploaded {
+    /// How far one sees through the air. Usually it hides where the ground ends; with mountains round the model it's clearer,
+    /// so that they're seen too.
+    fn air(&self, usual: f32) -> f32 {
+        let far = self.coats.borrow().props.lands.iter().map(|l| l.at.distance(self.middle) + l.wide * 0.5).fold(0.0, f32::max);
+        if usual > 0.0 { (far * 1.5).clamp(usual, usual.max(2500.0)) } else { usual }
+    }
 }
 
 /// A picture being drawn.
@@ -382,15 +395,23 @@ impl Card {
         let st = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC;
         let tables = [self.buffer(&bytes(&nodes), st)?, self.buffer(&bytes(&tris), st)?, self.buffer(&bytes(&corners), st)?, self.buffer(&bytes(&mats), st)?, self.buffer(&texels, st)?];
         self.fine()?;
-        Ok(Uploaded { environment: environment.clone(), tables: RefCell::new(tables), shapes: Default::default(), placed: Default::default(), grown: Default::default(), triangles: s.bvh.tris.len() as u32, lamps: [Cell::new(lamps), Cell::new(lamps_at)], bare: Cell::new(0), dials: Default::default(), coats: Default::default(), shades: Default::default(), decals: RefCell::new((vec![], self.buffer(&[0; 16], st)?)) })
+        // (the ground goes as far each way from the model)
+        let middle = s.bvh.nodes.first().map_or(Vec3::ZERO, |n| (n.b.lo + n.b.hi) * 0.5);
+        Ok(Uploaded { environment: environment.clone(), middle, own: std::array::from_fn(|i| tables[i].size()), tables: RefCell::new(tables), shapes: Default::default(), placed: Default::default(), grown: Default::default(), triangles: s.bvh.tris.len() as u32, lamps: [Cell::new(lamps), Cell::new(lamps_at)], bare: Cell::new(0), dials: Default::default(), coats: Default::default(), shades: Default::default(), decals: RefCell::new((vec![], self.buffer(&[0; 16], st)?)) })
     }
 
     /// Places things in a scene that's already there: `all` of them, instead of those that were. A shape is sent the first time
-    /// it's used, and stays; after that, moving things about is quick.
+    /// it's used, and stays; after that, moving things about is quick. (One that nothing else has any more, such as a hill that
+    /// has since been changed, goes when the next new one comes.)
     pub fn place(&self, up: &Uploaded, all: &[Copy]) -> Result<()> {
         let mut shapes = up.shapes.borrow_mut();
         let there = |shapes: &[(Arc<Shape>, u32)], s: &Arc<Shape>| shapes.iter().find(|x| Arc::ptr_eq(&x.0, s)).map(|x| x.1);
         let mut new: Vec<&Arc<Shape>> = vec![];
+        let fresh = all.iter().any(|c| c.sound() && there(&shapes, &c.shape).is_none());
+        let begin_anew = fresh && shapes.iter().any(|s| Arc::strong_count(&s.0) == 1);
+        if begin_anew {
+            shapes.clear();
+        }
         for c in all.iter().filter(|c| c.sound()) {
             if there(&shapes, &c.shape).is_none() && !new.iter().any(|n| Arc::ptr_eq(n, &c.shape)) {
                 ensure!(c.shape.bvh.depth() <= STACK, "one of the things placed here is nested too deep to draw");
@@ -401,7 +422,7 @@ impl Card {
             let mut tables = up.tables.borrow_mut();
             let mut more: [Vec<u8>; 5] = Default::default();
             // (every table is a whole number of rows: how many are there, with those to come)
-            let had: [u64; 5] = std::array::from_fn(|i| tables[i].size());
+            let had: [u64; 5] = std::array::from_fn(|i| if begin_anew { up.own[i] } else { tables[i].size() });
             let rows = |more: &[Vec<u8>; 5], i: usize| (had[i] + more[i].len() as u64) / 16;
             let mut roots = vec![];
             for s in new {
@@ -557,7 +578,7 @@ impl Card {
             v4(f.up, light.sky),
             v4(light.sun.normalize(), (light.sun_size.to_radians() * 0.5).cos()),
             v4(if sky[0] > 0.0 { Vec3::ZERO } else { light.sun_strength }, shot.cap),
-            [light.air, light.haze, shot.time, light.clouds],
+            [up.air(light.air), light.haze, shot.time, light.clouds],
         ];
         let lens = [camera.lens, camera.focus.unwrap_or(camera.eye.distance(camera.target)).max(0.01), light.grey, bits(up.triangles)];
         // (a plane no point is past, when there's no cut)
@@ -932,5 +953,24 @@ mod tests {
         both.props.set[0].at = Vec3::ZERO;
         card.recoat(&up, &scene, &both).unwrap();
         assert!((mean(&up) - before).length() > 0.03, "the sofa can't be seen");
+    }
+
+    /// A hill whose height is dragged is another shape at each step: those that nobody has any more don't stay on the card.
+    #[test]
+    fn shapes_that_are_gone_are_taken_off_the_card() {
+        use super::super::placed::tests::{block, copy};
+        let Ok(card) = Card::open() else { return };
+        let e = Vec3::X * 9.0;
+        let tris = vec![Tri { a: -e, e1: e * 2.0, e2: Vec3::Y * 9.0, mat: 0, id: 0 }];
+        let corners = vec![Corners { normals: [Vec3::Z; 3], uv: [glam::Vec2::ZERO; 3] }];
+        let s = Scene { bvh: Bvh::build(tris), lamps: vec![], things: vec![0], lamp_of: vec![], sketch: Default::default(), fixtures: vec![], part_of: vec![u32::MAX], corners, mats: vec![Mat::default()], paint: vec![None], pictures: vec![] };
+        let up = card.upload(&s, &card.environment(None).unwrap()).unwrap();
+        let sizes = || up.tables.borrow().iter().map(|t| t.size()).collect::<Vec<_>>();
+        let stays = block(Vec3::ONE, Mat::default());
+        let place = |size: f32| card.place(&up, &[copy(&stays, Vec3::ZERO, 0.0, 1.0), copy(&block(Vec3::splat(size), Mat::default()), Vec3::X, 0.0, 1.0)]).unwrap();
+        place(1.0);
+        let once = sizes();
+        (2..9).for_each(|i| place(i as f32));
+        assert!(sizes() == once && up.shapes.borrow().len() == 2 && once[0] > up.own[0]);
     }
 }
