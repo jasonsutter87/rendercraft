@@ -6,6 +6,8 @@
 - Windows: an installer beside the `.zip`. It asks for no administrator, puts RenderCraft in the Start menu, and it can be removed again under Settings › Apps. Your lights and settings stay. The copy it installs updates itself like the one from the `.zip`.
 - Linux: a `.deb` (Ubuntu, Debian, Mint) and an `.rpm` (Fedora, openSUSE) beside the `.tar.gz` and the AppImage. RenderCraft doesn't write over a copy that came as a package: it tells you when there's a new version, and how to put it in.
 - `rendercraft --version`.
+- Opens `.glb` and `.gltf` models, with their pictures, how rough and metal they are, bumps, glass and glow. A `.gltf` has to have its pictures and shapes inside it: if they are in files beside it, save it as `.glb`.
+- Opens `.dxf` drawings that have surfaces in them (3D faces, closed outlines, hatches). A drawing of only loose lines has nothing to light, and it says so.
 
 ## 0.3.2
 
