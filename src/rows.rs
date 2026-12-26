@@ -58,10 +58,10 @@ pub fn grows(kind: &str) -> bool {
 }
 
 /// How high the ground is at a place near this height: the model's, or the open ground.
-fn ground(s: &Scene, p: Vec3) -> f32 {
+fn ground(s: &Scene, lands: &[Copy], p: Vec3) -> f32 {
     // (from above first, but not through a roof that's over it: the nearest of what's there)
     let mut from = p + Vec3::Z * REACH;
-    let mut best: Option<f32> = None;
+    let mut best = crate::land::height(lands, p.truncate()).filter(|z| (z - p.z).abs() < REACH);
     for _ in 0..16 {
         let Some((t, _)) = s.bvh.hit(from, -Vec3::Z) else { break };
         let z = from.z - t;
@@ -113,17 +113,17 @@ impl Row {
     }
 
     /// All that stands along it.
-    pub fn copies(&self, s: &Scene) -> Vec<Copy> {
-        self.plants(s).into_iter().filter_map(|(kind, at, tint)| Some(Copy { shape: shape(kind)?, at, tint })).collect()
+    pub fn copies(&self, s: &Scene, lands: &[Copy]) -> Vec<Copy> {
+        self.plants(s, lands).into_iter().filter_map(|(kind, at, tint)| Some(Copy { shape: shape(kind)?, at, tint })).collect()
     }
 
     /// The same for the sketch: something simple for each.
-    pub fn stand_ins(&self, s: &Scene) -> Vec<Vec<([Vec3; 3], [f32; 3])>> {
-        self.plants(s).into_iter().map(|(kind, at, _)| rough(kind).into_iter().map(|(t, c)| (t.map(|v| at.transform_point3(v)), c)).collect()).collect()
+    pub fn stand_ins(&self, s: &Scene, lands: &[Copy]) -> Vec<Vec<([Vec3; 3], [f32; 3])>> {
+        self.plants(s, lands).into_iter().map(|(kind, at, _)| rough(kind).into_iter().map(|(t, c)| (t.map(|v| at.transform_point3(v)), c)).collect()).collect()
     }
 
     /// Which plants, and where.
-    fn plants(&self, s: &Scene) -> Vec<(&str, Affine3A, Vec3)> {
+    fn plants(&self, s: &Scene, lands: &[Copy]) -> Vec<(&str, Affine3A, Vec3)> {
         let kinds: Vec<&str> = self.kinds.iter().map(String::as_str).filter(|k| grows(k)).collect();
         if self.path.len() < 2 || kinds.is_empty() {
             return vec![];
@@ -133,7 +133,7 @@ impl Row {
         let hedge = kinds == [HEDGE];
         let put = |at: Vec3, turn: f32, size: Vec3, i: i32| {
             let tint = Vec3::ONE - Vec3::new(0.14, 0.08, 0.16) * roll(i, 6);
-            (Affine3A::from_scale_rotation_translation(size, Quat::from_rotation_z(turn), at.with_z(ground(s, at))), tint)
+            (Affine3A::from_scale_rotation_translation(size, Quat::from_rotation_z(turn), at.with_z(ground(s, lands, at))), tint)
         };
         if hedge {
             // (whole pieces along each straight part, made to fit it)
@@ -147,7 +147,7 @@ impl Row {
                 let (mut at, tint) = put(at, turn, Vec3::new(wide, self.size, self.size), i as i32);
                 // (it leans with the ground from one end to the other, its sides upright, so that it goes up a slope without steps)
                 let half = Vec3::from(at.matrix3.x_axis) * 0.5;
-                let (foot, end) = (Vec3::from(at.translation), |by: Vec3| ground(s, Vec3::from(at.translation) + by));
+                let (foot, end) = (Vec3::from(at.translation), |by: Vec3| ground(s, lands, Vec3::from(at.translation) + by));
                 let (low, high) = (end(-half), end(half));
                 if (high - low).abs() < wide * 1.2 && ((high + low) * 0.5 - foot.z).abs() < 0.3 {
                     at.matrix3.x_axis.z = high - low;
@@ -194,7 +194,7 @@ mod tests {
     fn plants_stand_on_the_ground_along_the_path() {
         let s = slope();
         let r = Row { path: vec![Vec3::new(2.0, 0.0, 1.0), Vec3::new(42.0, 0.0, 21.0), Vec3::new(42.0, 20.0, 21.0)], ..Row::new(&["tree-pine", "tree-pine-young"]) };
-        let feet = |r: &Row| r.copies(&s).iter().map(|c| Vec3::from(c.at.translation)).collect::<Vec<_>>();
+        let feet = |r: &Row| r.copies(&s, &[]).iter().map(|c| Vec3::from(c.at.translation)).collect::<Vec<_>>();
         let all = feet(&r);
         assert!((10..30).contains(&all.len()), "{}", all.len());
         assert!(all.iter().all(|p| (p.z - p.x * 0.5).abs() < 0.01), "one isn't on the slope: {all:?}");
@@ -205,18 +205,18 @@ mod tests {
         assert!((even[1].distance(even[0]) - 2.0).abs() < 0.01 && even.last().unwrap().distance(Vec3::new(42.0, 20.0, 21.0)) < 2.01);
         // however long and however close, there's an end to it, and it's at the end of the path
         let far = Row { path: vec![Vec3::ZERO, Vec3::Y * 9000.0], spacing: 0.2, ..r };
-        assert!(far.sane() && far.copies(&s).len() <= MOST_PLANTS && feet(&far).last().unwrap().y > 8900.0);
+        assert!(far.sane() && far.copies(&s, &[]).len() <= MOST_PLANTS && feet(&far).last().unwrap().y > 8900.0);
     }
 
     #[test]
     fn a_hedge_goes_from_end_to_end() {
         let r = Row { path: vec![Vec3::ZERO, Vec3::Y * 7.3], ..Row::new(&[HEDGE]) };
-        let all = r.copies(&slope());
+        let all = r.copies(&slope(), &[]);
         assert_eq!(all.len(), 7);
         let (lo, hi) = all.iter().map(Copy::extent).fold((Vec3::MAX, Vec3::MIN), |(lo, hi), (a, b)| (lo.min(a), hi.max(b)));
         assert!(lo.y.abs() < 0.12 && (hi.y - 7.3).abs() < 0.12, "{lo} {hi}");
         // up a slope, each piece begins where the one before it ends
-        let up = Row { path: vec![Vec3::X, Vec3::new(9.0, 0.0, 4.5)], ..r }.copies(&slope());
+        let up = Row { path: vec![Vec3::X, Vec3::new(9.0, 0.0, 4.5)], ..r }.copies(&slope(), &[]);
         let end = |c: &Copy, x: f32| c.at.transform_point3(Vec3::X * x);
         assert!(up.len() == 8 && up.windows(2).all(|w| end(&w[0], 0.5).distance(end(&w[1], -0.5)) < 0.01));
     }
@@ -224,8 +224,8 @@ mod tests {
     #[test]
     fn what_cannot_be_planted_is_not() {
         let path = vec![Vec3::ZERO, Vec3::X];
-        assert!(Row { path: path.clone(), ..Row::new(&["sofa"]) }.copies(&slope()).is_empty());
-        assert!(Row::new(&["shrub"]).copies(&slope()).is_empty() && Row { path: vec![Vec3::ZERO; 3], ..Row::new(&["shrub"]) }.copies(&slope()).is_empty());
+        assert!(Row { path: path.clone(), ..Row::new(&["sofa"]) }.copies(&slope(), &[]).is_empty());
+        assert!(Row::new(&["shrub"]).copies(&slope(), &[]).is_empty() && Row { path: vec![Vec3::ZERO; 3], ..Row::new(&["shrub"]) }.copies(&slope(), &[]).is_empty());
         let r = Row { path, ..Row::new(&["shrub"]) };
         assert!(r.sane() && !Row { spacing: 0.0, ..r.clone() }.sane() && !Row { spacing: f32::NAN, ..r.clone() }.sane() && !Row { path: vec![Vec3::NAN], ..r }.sane());
     }

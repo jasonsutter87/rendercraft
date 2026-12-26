@@ -3,6 +3,7 @@
 
 use crate::cover::{Cover, MOST_COVERS};
 use crate::rows::{Row, MOST_ROWS};
+use crate::land::{self, Land, MOST_LANDS};
 use crate::setup::usual;
 use crate::shapes;
 use crate::trace::placed::{self, Copy, Shape};
@@ -81,6 +82,8 @@ pub struct Props {
     pub covers: Vec<Cover>,
     /// plants along paths
     pub rows: Vec<Row>,
+    /// hills and mountains
+    pub lands: Vec<Land>,
     /// how much the plants move in a film, 0 (not at all) to 1
     pub breeze: f32,
     /// in a film: how far into it this is (seconds). Not kept.
@@ -88,8 +91,8 @@ pub struct Props {
     pub now: Option<f32>,
 }
 
-/// Lawns, covered surfaces and rows, and what grew in them.
-pub type Grown = ((Vec<Lawn>, Vec<Cover>, Vec<Row>), Vec<Copy>);
+/// Lawns, covered surfaces and rows, with the hills they're on, and what grew in them.
+pub type Grown = ((Vec<Lawn>, Vec<Cover>, Vec<Row>, Vec<Land>), Vec<Copy>);
 
 fn place(v: Vec3) -> bool {
     v.to_array().into_iter().all(usual)
@@ -100,7 +103,7 @@ impl Props {
     pub fn sane(&self) -> bool {
         let prop = |p: &Prop| p.kind.len() <= 100 && place(p.at) && usual(p.turn) && SIZES.contains(&p.scale) && p.walk.len() <= MOST_STEPS && p.walk.iter().all(|w| place(*w)) && PACES.contains(&p.pace);
         let lawn = |l: &Lawn| place(l.from) && place(l.to) && [l.thick, l.plants].iter().all(|v| (0.0..=1.0).contains(v)) && (0.1..=10.0).contains(&l.tall);
-        (0.0..=1.0).contains(&self.breeze) && self.set.len() <= MOST_PROPS && self.lawns.len() <= MOST_LAWNS && self.set.iter().all(prop) && self.lawns.iter().all(lawn) && self.covers.len() <= MOST_COVERS && self.covers.iter().all(Cover::sane) && self.rows.len() <= MOST_ROWS && self.rows.iter().all(Row::sane)
+        (0.0..=1.0).contains(&self.breeze) && self.set.len() <= MOST_PROPS && self.lawns.len() <= MOST_LAWNS && self.set.iter().all(prop) && self.lawns.iter().all(lawn) && self.covers.len() <= MOST_COVERS && self.covers.iter().all(Cover::sane) && self.rows.len() <= MOST_ROWS && self.rows.iter().all(Row::sane) && self.lands.len() <= MOST_LANDS && self.lands.iter().all(Land::sane)
     }
 
     /// Everything there is to draw, in this scene.
@@ -110,11 +113,13 @@ impl Props {
     }
 
     /// The same, each with which it's of: the things in their order, then the lawns, the covered
-    /// surfaces and the rows (each with all that grows in it).
+    /// surfaces and the rows (each with all that grows in it), and the hills.
     pub fn each(&self, s: &Scene) -> Vec<(u32, Copy)> {
         let mut grown = self.grown(s);
         self.sway(grown.iter_mut().map(|c| &mut c.1));
-        self.things().into_iter().chain(grown).collect()
+        let after = self.set.len() + self.lawns.len() + self.covers.len() + self.rows.len();
+        let lands = land::each(&self.lands).into_iter().map(|(i, c)| ((after + i) as u32, c));
+        self.things().into_iter().chain(grown).chain(lands).collect()
     }
 
     /// Does any of it move in a film?
@@ -159,22 +164,32 @@ impl Props {
     }
 
     fn grown(&self, s: &Scene) -> Vec<(u32, Copy)> {
+        let lands = &land::copies(&self.lands);
         let lawn = |(i, l): (usize, &Lawn)| l.copies(s).into_iter().map(move |c| ((self.set.len() + i) as u32, c));
         let after = self.set.len() + self.lawns.len();
-        let cover = |(i, c): (usize, &Cover)| c.copies(s).into_iter().map(move |c| ((after + i) as u32, c));
-        let row = |(i, r): (usize, &Row)| r.copies(s).into_iter().map(move |c| ((after + self.covers.len() + i) as u32, c));
+        let cover = |(i, c): (usize, &Cover)| c.copies(s, lands).into_iter().map(move |c| ((after + i) as u32, c));
+        let row = |(i, r): (usize, &Row)| r.copies(s, lands).into_iter().map(move |c| ((after + self.covers.len() + i) as u32, c));
         self.lawns.iter().enumerate().flat_map(lawn).chain(self.covers.iter().enumerate().flat_map(cover)).chain(self.rows.iter().enumerate().flat_map(row)).collect()
     }
 
     /// `copies`, with what grew last time in this scene used again if the lawns are the same: finding where grass can stand
     /// takes a while, and a thing that's dragged about is placed anew many times a second.
     pub fn copies_after(&self, s: &Scene, last: &mut Grown) -> Vec<Copy> {
-        if last.0 .0 != self.lawns || last.0 .1 != self.covers || last.0 .2 != self.rows {
-            *last = ((self.lawns.clone(), self.covers.clone(), self.rows.clone()), self.grown(s).into_iter().map(|c| c.1).collect());
+        if last.0 .0 != self.lawns || last.0 .1 != self.covers || last.0 .2 != self.rows || last.0 .3 != self.lands {
+            *last = ((self.lawns.clone(), self.covers.clone(), self.rows.clone(), self.lands.clone()), self.grown(s).into_iter().map(|c| c.1).collect());
         }
         let mut grown = last.1.clone();
         self.sway(grown.iter_mut());
-        self.things().into_iter().map(|c| c.1).chain(grown).collect()
+        self.things().into_iter().map(|c| c.1).chain(grown).chain(land::copies(&self.lands)).collect()
+    }
+
+    /// Puts what stood on the hills there were, or on the open ground, on those there are now.
+    pub fn follow(&mut self, s: &Scene, was: &[Land]) {
+        let (was, now) = (land::copies(was), land::copies(&self.lands));
+        let things = self.set.iter_mut().flat_map(|p| std::iter::once(&mut p.at).chain(&mut p.walk));
+        for p in things.chain(self.covers.iter_mut().map(|c| &mut c.at)).chain(self.rows.iter_mut().flat_map(|r| &mut r.path)) {
+            *p = land::follow(s, &was, &now, *p);
+        }
     }
 }
 
@@ -204,10 +219,12 @@ impl Props {
             let green = [0.55, 0.66, 0.42];
             out.extend([([p(lo.x, lo.y), p(hi.x, lo.y), p(hi.x, hi.y)], green), ([p(lo.x, lo.y), p(hi.x, hi.y), p(lo.x, hi.y)], green)]);
         }
+        out.extend(land::stand_ins(&self.lands));
+        let lands = &land::copies(&self.lands);
         for c in &self.covers {
-            out.extend(s.map_or(vec![], |s| c.stand_in(s)));
+            out.extend(s.map_or(vec![], |s| c.stand_in(s, lands)));
         }
-        for c in s.map_or(vec![], |s| self.rows.iter().flat_map(|r| r.stand_ins(s)).collect()) {
+        for c in s.map_or(vec![], |s| self.rows.iter().flat_map(|r| r.stand_ins(s, lands)).collect()) {
             if out.len() > MOST_STAND_INS {
                 break;
             }
@@ -376,15 +393,20 @@ fn made(name: &str, make: impl FnOnce() -> Option<shapes::Shape>) -> Option<Arc<
     }
     // (a name that's nothing isn't kept: they come from people's files, which could have any number of them)
     let s = make()?;
-    let screen = |c: f32| if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
-    let rough = s.rough.iter().map(|(t, c)| (*t, c.to_array().map(screen))).collect();
+    let rough = rough_of(&s);
     let m = Arc::new(Made { whole: Arc::new(ready(s)), rough });
     all.insert(name.into(), m.clone());
     Some(m)
 }
 
+/// What stands in for a shape in the sketch, its colours as on a screen.
+pub fn rough_of(s: &shapes::Shape) -> Vec<([Vec3; 3], [f32; 3])> {
+    let screen = |c: f32| if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
+    s.rough.iter().map(|(t, c)| (*t, c.to_array().map(screen))).collect()
+}
+
 /// As the tracer wants it.
-fn ready(s: shapes::Shape) -> Shape {
+pub fn ready(s: shapes::Shape) -> Shape {
     let tris = s.tris.iter().zip(&s.mat).enumerate().map(|(i, ([a, b, c], mat))| Tri { a: *a, e1: *b - *a, e2: *c - *a, mat: *mat, id: i as u32 }).collect();
     let corners = s.normals.into_iter().zip(s.uv).map(|(normals, uv)| Corners { normals, uv }).collect();
     Shape::new(tris, corners, s.mats, s.pictures)
