@@ -356,7 +356,7 @@ impl App {
     /// A shelf of ready-made materials, by kind: a click puts one on the picked material, and the sliders below tweak it.
     fn ready_shelf(&mut self, ui: &mut egui::Ui, id: &str) {
         let mut chosen = None;
-        egui::CollapsingHeader::new(RichText::new("Ready-made").font(strong(13.0))).id_salt("ready-made").show(ui, |ui| {
+        egui::CollapsingHeader::new(RichText::new("Ready-made").font(strong(13.0))).id_salt("ready-made").show_unindented(ui, |ui| {
             for group in Group::ALL {
                 ui.label(RichText::new(group.name()).font(strong(12.0)));
                 ui.horizontal_wrapped(|ui| {

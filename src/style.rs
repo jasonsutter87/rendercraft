@@ -350,14 +350,15 @@ pub fn view(ui: &mut Ui, name: &str, picture: Option<&TextureHandle>, on: bool) 
     if cut { says(r, name) } else { r }
 }
 
-/// Pages of the panel: the one that's open is underlined.
-pub fn tabs(ui: &mut Ui, at: &mut usize, names: &[&str]) {
+/// Pages of the panel: the one that's open is underlined. They're closer together where there's less room (`wide` is all there is).
+pub fn tabs(ui: &mut Ui, at: &mut usize, names: &[&str], wide: f32) {
     let c = colours(ui);
+    let all: Vec<_> = names.iter().map(|n| ui.painter().layout_no_wrap((*n).into(), strong(14.0), Color32::PLACEHOLDER)).collect();
+    let room = wide - all.iter().map(|w| w.size().x).sum::<f32>();
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 22.0;
-        for (i, name) in names.iter().enumerate() {
+        ui.spacing_mut().item_spacing.x = (room / (names.len().max(2) - 1) as f32).clamp(6.0, 22.0);
+        for (i, (name, words)) in names.iter().zip(all).enumerate() {
             let on = *at == i;
-            let words = ui.painter().layout_no_wrap((*name).into(), strong(15.0), Color32::PLACEHOLDER);
             let (rect, r) = ui.allocate_exact_size(egui::vec2(words.size().x, 42.0), Sense::click());
             r.widget_info(|| WidgetInfo::selected(Role::Tab, ui.is_enabled(), on, *name));
             ui.painter().galley(egui::pos2(rect.left(), rect.center().y - words.size().y * 0.5), words, if on || r.hovered() { c.text } else { c.muted });
