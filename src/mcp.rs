@@ -183,7 +183,7 @@ mod tests {
         assert!(ask(&s, "ping", json!({}))["result"] == json!({}));
         let list = ask(&s, "tools/list", json!({}));
         let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(names, ["open_model", "scene_info", "render_picture", "make_film", "make_walkthrough", "film_status", "stop_film", "plugins", "run_plugin", "run"]);
+        assert_eq!(names, ["open_model", "scene_info", "render_picture", "make_film", "make_walkthrough", "film_status", "stop_film", "plugins", "run_plugin", "bake_lightmap", "export_webgl_tour", "export_stereo_pano", "benchmark", "run"]);
         assert!(call(&s, "nothing", json!({})).0 && !call(&s, "film_status", json!({})).0);
         assert_eq!([base64(b"M"), base64(b"Ma"), base64(b"Man")], ["TQ==", "TWE=", "TWFu"]);
     }

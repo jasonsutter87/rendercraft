@@ -292,7 +292,7 @@ impl Net {
             let ph = (end - top).next_multiple_of(ALIGN);
             let mut input = Map::new(pw, INPUTS, 0, ph);
             let stride = input.stride();
-            for (y, row) in input.data.chunks_exact_mut(stride).take(end - top).enumerate() {
+            each(input.data.chunks_exact_mut(stride).take(end - top).collect(), |y, row| {
                 for x in 0..w {
                     let i = (top + y) * w + x;
                     let px = &mut row[(x + 1) * INPUTS..(x + 2) * INPUTS];
@@ -302,15 +302,16 @@ impl Net {
                     px[3..6].copy_from_slice(&albedo[i].to_array().map(|v| v.clamp(0.0, 1.0)));
                     px[6..].copy_from_slice(&n);
                 }
-            }
+            });
             let clean = self.run(&input, ph);
-            for y in done..upto {
+            each(out[done * w..upto * w].chunks_exact_mut(w).collect(), |r, row_out| {
+                let y = done + r;
                 let row = clean.row((y - top) as isize);
                 for x in 0..w {
                     let p = &row[(x + 1) * 3..(x + 2) * 3];
-                    out[y * w + x] = Vec3::new(untransfer(p[0]), untransfer(p[1]), untransfer(p[2])) / scale;
+                    row_out[x] = Vec3::new(untransfer(p[0]), untransfer(p[1]), untransfer(p[2])) / scale;
                 }
-            }
+            });
             done = upto;
         }
         out

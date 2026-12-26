@@ -39,6 +39,7 @@ impl App {
         self.find.clear();
         self.lamps = true;
         (self.shown, self.asked, self.model) = (None, None, None);
+        (self.baked, self.baked_for, self.baking) = (None, None, None);
         self.reel = Filming { gif: self.reel.gif, size: self.reel.size, quality: self.reel.quality, ..Default::default() };
         let _ = self.ask.send(Ask::Open(path));
     }
@@ -133,9 +134,31 @@ impl App {
                 }
                 Tell::Saved(to) => self.job_over([to], None),
                 Tell::SavedMany(all) => self.job_over(all, None),
-                Tell::Stopped => self.job_over([], None),
-                Tell::Trouble(what) if self.saving() => self.job_over([], Some(what)),
-                Tell::Trouble(what) => (self.note, self.opening, self.stopping, self.refining) = (Some(Note::Trouble(what)), false, false, None),
+                Tell::Device(name) => {
+                    self.active_gpu = Some(name);
+                    (self.baked, self.baked_for, self.baking) = (None, None, None);
+                }
+                Tell::Baking { done, of } => self.baking = Some(done as f32 / of.max(1) as f32),
+                Tell::Baked(cached) => {
+                    self.baking = None;
+                    self.baked = Some(super::BakedState {
+                        size: cached.size,
+                        channels: cached.channels.into_iter().map(|c| (c.group, std::sync::Arc::new(c.rgbm))).collect(),
+                        probes: cached.probes,
+                        probe_size: cached.probe_size,
+                        probe_atlas: std::sync::Arc::new(cached.probe_atlas),
+                        base_gain: glam::Vec3::from_array(cached.gain),
+                    });
+                }
+                Tell::Stopped => {
+                    self.baking = None;
+                    self.job_over([], None);
+                }
+                Tell::Trouble(what) if self.saving() => {
+                    self.baking = None;
+                    self.job_over([], Some(what));
+                }
+                Tell::Trouble(what) => (self.note, self.opening, self.stopping, self.refining, self.baking) = (Some(Note::Trouble(what)), false, false, None, None),
             }
         }
     }

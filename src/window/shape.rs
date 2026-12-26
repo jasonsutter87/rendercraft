@@ -103,34 +103,44 @@ impl App {
         hint(ui, &format!("{w} × {h} pixels. The file says its size, so it prints at the size of the paper."));
     }
 
-    /// Which graphics card draws: the fastest, or one of those here. It's the next time RenderCraft opens that it's used.
+    /// Which graphics card (or CPU) draws: the fastest, or one of those here. Switching takes effect immediately.
     pub(super) fn gpu_choice(&mut self, ui: &mut egui::Ui) {
         // (asking takes a moment, and the answer doesn't change while the window is open)
-        static CARDS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
-        let cards = CARDS.get_or_init(crate::trace::cards);
+        static CARDS: std::sync::OnceLock<Vec<crate::trace::CardChoice>> = std::sync::OnceLock::new();
+        let cards = CARDS.get_or_init(crate::trace::card_choices);
         if cards.len() < 2 && self.desk.gpu.is_none() {
             return;
         }
         style::heading(ui, "Graphics card");
         ui.add_space(2.0);
         let mut chosen = self.desk.gpu.clone();
-        plain_row(ui, "Draw with", |ui| {
-            let text = match &chosen {
-                None => "The fastest".to_string(),
-                Some(n) if cards.contains(n) => n.clone(),
-                Some(n) => format!("{n} (not here)"),
-            };
-            let r = egui::ComboBox::from_id_salt("gpu").width(190.0).selected_text(text).show_ui(ui, |ui| {
-                ui.selectable_value(&mut chosen, None, "The fastest");
-                for c in cards {
-                    ui.selectable_value(&mut chosen, Some(c.clone()), c);
-                }
+        self.when_idle(ui, |ui| {
+            plain_row(ui, "Draw with", |ui| {
+                let text = match &chosen {
+                    None => "The fastest".to_string(),
+                    Some(n) => cards.iter().find(|c| c.id == *n).map_or_else(|| format!("{n} (not here)"), |c| c.label.clone()),
+                };
+                let r = egui::ComboBox::from_id_salt("gpu").width(190.0).selected_text(text).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut chosen, None, "The fastest");
+                    for c in cards {
+                        ui.selectable_value(&mut chosen, Some(c.id.clone()), &c.label);
+                    }
+                });
+                ui.ctx().accesskit_node_builder(r.response.id, |n| n.set_label("Draw with"));
+                style::says(r.response, "Which graphics card or CPU draws the pictures. If the one you pick is gone, the fastest is used.");
             });
-            style::says(r.response, "Which graphics card draws the pictures. If the one you pick is gone, the fastest is used.");
         });
-        hint(ui, "Used from the next time RenderCraft opens.");
+        if let Some(now) = &self.active_gpu {
+            hint(ui, &format!("Using {now}."));
+        }
         if chosen != self.desk.gpu {
-            self.desk.gpu = chosen;
+            self.desk.gpu = chosen.clone();
+            self.keep_desk();
+            (self.shown, self.asked, self.refining) = (None, None, None);
+            if self.name.is_some() {
+                self.opening = true;
+            }
+            let _ = self.ask.send(crate::studio::Ask::Device(chosen));
         }
     }
 

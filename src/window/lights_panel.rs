@@ -32,6 +32,24 @@ impl App {
         if style::row(ui, &self.art.lamp, "All lights", |ui| style::switch(ui, &mut self.lamps, "All lights")).changed() {
             self.touch(false);
         }
+        if self.baked_mode {
+            ui.horizontal(|ui| {
+                ui.label("Lightmap:");
+                let hi = self.baked_size >= 2048;
+                if ui.selectable_label(!hi, "1024").clicked() {
+                    self.baked_size = 1024;
+                    self.baked_for = None;
+                }
+                if ui.selectable_label(hi, "2048").clicked() {
+                    self.baked_size = 2048;
+                    self.baked_for = None;
+                }
+                if button(ui, None, "Re-bake", false, None).clicked() {
+                    self.baked_for = None;
+                }
+            });
+            slider(ui, "Sun LightMix", &mut self.sun_mix, 0.0..=2.0, 0.05, |v| format!("{v:.2}x"));
+        }
         self.add_menu(ui);
         if all.len() > MOST_UNSEARCHED {
             let r = ui.add(line_edit(&mut self.find).hint_text("Search lights"));

@@ -1,13 +1,16 @@
 // (a window shouldn't bring a console along on Windows)
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod bake;
 mod build;
 mod codec;
 mod commands;
 mod contributors;
 #[allow(dead_code)]
 mod denoise;
+mod export;
 mod film;
+mod import;
 mod look;
 mod materials;
 mod mcp;
@@ -15,6 +18,7 @@ mod model;
 mod output;
 mod pano;
 mod passes;
+mod perf;
 mod place;
 mod plugin;
 mod props;
@@ -454,6 +458,43 @@ fn run() -> Result<()> {
         (Some("gpus"), _) => {
             let all = trace::cards();
             println!("{}", if all.is_empty() { "no graphics card was found".to_string() } else { all.join("\n") });
+            return Ok(());
+        }
+        (Some("benchmark"), arg) => {
+            let mut rest = std::env::args().skip(2);
+            let mut model_path = PathBuf::from("scene/room.sketchcraft");
+            let mut baked = false;
+            while let Some(tok) = rest.next() {
+                match tok.as_str() {
+                    "--device" => {
+                        if let Some(d) = rest.next() {
+                            trace::prefer(Some(d));
+                        }
+                    }
+                    "--baked" => baked = true,
+                    _ => model_path = PathBuf::from(tok),
+                }
+            }
+            let _ = arg;
+            let t0 = std::time::Instant::now();
+            let card = trace::Card::open()?;
+            let stage = studio::Stage::open(&card, &model_path, None)?;
+            let t_open = t0.elapsed();
+            let cam = &stage.views[0].1;
+            let setup = setup::Setup::default();
+            let t1 = std::time::Instant::now();
+            let img = studio::still(&card, &stage, cam, &setup, true, [640, 360], 16)?;
+            let t_trace = t1.elapsed();
+            let mut msg = format!("Device: {} (ray_query: {})\nModel: {} (open {:.2}s)\nRealistic 640x360 @ 16 spp: {:.2}s ({}x{})", card.name, card.has_ray_query, model_path.display(), t_open.as_secs_f64(), t_trace.as_secs_f64(), img.width(), img.height());
+            if baked {
+                let t2 = std::time::Instant::now();
+                let res = studio::bake_scene(&card, &stage, &setup, true, 1024, 16, |_, _| true)?;
+                let t_bake = t2.elapsed();
+                if let Some(b) = res {
+                    msg.push_str(&format!("\nBaked 3D {}px ({} ch, {} probes): {:.2}s", b.size, b.channels.len(), b.probes.len(), t_bake.as_secs_f64()));
+                }
+            }
+            println!("{msg}");
             return Ok(());
         }
         (Some("serve"), _) => return serve(),

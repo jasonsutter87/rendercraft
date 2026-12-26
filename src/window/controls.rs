@@ -85,6 +85,7 @@ impl App {
         self.backdrop_controls(ui);
         self.live_controls(ui);
         self.gpu_choice(ui);
+        self.perf_section(ui);
         self.output(ui);
         self.passes_switch(ui);
     }
@@ -180,6 +181,15 @@ impl App {
         moved |= slider(ui, "Warmth", &mut self.post.warmth, -1.0..=1.0, 0.02, |v| if v.abs() < 0.03 { "Neutral".into() } else if v > 0.0 { format!("Warm {:.0}%", v * 100.0) } else { format!("Cool {:.0}%", -v * 100.0) });
         moved |= slider(ui, "Contrast", &mut self.post.contrast, -1.0..=1.0, 0.02, signed);
         moved |= slider(ui, "Bloom", &mut self.post.bloom, 0.0..=1.0, 0.01, |v| if v < 0.005 { "Off".into() } else { format!("{:.0}%", v * 100.0) });
+        ui.collapsing("VFB Post & Color", |ui| {
+            moved |= ui.checkbox(&mut self.post.acescg, "ACEScg color space").changed();
+            moved |= ui.checkbox(&mut self.post.fsr_upscale, "EASU+RCAS upscaler").changed();
+            let pct = |v: f32| if v < 0.005 { "Off".into() } else { format!("{:.0}%", v * 100.0) };
+            moved |= slider(ui, "Glare", &mut self.post.glare, 0.0..=1.0, 0.02, pct);
+            moved |= slider(ui, "Vignette", &mut self.post.vignette, 0.0..=1.0, 0.02, pct);
+            moved |= slider(ui, "Sharpen", &mut self.post.sharpen, 0.0..=1.0, 0.02, pct);
+            moved |= slider(ui, "Film grain", &mut self.post.grain, 0.0..=1.0, 0.02, pct);
+        });
         if moved {
             self.touch(true);
         }

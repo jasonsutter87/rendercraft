@@ -11,7 +11,7 @@ mod profile;
 pub use bvh::{Bvh, Tri};
 pub use coats::{Coat, Coats, Decal, MOST_DECALS};
 pub use library::{Group, READY};
-pub use gpu::{cards, prefer, Card, Uploaded};
+pub use gpu::{card_choices, cards, prefer, render_busy_ns, Card, CardChoice, Uploaded};
 #[cfg(test)]
 pub use lights::Within;
 pub use profile::{read_ies, sane as profile_sane, Profile};
@@ -383,12 +383,27 @@ impl Sums {
         self.albedo.iter().map(|c| *c / self.samples.max(1) as f32).collect()
     }
 
+    /// The light of each pixel, averaged over its samples without denoising.
+    pub fn raw(&self) -> Vec<Vec3> {
+        let k = 1.0 / self.samples.max(1) as f32;
+        self.light.iter().map(|c| *c * k).collect()
+    }
+
     /// The light of each pixel, without its grain.
     pub fn clean(&self) -> Vec<Vec3> {
         let k = 1.0 / self.samples.max(1) as f32;
         let mean = |v: &[Vec3]| -> Vec<Vec3> { v.iter().map(|c| *c * k).collect() };
         let normal: Vec<Vec3> = self.normal.iter().map(|n| n.normalize_or_zero()).collect();
         crate::denoise::clean(&mean(&self.light), &mean(&self.albedo), &normal, self.width as usize, self.height as usize)
+    }
+
+    /// Universal GPU/CPU edge-aware À-Trous SVGF preview filter (fast interactive convergence).
+    pub fn svgf(&self) -> Vec<Vec3> {
+        let k = 1.0 / self.samples.max(1) as f32;
+        let raw = self.raw();
+        let normal: Vec<Vec3> = self.normal.iter().map(|n| n.normalize_or_zero()).collect();
+        let depth: Vec<f32> = self.far.iter().map(|d| *d * k).collect();
+        crate::look::svgf_filter(&raw, &normal, &depth, self.width, self.height)
     }
 }
 

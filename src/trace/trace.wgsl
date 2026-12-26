@@ -898,3 +898,63 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   sums[3u * i + 1u] += vec4f(albedo, sunlit);
   sums[3u * i + 2u] += vec4f(normal, far);
 }
+
+// Bakes diffuse irradiance / PI into `sums[3u * i].rgb` for valid lightmap atlas texels.
+// `sums[3u * i + 1u]` holds `(world_pos.xyz, valid)`, and `sums[3u * i + 2u]` holds `(world_normal.xyz, 0.0)`.
+@compute @workgroup_size(8, 4)
+fn bake_main(@builtin(global_invocation_id) id: vec3u) {
+  let x = id.x;
+  let y = P.job.x + id.y;
+  if (x >= P.size.x || id.y >= P.job.y) { return; }
+  let i = y * P.size.x + x;
+  let pos_v = sums[3u * i + 1u];
+  if (pos_v.w < 0.5) { return; }
+  let p = pos_v.xyz;
+  let n = normalize(sums[3u * i + 2u].xyz);
+  let orig = p + n * 2e-3;
+  let indirect_only = P.right.w > 1.5;
+  var acc = vec3f(0.0);
+  for (var s = P.job.z; s < P.job.z + P.job.w; s++) {
+    rng = mix32(i + mix32(s + mix32(P.size.w + 97u)));
+    var sample_l = vec3f(0.0);
+    if (!indirect_only) {
+      // Direct sun (or HDRI sky sample)
+      if (P.env.x > 0.0) {
+        let sky_s = sky_sample();
+        let to = sky_s.xyz;
+        let ci = dot(n, to);
+        let pdf = sky_pdf(u32(sky_s.w));
+        if (ci > 0.0 && pdf > 0.0) {
+          sample_l += environment[u32(sky_s.w)].xyz * (ci / (PI * pdf)) * visible(orig, to, FAR);
+        }
+      } else {
+        let f_sun = basis(P.sun.xyz);
+        let r = sqrt(rnd() * (1.0 - P.sun.w * P.sun.w));
+        let turn_s = TAU * rnd();
+        let to = normalize(P.sun.xyz + (f_sun.t * cos(turn_s) + f_sun.b * sin(turn_s)) * r);
+        let ci = dot(n, to);
+        if (ci > 0.0) {
+          sample_l += P.sun_e.xyz * (ci / PI) * visible(orig, to, FAR);
+        }
+      }
+      // Direct lamp
+      if (P.lamps.x > 0u) {
+        let l = lamp(which_lamp(), orig);
+        let ci = dot(n, l.to);
+        if (ci > 0.0 && l.far > 0.0) {
+          sample_l += l.light * (ci / PI) * visible(orig, l.to, l.far);
+        }
+      }
+    }
+    // Cosine-weighted indirect hemisphere bounce
+    let f = basis(n);
+    let u1 = rnd();
+    let turn = TAU * rnd();
+    let wi = normalize(f.t * (sqrt(u1) * cos(turn)) + f.b * (sqrt(u1) * sin(turn)) + n * sqrt(max(1.0 - u1, 0.0)));
+    sample_l += trace(orig, wi).light;
+    if (all(sample_l < vec3f(1e20)) && all(sample_l >= vec3f(0.0))) {
+      acc += capped(sample_l);
+    }
+  }
+  sums[3u * i] += vec4f(acc, 0.0);
+}
