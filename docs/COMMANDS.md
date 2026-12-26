@@ -6,7 +6,7 @@ Everything RenderCraft can do without a window is a **command**: a small piece o
 {"cmd": "render_picture", "model": "scene/room.sketchcraft", "view": "Sofa", "save_to": "sofa.png"}
 ```
 
-The assistant's tools (`rendercraft mcp`), scripts (`rendercraft run`), `rendercraft serve` and plugins all go through the same commands, so what one can do, all can. The names and arguments are the ones the assistant's tools have always had. Lengths are metres, z is up, y is north.
+The assistant's tools (`rendercraft mcp`), scripts (`rendercraft run`), `rendercraft serve` and plugins all go through the same commands, so what one can do, all can. The names and arguments are the ones the assistant's tools have always had. Lengths are meters, z is up, y is north.
 
 ## The list
 
@@ -17,7 +17,7 @@ rendercraft commands
 prints each command with its arguments, what they are for and which are needed. From a script or a plugin, `{"cmd": "commands"}` gives the same as JSON. The commands today:
 
 - `open_model`: opens a model and says its views (the model's, and the ones saved in the window: `"saved": true`), lights, size, a good sun and where it says it is.
-- `scene_info`: what the model has that a picture can be changed by: its materials (by the names `materials` takes, with colour, kind and finish), the ready-made materials, its lights and views, how many things and triangles it has, and how big it is. Opens `"model"` if it's given, else says it of the one open.
+- `scene_info`: what the model has that a picture can be changed by: its materials (by the names `materials` takes, with color, kind and finish), the ready-made materials, its lights and views, how many things and triangles it has, and how big it is. Opens `"model"` if it's given, else says it of the one open.
 - `render_picture`: draws a picture, of the model said in `"model"` or else the one opened last. It is kept if `save_to` says where (.png or .jpg); add `"image": true` to have a small copy sent back in the answer.
 - `make_film`: starts a film (.mp4 or .gif) and answers at once while it works on.
 - `make_walkthrough`: a web page of 360° panoramas from several places, linked by rings, to walk through on a computer, a phone or in a headset's browser (see below). It answers when it's done.
@@ -44,7 +44,7 @@ Which graphics card is used is not a command: set `RENDERCRAFT_GPU` to its name 
 
 ## Views and focus
 
-`view` takes the name of one of the model's views, or one saved in the window (**My views**), whichever there is, capitals don't matter. A view saved with a blur and a sharp place keeps them. `blur` (0 to 100) and `focus` (metres from the camera) set depth of field: the picture is sharp at `focus` (where the camera looks, if not said) and soft in front and behind, as much as `blur` says. They are in `camera_points` too, and a film moves smoothly from one to the other.
+`view` takes the name of one of the model's views, or one saved in the window (**My views**), whichever there is, capitals don't matter. A view saved with a blur and a sharp place keeps them. `blur` (0 to 100) and `focus` (meters from the camera) set depth of field: the picture is sharp at `focus` (where the camera looks, if not said) and soft in front and behind, as much as `blur` says. They are in `camera_points` too, and a film moves smoothly from one to the other.
 
 ```
 {"cmd": "render_picture", "view": "By the sofa", "blur": 40, "focus": 2.5, "save_to": "sofa-soft.png"}
@@ -53,14 +53,14 @@ Which graphics card is used is not a command: set `RENDERCRAFT_GPU` to its name 
 ## Lights, decals and what's saved beside
 
 - A light in `lights` or `add_lights` can take `profile`, a real fitting's shape of light: `"downlight"`, `"spot"`, `"wall_wash"`, the path of an IES file, or `"none"`. It points along `aim`, or straight down.
-- `light_groups` sets lights together: `[{"name": "Reading", "lights": ["Floor lamp", "Table lamp"], "brightness": 1, "colour": "#ffd2a0"}]`. Also `on` and `kelvin`. A group's setting goes on top of each light's own.
-- `decals` lays pictures on surfaces: `[{"picture": "sign.png", "at": [3, 4.5, 1.9], "width": 1.2, "turn": 8}]`. It goes onto the surface nearest `at` (within half a metre), unless `facing` says which way it faces.
-- `materials` makes a surface another material, for that picture only: `[{"name": "oak floor", "ready": "Walnut"}]`, or `[{"name": "#bfd1d4", "colour": "#a03020", "rough": 0.2, "metal": 0}]`. `name` is one of those `scene_info` lists (capitals don't matter). `ready` starts from a ready-made material on the shelf (`scene_info` lists them: "Brass", "Light oak", "Clear glass", "Still water", ...), and `colour`, `rough` (0 glossy to 1 matte), `metal` (0 to 1), `glass`, `glow`, `ripple` (0 to 1: water) and `caustics` change it from there. What's not said is as the model has it. In a film, say `materials` beside `camera_points`, not inside a `light_points` entry.
+- `light_groups` sets lights together: `[{"name": "Reading", "lights": ["Floor lamp", "Table lamp"], "brightness": 1, "color": "#ffd2a0"}]`. Also `on` and `kelvin`. A group's setting goes on top of each light's own.
+- `decals` lays pictures on surfaces: `[{"picture": "sign.png", "at": [3, 4.5, 1.9], "width": 1.2, "turn": 8}]`. It goes onto the surface nearest `at` (within half a meter), unless `facing` says which way it faces.
+- `materials` makes a surface another material, for that picture only: `[{"name": "oak floor", "ready": "Walnut"}]`, or `[{"name": "#bfd1d4", "color": "#a03020", "rough": 0.2, "metal": 0}]`. `name` is one of those `scene_info` lists (capitals don't matter). `ready` starts from a ready-made material on the shelf (`scene_info` lists them: "Brass", "Light oak", "Clear glass", "Still water", ...), and `color`, `rough` (0 glossy to 1 matte), `metal` (0 to 1), `glass`, `glow`, `ripple` (0 to 1: water) and `caustics` change it from there. What's not said is as the model has it. In a film, say `materials` beside `camera_points`, not inside a `light_points` entry.
 - `props` places things from the library beside the model: `[{"kind": "armchair", "at": [3, 2, 0], "turn": 30, "scale": 1}]`. `at` is where it stands. At `turn` 0 its front is to the south (-y). `commands` lists the kinds. The ground outside is at the third number of `from` in what `open_model` says, which is often a little below the floor (-0.1 in the sample room).
 - `grass` covers level ground between two corners: `[{"from": [-10, -10, 0], "to": [15, 12, 0], "thick": 1, "tall": 1, "plants": 0.1}]`. It leaves out where the model stands.
 - `cover` grows something over a surface of the model, whatever its outline, up and down slopes: `[{"at": [2, -6, 0.4], "mix": "meadow", "thick": 1, "tall": 1, "seed": 0}]`. `at` is any place on it, and `mix` is `"lawn"`, `"meadow"`, `"groundcover"` or `"forest"`.
 - `rows` plants along paths, each plant on the ground under it: `[{"path": [[-12, 3, 0], [3, 10, 0]], "kinds": ["tree-pine", "tree-pine-young"], "spacing": 4, "uneven": 0.5, "aside": 0.8, "turned": 1, "size": 1, "sizes": 0.3, "seed": 0}]`. A row of only `"hedge"` goes from end to end without gaps.
-- `terrain` puts hills and mountains round the model: `[{"form": "mountain", "at": [250, 1500, 0], "wide": 1600, "tall": 480, "turn": 0, "soft": 0.5, "earth": false, "seed": 0}]`. `form` is `"hill"`, `"ridge"`, `"mountain"`, `"volcano"`, `"crater"`, or `"map"` with a `"file"`: a greyscale PNG or JPEG, black for low, north at its top. Props, rows and covers given places on the open ground stand on the hill that's there.
+- `terrain` puts hills and mountains round the model: `[{"form": "mountain", "at": [250, 1500, 0], "wide": 1600, "tall": 480, "turn": 0, "soft": 0.5, "earth": false, "seed": 0}]`. `form` is `"hill"`, `"ridge"`, `"mountain"`, `"volcano"`, `"crater"`, or `"map"` with a `"file"`: a grayscale PNG or JPEG, black for low, north at its top. Props, rows and covers given places on the open ground stand on the hill that's there.
 - In a film, a person can `walk`: `{"kind": "person-man", "at": [0, -4, -0.1], "walk": [[4, -4, -0.1], [4, -8, -0.1]], "pace": 1.3}`, and `"breeze": 0.5` moves plants and grass. A picture shows them standing still.
 - `sky` lights the scene with a photographed sky in place of the sun: `"clear"`, `"clouds"`, `"overcast"`, `"golden"`, `"dusk"`, `"night"` (by Poly Haven, fetched from polyhaven.com the first time one is used) or the path of a `.hdr` file. `sky_turn` turns it (degrees), `sky_light` is how strongly it lights and `sky_behind` how bright it looks (0 to 4, 1 as it is).
 - `backdrop` (`"clear"`, `"#rrggbb"` or a picture) is what shows where the sky would be, and `passes: true` saves the passes beside the picture ("<name> passes.exr", "<name> depth.png", ...).

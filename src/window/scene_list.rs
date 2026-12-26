@@ -250,7 +250,7 @@ impl App {
         let mut changed = false;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            for (v, name, says) in [(&mut at.x, "x", "East, in metres"), (&mut at.y, "y", "North, in metres"), (&mut at.z, "z", "Up, in metres")] {
+            for (v, name, says) in [(&mut at.x, "x", "East, in meters"), (&mut at.y, "y", "North, in meters"), (&mut at.z, "z", "Up, in meters")] {
                 changed |= number(ui, v, name, says, 0.01, -FARTHEST..=FARTHEST, " m");
             }
         });
@@ -279,8 +279,8 @@ impl App {
                 }
                 Held::Land(i) => {
                     changed |= number(ui, &mut p.lands[i].turn, "Turn", "Degrees, from above and to the left", 0.5, 0.0..=360.0, "°");
-                    changed |= number(ui, &mut p.lands[i].wide, "Width", "Metres across", 1.0, WIDTHS, " m");
-                    changed |= number(ui, &mut p.lands[i].tall, "Height", "Metres high", 0.2, HEIGHTS, " m");
+                    changed |= number(ui, &mut p.lands[i].wide, "Width", "Meters across", 1.0, WIDTHS, " m");
+                    changed |= number(ui, &mut p.lands[i].tall, "Height", "Meters high", 0.2, HEIGHTS, " m");
                 }
                 _ => {}
             }

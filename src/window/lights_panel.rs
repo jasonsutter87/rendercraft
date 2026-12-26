@@ -232,7 +232,7 @@ impl App {
                     (d.group, changed) = (self.dials.groups.len() as u8, true);
                 }
             });
-            style::says(r.response, "Lights in a group are turned up, down or to another colour together. The groups are set under the list of lights, with none picked.");
+            style::says(r.response, "Lights in a group are turned up, down or to another color together. The groups are set under the list of lights, with none picked.");
         });
         changed
     }

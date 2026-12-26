@@ -48,7 +48,7 @@ impl App {
             None if !id.starts_with('#') => id.to_string(),
             None if m.kind == Kind::Glass => "Glass".into(),
             None if m.metal > 0.5 => "Metal".into(),
-            None => "Colour".into(),
+            None => "Color".into(),
         };
         let mut labels: Vec<String> = paints.iter().map(|(id, m)| label(id, m)).collect();
         // (several the same get a number, as lights do)
@@ -303,7 +303,7 @@ impl App {
         // a colour of one's own
         let rgba = chip(swatch(&base, self.coats.get(&id))).to_srgba_unmultiplied();
         let mut srgb = [rgba[0], rgba[1], rgba[2]];
-        labelled(ui, "Colour", |ui| {
+        labelled(ui, "Color", |ui| {
             ui.color_edit_button_srgb(&mut srgb);
             if self.coats.get(&id).is_some_and(|c| c.color.is_some()) && button(ui, None, "Model's", false, None).clicked() {
                 self.change_coat(&id, |c| c.color = None);
@@ -318,7 +318,7 @@ impl App {
         // water takes over see-through, so only one of the two shows at a time
         let is_water = coat.ripple.is_some();
         let mut water = is_water;
-        if labelled(ui, "Water", |ui| style::says(style::switch(ui, &mut water, "Water"), "Makes it water — see-through, reflective and gently moving. The colour tints its depth.")).changed() {
+        if labelled(ui, "Water", |ui| style::says(style::switch(ui, &mut water, "Water"), "Makes it water — see-through, reflective and gently moving. The color tints its depth.")).changed() {
             self.change_coat(&id, |c| c.ripple = water.then_some(0.35));
         }
         if is_water {
@@ -334,7 +334,7 @@ impl App {
             }
         } else {
             let mut see_through = glass;
-            if labelled(ui, "See-through", |ui| style::says(style::switch(ui, &mut see_through, "See-through"), "Glass, like a window. The colour tints it — white is clearest.")).changed() {
+            if labelled(ui, "See-through", |ui| style::says(style::switch(ui, &mut see_through, "See-through"), "Glass, like a window. The color tints it — white is clearest.")).changed() {
                 let base_glass = base.kind == Kind::Glass;
                 self.change_coat(&id, |c| c.glass = (see_through != base_glass).then_some(see_through));
             }
