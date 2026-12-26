@@ -12,6 +12,9 @@ pub fn plant(id: &str) -> Option<Shape> {
         "tree-broadleaf" => grow(&BROADLEAF, 11),
         "tree-birch" => grow(&BIRCH, 21),
         "tree-olive" => grow(&OLIVE, 34),
+        "tree-pine" => pine(&TALL_PINE, 51),
+        "tree-pine-young" => pine(&YOUNG_PINE, 61),
+        "hedge" => hedge(),
         "shrub" => grow(&SHRUB, 41),
         "plant-potted" => super::pots::potted(),
         "grass-ornamental" => super::pots::ornamental(),
@@ -149,6 +152,143 @@ const SHRUB: Species = Species {
     twist: 0.0,
     outward: 0.0,
 };
+
+/// What pines are made of: needles, in bundles, and reddish bark. (They don't fork as the others do: see `pine`.)
+const PINE: Species = Species {
+    size: 1.0,
+    seed: 5,
+    levels: &[],
+    leaves_from: 0,
+    spacing: 0.016,
+    leaf: Kind { len: 0.2, wide: 0.1, stations: 1, droop: 0.12, widest: 0.5 },
+    gloss: (0.45, 0.15),
+    veins: 0.0,
+    greens: [Vec3::new(0.022, 0.062, 0.018), Vec3::new(0.035, 0.085, 0.022), Vec3::new(0.055, 0.105, 0.028)],
+    bark: Vec3::new(0.095, 0.055, 0.035),
+    pale: false,
+    flare: 0.4,
+    twist: 0.0,
+    outward: 0.0,
+};
+
+const HEDGE: Species = Species { seed: 6, leaf: Kind { len: 0.045, wide: 0.62, stations: 1, droop: 0.15, widest: 0.45 }, gloss: (0.4, 0.25), veins: 0.5, greens: [Vec3::new(0.02, 0.07, 0.014), Vec3::new(0.028, 0.092, 0.018), Vec3::new(0.045, 0.12, 0.024)], bark: Vec3::new(0.05, 0.04, 0.028), ..PINE };
+
+struct Pine {
+    height: f32,
+    radius: f32,
+    /// how far up the lowest branches are
+    from: f32,
+    /// how many rings of branches, and how many in each
+    rings: usize,
+    each: usize,
+    /// how long a branch is, by how far up the crown it is (0 to 1)
+    long: fn(f32) -> f32,
+    /// how steeply they rise, at the bottom and at the top
+    rise: (f32, f32),
+    /// how much its branches differ, and how long its needles are
+    uneven: f32,
+    needle: f32,
+}
+
+/// An old one: a tall bare trunk, and a loose crown.
+const TALL_PINE: Pine = Pine { height: 13.2, radius: 0.21, from: 0.42, rings: 11, each: 3, long: |t| 0.6 + 2.5 * (std::f32::consts::PI * (0.22 + 0.74 * t)).sin().max(0.0), rise: (0.0, 1.0), uneven: 0.55, needle: 1.25 };
+/// A young one, a cone down to the ground.
+const YOUNG_PINE: Pine = Pine { height: 4.7, radius: 0.065, from: 0.05, rings: 16, each: 5, long: |t| 0.06 + 1.3 * (1.0 - t).powf(0.85), rise: (0.12, 1.3), uneven: 0.22, needle: 0.7 };
+
+fn pine(of: &Pine, seed: u64) -> Shape {
+    let mut g = Grower { sp: &PINE, b: Builder::default(), rng: Rng::new(seed * 7919), leaves: vec![], wood: 0 };
+    // the trunk, not quite straight
+    let bend = g.rng.unit() * of.height * 0.018;
+    let trunk = |t: f32| Vec3::new(bend.x, bend.y, 0.0) * (t * 5.0).sin() + Vec3::Z * (t * of.height);
+    let pts: Vec<Vec3> = (0..=14).map(|i| trunk((i as f32 / 14.0).powf(1.2))).collect();
+    let radii: Vec<f32> = pts.iter().map(|p| of.radius * (1.0 - 0.93 * p.z / of.height) * (1.0 + PINE.flare * (-p.z / 0.35).exp())).collect();
+    g.b.tube(&pts, &radii, 10, 0, ((std::f32::consts::TAU * of.radius / 0.5).round().max(1.0), 1.0 / 0.9), true);
+    let mut golden = 0.0;
+    for ring in 0..of.rings {
+        for _ in 0..of.each {
+            let t = ((ring as f32 + g.rng.range(0.0, 1.0)) / of.rings as f32).min(1.0);
+            let up = of.from + (0.985 - of.from) * t;
+            golden += 2.399963 + g.rng.range(-0.6, 0.6);
+            let out = Vec3::new(golden.cos(), golden.sin(), 0.0);
+            let len = (of.long)(t) * g.rng.range(1.0 - of.uneven, 1.0 + 0.4 * of.uneven);
+            let rise = of.rise.0 + (of.rise.1 - of.rise.0) * t + g.rng.range(-0.3, 0.3) * of.uneven;
+            limb(&mut g, trunk(up), (out + Vec3::Z * rise).normalize(), len, (0.012 * len + 0.004).min(of.radius * 0.5), 0, of.needle);
+        }
+    }
+    let top = trunk(1.0);
+    tuft(&mut g, top, Vec3::Z, of.needle, 46);
+    g.finish()
+}
+
+/// A branch of a pine: it bends up to the light, forks into smaller ones along its outer part, and the last of them end in tufts.
+fn limb(g: &mut Grower, from: Vec3, dir: Vec3, len: f32, thick: f32, depth: usize, needle: f32) {
+    let wander = g.rng.unit() * 0.12;
+    let at = |s: f32| from + dir * (len * s) + (Vec3::Z * 0.2 + wander) * (len * s * s);
+    let way: Vec<Vec3> = (0..=3).map(|i| at(i as f32 / 3.0)).collect();
+    let before = g.b.len();
+    g.b.tube(&way, &[1.0, 0.75, 0.5, 0.25].map(|v| v * thick), if depth == 0 { 5 } else { 3 }, u32::from(depth > 0), (1.0, 1.1), false);
+    if depth == 0 {
+        g.wood += g.b.len() - before;
+    }
+    let end = (at(1.0) - at(0.9)).normalize_or(dir);
+    if depth == 2 || len < 0.22 {
+        tuft(g, at(1.0), end, needle, 30);
+        tuft(g, at(0.55), end, needle, 14);
+        return;
+    }
+    let forks = ((len * if depth == 0 { 3.4 } else { 5.0 }).ceil() as usize).clamp(3, 9);
+    for k in 0..forks {
+        let s = 0.3 + 0.66 * (k as f32 + g.rng.f()) / forks as f32;
+        let side = end.cross(Vec3::Z).normalize_or(Vec3::X) * if k % 2 == 0 { 1.0 } else { -1.0 };
+        let d = (end * 0.8 + side * g.rng.range(0.3, 1.0) + Vec3::Z * g.rng.range(-0.05, 0.75)).normalize();
+        let long = len * g.rng.range(0.24, 0.42) * (1.25 - 0.5 * s);
+        limb(g, at(s), d, long, thick * 0.45, depth + 1, needle);
+    }
+    tuft(g, at(1.0), end, needle, 34);
+}
+
+/// Needles all round the end of a twig, forward and out.
+fn tuft(g: &mut Grower, at: Vec3, dir: Vec3, size: f32, count: usize) {
+    for _ in 0..count {
+        let along = (dir * 0.55 + g.rng.unit()).normalize_or(dir);
+        let base = at - dir * (g.rng.f() * 0.12 * size);
+        let (long, m) = (size * g.rng.range(0.75, 1.2), 2 + g.rng.below(LEAF_COLOURS as usize) as u32);
+        let up = Vec3::Z + g.rng.unit() * 0.6;
+        leaf::add(&mut g.b, &PINE.leaf, base, along, up, long, m);
+        g.leaves.push((base + along * PINE.leaf.len * long * 0.5, m));
+    }
+}
+
+/// A metre of clipped hedge, east to west: set end to end, they make one.
+fn hedge() -> Shape {
+    let mut g = Grower { sp: &HEDGE, b: Builder::default(), rng: Rng::new(71 * 7919), leaves: vec![], wood: 0 };
+    let half = Vec3::new(0.5, 0.29, 0.58);
+    let middle = Vec3::Z * half.z;
+    // (dark inside, so that one doesn't see through it)
+    let c = |x: f32, y: f32, z: f32| middle + Vec3::new(x * (half.x - 0.05), y * (half.y - 0.07), z * (half.z - 0.07) - 0.07);
+    for ([p, q, r, s], n) in [
+        ([c(-1.0, -1.0, -1.0), c(1.0, -1.0, -1.0), c(1.0, -1.0, 1.0), c(-1.0, -1.0, 1.0)], -Vec3::Y),
+        ([c(1.0, 1.0, -1.0), c(-1.0, 1.0, -1.0), c(-1.0, 1.0, 1.0), c(1.0, 1.0, 1.0)], Vec3::Y),
+        ([c(-1.0, -1.0, 1.0), c(1.0, -1.0, 1.0), c(1.0, 1.0, 1.0), c(-1.0, 1.0, 1.0)], Vec3::Z),
+        ([c(-1.0, 1.0, -1.0), c(-1.0, -1.0, -1.0), c(-1.0, -1.0, 1.0), c(-1.0, 1.0, 1.0)], -Vec3::X),
+        ([c(1.0, -1.0, -1.0), c(1.0, 1.0, -1.0), c(1.0, 1.0, 1.0), c(1.0, -1.0, 1.0)], Vec3::X),
+    ] {
+        g.b.quad([p, q, r, s], [n; 4], [glam::Vec2::splat(0.3); 4], 2);
+    }
+    g.wood = g.b.len();
+    for (n, u, v, count) in [(-Vec3::Y, Vec3::X, Vec3::Z, 3600), (Vec3::Y, Vec3::X, Vec3::Z, 3600), (Vec3::Z, Vec3::X, Vec3::Y, 2000), (-Vec3::X, Vec3::Y, Vec3::Z, 1900), (Vec3::X, Vec3::Y, Vec3::Z, 1900)] {
+        for _ in 0..count {
+            let deep = g.rng.f() * g.rng.f() * 0.08;
+            let p = middle + (n + u * g.rng.range(-1.0, 1.0) + v * g.rng.range(-1.0, 1.0)) * half - n * deep;
+            let along = (g.rng.unit() + n * 0.35 + Vec3::Z * 0.3).normalize_or(Vec3::Z);
+            let (size, m) = (g.rng.range(0.7, 1.25), 2 + g.rng.below(LEAF_COLOURS as usize) as u32);
+            let up = n + g.rng.unit() * 0.7;
+            leaf::add(&mut g.b, &HEDGE.leaf, p, along, up, size, m);
+            g.leaves.push((p, m));
+        }
+    }
+    g.finish()
+}
 
 struct Grower<'a> {
     sp: &'a Species,

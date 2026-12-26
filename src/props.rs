@@ -2,6 +2,7 @@
 //! left alone; these are kept with its materials and lights on this computer.
 
 use crate::cover::{Cover, MOST_COVERS};
+use crate::rows::{Row, MOST_ROWS};
 use crate::setup::usual;
 use crate::shapes;
 use crate::trace::placed::{self, Copy, Shape};
@@ -78,6 +79,8 @@ pub struct Props {
     pub lawns: Vec<Lawn>,
     /// surfaces of the model that are covered
     pub covers: Vec<Cover>,
+    /// plants along paths
+    pub rows: Vec<Row>,
     /// how much the plants move in a film, 0 (not at all) to 1
     pub breeze: f32,
     /// in a film: how far into it this is (seconds). Not kept.
@@ -85,8 +88,8 @@ pub struct Props {
     pub now: Option<f32>,
 }
 
-/// Lawns and covered surfaces, and what grew in them.
-pub type Grown = (Vec<Lawn>, Vec<Cover>, Vec<Copy>);
+/// Lawns, covered surfaces and rows, and what grew in them.
+pub type Grown = ((Vec<Lawn>, Vec<Cover>, Vec<Row>), Vec<Copy>);
 
 fn place(v: Vec3) -> bool {
     v.to_array().into_iter().all(usual)
@@ -97,7 +100,7 @@ impl Props {
     pub fn sane(&self) -> bool {
         let prop = |p: &Prop| p.kind.len() <= 100 && place(p.at) && usual(p.turn) && SIZES.contains(&p.scale) && p.walk.len() <= MOST_STEPS && p.walk.iter().all(|w| place(*w)) && PACES.contains(&p.pace);
         let lawn = |l: &Lawn| place(l.from) && place(l.to) && [l.thick, l.plants].iter().all(|v| (0.0..=1.0).contains(v)) && (0.1..=10.0).contains(&l.tall);
-        (0.0..=1.0).contains(&self.breeze) && self.set.len() <= MOST_PROPS && self.lawns.len() <= MOST_LAWNS && self.set.iter().all(prop) && self.lawns.iter().all(lawn) && self.covers.len() <= MOST_COVERS && self.covers.iter().all(Cover::sane)
+        (0.0..=1.0).contains(&self.breeze) && self.set.len() <= MOST_PROPS && self.lawns.len() <= MOST_LAWNS && self.set.iter().all(prop) && self.lawns.iter().all(lawn) && self.covers.len() <= MOST_COVERS && self.covers.iter().all(Cover::sane) && self.rows.len() <= MOST_ROWS && self.rows.iter().all(Row::sane)
     }
 
     /// Everything there is to draw, in this scene.
@@ -106,8 +109,8 @@ impl Props {
         self.each(s).into_iter().map(|c| c.1).collect()
     }
 
-    /// The same, each with which it's of: the things in their order, then the lawns and the covered
-    /// surfaces (each with all that grows in it).
+    /// The same, each with which it's of: the things in their order, then the lawns, the covered
+    /// surfaces and the rows (each with all that grows in it).
     pub fn each(&self, s: &Scene) -> Vec<(u32, Copy)> {
         let mut grown = self.grown(s);
         self.sway(grown.iter_mut().map(|c| &mut c.1));
@@ -116,7 +119,7 @@ impl Props {
 
     /// Does any of it move in a film?
     pub fn moves(&self) -> bool {
-        self.set.iter().any(Prop::walks) || self.breeze > 0.0 && (!self.lawns.is_empty() || !self.covers.is_empty() || self.set.iter().any(Prop::grows))
+        self.set.iter().any(Prop::walks) || self.breeze > 0.0 && (!self.lawns.is_empty() || !self.covers.is_empty() || !self.rows.is_empty() || self.set.iter().any(Prop::grows))
     }
 
     /// The same, as it is this far into a film.
@@ -127,7 +130,10 @@ impl Props {
     /// Leans what grows in a lawn with the breeze, which goes over it in waves.
     fn sway<'a>(&self, all: impl Iterator<Item = &'a mut Copy>) {
         if let Some(t) = self.now.filter(|_| self.breeze > 0.0) {
-            all.for_each(|c| c.at = leant(c.at, self.breeze, t, 0.35, 5.5));
+            all.for_each(|c| {
+                let tall = c.shape.extent().1.z * c.at.z_axis.length();
+                c.at = if tall > 0.8 { stirred(c.at, self.breeze, t, tall) } else { leant(c.at, self.breeze, t, 0.35, 5.5) };
+            });
         }
     }
 
@@ -147,9 +153,7 @@ impl Props {
                 c.shape = made(&format!("{} walking {n}", p.kind), || shapes::walking(&p.kind, n as f32 / POSES))?.whole.clone();
             }
         } else if p.grows() && self.breeze > 0.0 {
-            // (a big one gives less, and slower)
-            let tall = c.extent().1.z - p.at.z;
-            c.at = leant(c.at, self.breeze, t, 0.1 / tall.max(1.0).sqrt() * 0.6, 4.0 / tall.max(1.0).sqrt());
+            c.at = stirred(c.at, self.breeze, t, c.extent().1.z - p.at.z);
         }
         Some(c)
     }
@@ -158,16 +162,17 @@ impl Props {
         let lawn = |(i, l): (usize, &Lawn)| l.copies(s).into_iter().map(move |c| ((self.set.len() + i) as u32, c));
         let after = self.set.len() + self.lawns.len();
         let cover = |(i, c): (usize, &Cover)| c.copies(s).into_iter().map(move |c| ((after + i) as u32, c));
-        self.lawns.iter().enumerate().flat_map(lawn).chain(self.covers.iter().enumerate().flat_map(cover)).collect()
+        let row = |(i, r): (usize, &Row)| r.copies(s).into_iter().map(move |c| ((after + self.covers.len() + i) as u32, c));
+        self.lawns.iter().enumerate().flat_map(lawn).chain(self.covers.iter().enumerate().flat_map(cover)).chain(self.rows.iter().enumerate().flat_map(row)).collect()
     }
 
     /// `copies`, with what grew last time in this scene used again if the lawns are the same: finding where grass can stand
     /// takes a while, and a thing that's dragged about is placed anew many times a second.
     pub fn copies_after(&self, s: &Scene, last: &mut Grown) -> Vec<Copy> {
-        if last.0 != self.lawns || last.1 != self.covers {
-            *last = (self.lawns.clone(), self.covers.clone(), self.grown(s).into_iter().map(|c| c.1).collect());
+        if last.0 .0 != self.lawns || last.0 .1 != self.covers || last.0 .2 != self.rows {
+            *last = ((self.lawns.clone(), self.covers.clone(), self.rows.clone()), self.grown(s).into_iter().map(|c| c.1).collect());
         }
-        let mut grown = last.2.clone();
+        let mut grown = last.1.clone();
         self.sway(grown.iter_mut());
         self.things().into_iter().map(|c| c.1).chain(grown).collect()
     }
@@ -201,6 +206,12 @@ impl Props {
         }
         for c in &self.covers {
             out.extend(s.map_or(vec![], |s| c.stand_in(s)));
+        }
+        for c in s.map_or(vec![], |s| self.rows.iter().flat_map(|r| r.stand_ins(s)).collect()) {
+            if out.len() > MOST_STAND_INS {
+                break;
+            }
+            out.extend(c);
         }
         out
     }
@@ -275,6 +286,12 @@ fn leant(at: Affine3A, breeze: f32, t: f32, most: f32, speed: f32) -> Affine3A {
     Affine3A { matrix3: glam::Mat3A::from(lean) * at.matrix3, translation: at.translation }
 }
 
+/// A shrub or a tree, this tall, in a breeze: a big one gives less, and slower.
+fn stirred(at: Affine3A, breeze: f32, t: f32, tall: f32) -> Affine3A {
+    let slow = tall.max(1.0).sqrt();
+    leant(at, breeze, t, 0.1 / slow * 0.6, 4.0 / slow)
+}
+
 /// A number from 0 to 1 that is always the same for the same place in a lawn.
 pub fn chance(x: i32, y: i32, which: u32) -> f32 {
     let mut h = (x as u32).wrapping_mul(0x9E37_79B1) ^ (y as u32).wrapping_mul(0x85EB_CA77) ^ which.wrapping_mul(0xC2B2_AE3D);
@@ -335,6 +352,11 @@ impl Lawn {
         }
         out
     }
+}
+
+/// What stands in for one of the library in the sketch, in its own space.
+pub fn rough(kind: &str) -> Vec<([Vec3; 3], [f32; 3])> {
+    made(kind, || shapes::make(kind)).map_or(vec![], |m| m.rough.clone())
 }
 
 /// A shape as the tracer has it, and what stands in for it in the sketch: triangles, with a colour each as on a screen.

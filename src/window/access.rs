@@ -154,6 +154,31 @@ fn a_prop_is_put_down_picked_and_dragged() {
 }
 
 #[test]
+fn a_row_is_planted_with_clicks_from_place_to_place() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    app.tab = 3;
+    let look = |app: &mut App, e| _ = show(&ctx, e, |ui| app.stage(ui));
+    look(&mut app, vec![]);
+    ctx.memory_mut(|m| m.request_focus(stage::stage_id()));
+    look(&mut app, vec![]);
+    app.coats.props.rows.push(crate::rows::Row { spacing: 0.4, size: 0.2, ..crate::rows::Row::new(&["shrub"]) });
+    app.prop_click = props::PropClick::Path(0);
+    let (from, way) = (app.camera.eye, (app.camera.target - app.camera.eye).with_z(0.0).normalize());
+    for far in [1.0, 2.0, 2.6] {
+        app.camera.target = from + way * far - Vec3::Z * from.z.max(0.5);
+        look(&mut app, press(Key::Enter, Modifiers::NONE));
+    }
+    let row = app.coats.props.rows[0].clone();
+    assert!(row.path.len() == 3 && row.path[0] != row.path[2] && app.prop_click == props::PropClick::Path(0));
+    assert!(row.copies(app.seen().unwrap()).len() > 1);
+    look(&mut app, press(Key::Escape, Modifiers::NONE));
+    assert!(app.prop_click == props::PropClick::Pick, "Esc didn't stop it");
+    // and it's kept with the model's other settings
+    assert!(app.setup().coats.props.rows == [row]);
+}
+
+#[test]
 fn a_surface_is_covered_with_a_click_and_a_wall_is_not() {
     let ctx = egui::Context::default();
     let mut app = app(&ctx);
