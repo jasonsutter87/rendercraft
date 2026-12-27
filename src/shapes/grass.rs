@@ -8,14 +8,25 @@ use super::{textures, Shape};
 use crate::trace::Mat;
 use glam::{Vec2, Vec3};
 
-/// How many different tiles there are: four kinds, each in three densities. `which` is `kind + 4 * density`, and wraps.
-pub const GRASS_TILES: u32 = 12;
+/// How many densities each kind comes in: a whole lawn is of one of them. (Tiles of two side by side show as squares.)
+pub const DENSITIES: u32 = 10;
+
+/// How many different tiles there are: four kinds, each in all the densities. `which` is `kind + 4 * density`, and wraps.
+pub const GRASS_TILES: u32 = 4 * DENSITIES;
 
 /// The colour of the earth under grass, linear: a plain ground that is this dark between the blades looks like lawn.
 pub const EARTH_UNDER_GRASS: Vec3 = Vec3::new(0.028, 0.04, 0.014);
 
-/// How much of the full number of blades each density has (0, 1 and 2 of `which / 4`).
-const DENSITY: [f32; 3] = [1.0, 0.6, 0.35];
+/// How much of the full number of blades each density has: all of them at 0, a tenth at the last.
+pub fn density(level: u32) -> f32 {
+    1.0 - (level % DENSITIES) as f32 / DENSITIES as f32
+}
+
+/// Which density is as thick as this, from 0 (hardly any) to 1.
+pub fn thinned(thick: f32) -> u32 {
+    let much = 0.1 + 0.9 * thick.clamp(0.0, 1.0).powf(1.4);
+    (((1.0 - much) * DENSITIES as f32).round() as u32).min(DENSITIES - 1)
+}
 
 struct Kind {
     blades: usize,
@@ -61,7 +72,7 @@ fn scatter(rng: &mut Rng, count: usize, gap: f32) -> Vec<Vec2> {
 }
 
 /// A 1 m x 1 m patch centred on the origin. `which` = kind (0 short lawn, 1 longer lawn, 2 meadow, 3 lawn with clover) + 4 x
-/// density (0 full, 1 about 60%, 2 about 35% of the blades), and wraps round past `GRASS_TILES`.
+/// density (0 full, and a tenth less for each after it), and wraps round past `GRASS_TILES`.
 pub fn grass_tile(which: u32) -> Shape {
     grass_part(which, None)
 }
@@ -78,9 +89,9 @@ fn within(part: Option<u32>, base: Vec3) -> bool {
 /// The same, or only what grows in one part of it, where it is in the whole.
 pub fn grass_part(which: u32, part: Option<u32>) -> Shape {
     let which = which % GRASS_TILES;
-    let (kind, level) = (&KINDS[(which % 4) as usize], (which / 4) as usize);
+    let (kind, level) = (&KINDS[(which % 4) as usize], which / 4);
     let mut rng = Rng::new(0x6A55 + which as u64);
-    let blades = (kind.blades as f32 * DENSITY[level]) as usize;
+    let blades = (kind.blades as f32 * density(level)) as usize;
     let mut b = Builder::default();
     let spots = scatter(&mut rng, blades, 0.62 / (blades as f32).sqrt());
     for (i, s) in spots.iter().enumerate() {
@@ -118,7 +129,7 @@ pub fn grass_part(which: u32, part: Option<u32>) -> Shape {
         }
     }
     if kind.clover {
-        for _ in 0..(90.0 * DENSITY[level]) as usize {
+        for _ in 0..(90.0 * density(level)) as usize {
             let p = Vec3::new(rng.f() - 0.5, rng.f() - 0.5, rng.range(0.012, 0.03));
             let r = rng.range(0.012, 0.02);
             let before = b.len();
@@ -175,7 +186,7 @@ pub fn groundcover_part(level: u32, part: Option<u32>) -> Shape {
     let mut rng = Rng::new(0x9C0 + u64::from(level));
     let kind = leaf::Kind { len: 0.05, wide: 0.72, stations: 1, droop: 0.25, widest: 0.42 };
     let mut b = Builder::default();
-    let n = (LOW_PLANTS as f32 * DENSITY[level as usize % 3]) as usize;
+    let n = (LOW_PLANTS as f32 * density(level)) as usize;
     for s in scatter(&mut rng, n, 0.62 / (n as f32).sqrt()) {
         let base = Vec3::new(s.x - 0.5, s.y - 0.5, 0.0);
         let (before, spin, high) = (b.len(), rng.range(0.0, std::f32::consts::TAU), rng.range(0.03, 0.11));
@@ -199,7 +210,7 @@ pub fn litter_part(level: u32, part: Option<u32>) -> Shape {
     let mut rng = Rng::new(0xFA11 + u64::from(level));
     let kind = leaf::Kind { len: 0.075, wide: 0.6, stations: 1, droop: -0.25, widest: 0.45 };
     let mut b = Builder::default();
-    for _ in 0..(FALLEN as f32 * DENSITY[level as usize % 3]) as usize {
+    for _ in 0..(FALLEN as f32 * density(level)) as usize {
         let base = Vec3::new(rng.f() - 0.5, rng.f() - 0.5, rng.range(0.004, 0.035));
         let (before, a) = (b.len(), rng.range(0.0, std::f32::consts::TAU));
         let along = Vec3::new(a.cos(), a.sin(), rng.range(-0.05, 0.25));

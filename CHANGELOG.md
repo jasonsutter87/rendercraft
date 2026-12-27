@@ -27,6 +27,8 @@
 - If something goes wrong while a model is opened or drawn, RenderCraft says so and carries on. It used to stop answering until it was started again.
 - A model file made to do harm could keep RenderCraft busy for good when it was opened, or use up the computer's memory. Scenes with a camera that no lens could have aren't opened.
 - A prop, material or sky you changed while making a film with light points is still there when you go back to the picture. It used to go back to how it was before you started the film.
+- A lawn that isn't at full thickness is as thin all over. It used to show light and dark squares.
+- Trees in the sketch look like trees: whole trunks and full crowns, and pines are pines. They used to float, with bits of brown on the ground under them. A hedge is a green block.
 - The panel beside the picture keeps its margin on both sides. With **My views** open (or **Location**, or **Save several views**) everything in it was pushed against the left edge, and the button ran up to the right one.
 - The **Props** tab no longer lies partly under the panel's ••• button.
 

@@ -1,6 +1,6 @@
 use super::sheet;
 use super::*;
-use super::grass::GRASS_TILES;
+use super::grass::{density, thinned, DENSITIES, GRASS_TILES};
 use crate::trace::Card;
 use glam::Vec3;
 use std::path::PathBuf;
@@ -43,6 +43,26 @@ fn contact_sheet_of_people() {
 #[ignore = "draws on the graphics card; set SHAPES_OUT to a folder"]
 fn contact_sheet_of_plants() {
     portraits(Group::Plants, Vec3::new(0.06, 0.1, 0.03));
+}
+
+#[test]
+#[ignore = "draws on the graphics card; set SHAPES_OUT to a folder"]
+fn contact_sheet_of_plants_in_the_sketch() {
+    let (Some(dir), Ok(card)) = (out(), Card::open()) else { return println!("no folder or no graphics card: not drawn") };
+    for id in wanted(Group::Plants) {
+        let r = make(id).unwrap().rough;
+        let normal = |t: &[Vec3; 3]| [(t[1] - t[0]).cross(t[2] - t[0]).normalize_or(Vec3::Z); 3];
+        let s = Shape {
+            tris: r.iter().map(|t| t.0).collect(),
+            normals: r.iter().map(|t| normal(&t.0)).collect(),
+            uv: vec![[glam::Vec2::ZERO; 3]; r.len()],
+            mat: (0..r.len() as u32).collect(),
+            mats: r.iter().map(|t| crate::trace::Mat { color: t.1, rough: 0.9, ..Default::default() }).collect(),
+            pictures: vec![],
+            rough: vec![],
+        };
+        sheet::portrait(&card, &s, 260, 24, Vec3::splat(0.3)).save(dir.join(format!("{id} in the sketch.png"))).unwrap();
+    }
 }
 
 /// Everything in the library, made once for all the tests that look at it.
@@ -109,6 +129,25 @@ fn shapes_keep_to_their_budgets_and_have_a_small_stand_in() {
 }
 
 #[test]
+fn a_tree_in_the_sketch_stands_on_a_whole_trunk() {
+    for kind in ["tree-pine", "tree-pine-young", "tree-broadleaf", "tree-birch", "tree-olive"] {
+        let s = make(kind).unwrap();
+        let bark = s.rough[0].1;
+        let wood: Vec<_> = s.rough.iter().filter(|t| t.1 == bark).map(|t| t.0).collect();
+        let crown = s.rough.iter().filter(|t| t.1 != bark).flat_map(|t| t.0).map(|p| p.z).fold(f32::MAX, f32::min);
+        // no gap from the ground to the crown
+        for i in 0..20 {
+            let z = 0.01 + crown.max(0.3) * i as f32 / 20.0;
+            assert!(wood.iter().any(|t| t.iter().any(|p| p.z <= z) && t.iter().any(|p| p.z >= z)), "{kind} has a gap in its trunk at {z}");
+        }
+        // and one sees its outside
+        let t = wood[0];
+        let (n, middle) = ((t[1] - t[0]).cross(t[2] - t[0]), (t[0] + t[1] + t[2]) / 3.0);
+        assert!(n.dot(middle.with_z(0.0)) > 0.0, "{kind} is inside out");
+    }
+}
+
+#[test]
 fn a_shape_is_the_same_each_time_it_is_made() {
     for (e, s) in all() {
         let again = make(e.id).unwrap();
@@ -122,20 +161,23 @@ fn a_shape_is_the_same_each_time_it_is_made() {
 fn a_grass_tile_is_small_even_all_round_and_leaves_no_bare_edge() {
     for which in 0..GRASS_TILES {
         let g = grass_tile(which);
-        assert!(g.tris.len() >= 3_000 && g.tris.len() <= 15_000, "tile {which} has {} triangles", g.tris.len());
+        assert!(g.tris.len() as f32 >= 8_000.0 * density(which / 4) && g.tris.len() <= 15_000, "tile {which} has {} triangles", g.tris.len());
         let (lo, hi) = span(&g);
         assert!(lo.z > -0.001 && hi.z < 0.5);
         // (blades lean over an edge, but a tile's roots are in its square)
         assert!(g.tris.iter().all(|t| t[0].x.abs() < 0.5 + 0.45 && t[0].y.abs() < 0.5 + 0.45));
         // blades are evenly spread, wrapping at the edges: no cell of a coarse grid is much emptier than the rest
-        let mut cells = [0u32; 64];
+        // (with fewer blades it takes bigger cells to tell)
+        let n = if density(which / 4) > 0.45 { 8 } else { 3 };
+        let mut cells = vec![0u32; n * n];
         for t in g.tris.iter().filter(|t| t[0].z < 0.002) {
-            let (x, y) = (((t[0].x + 0.5) * 8.0).floor().clamp(0.0, 7.0) as usize, ((t[0].y + 0.5) * 8.0).floor().clamp(0.0, 7.0) as usize);
-            cells[y * 8 + x] += 1;
+            let (x, y) = ([t[0].x, t[0].y].map(|v| (((v + 0.5) * n as f32).max(0.0) as usize).min(n - 1))).into();
+            cells[y * n + x] += 1;
         }
-        let mean = cells.iter().sum::<u32>() as f32 / 64.0;
+        let mean = cells.iter().sum::<u32>() as f32 / (n * n) as f32;
         assert!(cells.iter().all(|c| *c as f32 > mean * 0.4 && (*c as f32) < mean * 1.9), "tile {which}: {cells:?}");
     }
+    assert!(thinned(1.0) == 0 && thinned(0.0) == DENSITIES - 1 && (0..20).all(|i| thinned(i as f32 / 20.0) >= thinned((i + 1) as f32 / 20.0)));
     // the same one comes back for the number past the last
     assert!(grass_tile(0).tris == grass_tile(GRASS_TILES).tris);
 }

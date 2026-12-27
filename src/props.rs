@@ -359,6 +359,7 @@ impl Lawn {
             let from = Vec3::new(x, y, top);
             s.bvh.hit(from, -Vec3::Z).is_none_or(|(t, i)| s.things[s.bvh.tris[i].id as usize] == GROUND || top - t < lo.z + 0.02)
         };
+        let thin = shapes::thinned(self.thick);
         let mut out = vec![];
         for j in 0..n.y as i32 {
             for i in 0..n.x as i32 {
@@ -372,13 +373,9 @@ impl Lawn {
                 let at = Affine3A::from_scale_rotation_translation(Vec3::new(tile.x, tile.y, self.tall), Quat::IDENTITY, middle) * Affine3A::from_quat(turn);
                 // no two patches of grass are quite one green
                 let tint = Vec3::ONE - Vec3::new(0.16, 0.10, 0.18) * chance(i, j, 2);
-                // (three densities are made; between them, some tiles are of one and some of the next, and below the least, some are bare)
-                let sparse = (1.0 - self.thick) * 3.0 + chance(i, j, 10) - 0.5;
-                if sparse < 2.5 {
-                    let clover = chance(i, j, 3) < self.plants;
-                    let kind = if clover { 2 + u32::from(chance(i, j, 11) < 0.5) } else { u32::from(self.tall > 1.6) };
-                    out.extend(grass(kind + 4 * sparse.round().clamp(0.0, 2.0) as u32).map(|shape| Copy { shape, at, tint }));
-                }
+                let clover = chance(i, j, 3) < self.plants;
+                let kind = if clover { 2 + u32::from(chance(i, j, 11) < 0.5) } else { u32::from(self.tall > 1.6) };
+                out.extend(grass(kind + 4 * thin).map(|shape| Copy { shape, at, tint }));
                 if chance(i, j, 4) < self.plants {
                     let off = Vec3::new(chance(i, j, 5) - 0.5, chance(i, j, 6) - 0.5, 0.0) * Vec3::new(tile.x, tile.y, 0.0) * 0.8;
                     if let Some(shape) = shape(SCATTERED[(chance(i, j, 7) * SCATTERED.len() as f32) as usize % SCATTERED.len()]) {
@@ -456,9 +453,9 @@ pub fn shape(kind: &str) -> Option<Arc<Shape>> {
 pub use shapes::TILE_PARTS;
 
 /// A tile to cover a surface with, or one part of it: a kind (0 to 3 as grass has them, 4 groundcover, 5 fallen leaves) and
-/// 6 times how thin it is (0 to 2).
+/// 6 times how thin it is (see `shapes::thinned`).
 pub fn tile(which: u32, part: Option<u32>) -> Option<Arc<Shape>> {
-    let (kind, level) = (which % 6, which / 6 % 3);
+    let (kind, level) = (which % 6, which / 6 % shapes::DENSITIES);
     let make = || Some(match kind {
         4 => shapes::groundcover_part(level, part),
         5 => shapes::litter_part(level, part),
