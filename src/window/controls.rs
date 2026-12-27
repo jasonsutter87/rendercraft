@@ -220,7 +220,35 @@ impl App {
         }
         if !self.post.neutral() && style::says(button(ui, None, "Reset the look", false, Some(WIDE)), "Warmth, contrast and bloom back to the middle").clicked() {
             // (what's behind the model isn't part of the look)
-            self.post = Post { backdrop: self.post.backdrop.clone(), passes: self.post.passes, watercolor: self.post.watercolor, ..Default::default() };
+            self.post = Post { backdrop: self.post.backdrop.clone(), passes: self.post.passes, watercolor: self.post.watercolor, paint: self.post.paint, ..Default::default() };
+            self.touch(false);
+        }
+        if self.post.watercolor {
+            self.paint_controls(ui);
+        }
+    }
+
+    /// How the watercolor is painted.
+    fn paint_controls(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(6.0);
+        heading(ui, "Watercolor");
+        let p = &mut self.post.paint;
+        let mut moved = false;
+        for (name, v, none, says) in [
+            ("Lines", &mut p.lines, "None", "How dark the lines round things are"),
+            ("Wash", &mut p.wash, "None", "How far the paint runs: more is looser, with less detail"),
+            ("Color", &mut p.color, "Ink", "How strong the colors are, from ink and gray wash to vivid"),
+            ("Texture", &mut p.texture, "Smooth", "The grain of the paper, and darker paint at the edge of a wash"),
+        ] {
+            let r = ui.scope(|ui| slider(ui, name, v, 0.0..=crate::watercolor::MOST, 0.01, |v| if v < 0.005 { none.into() } else { format!("{:.0}%", v * 100.0) }));
+            moved |= r.inner;
+            style::says(r.response, says);
+        }
+        if moved {
+            self.touch(true);
+        }
+        if self.post.paint != Default::default() && style::says(button(ui, None, "Reset the watercolor", false, Some(WIDE)), "Lines, wash, color and texture back to 100%").clicked() {
+            self.post.paint = Default::default();
             self.touch(false);
         }
     }
