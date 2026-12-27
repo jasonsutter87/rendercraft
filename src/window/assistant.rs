@@ -101,7 +101,11 @@ impl App {
     fn let_assistant_in(&mut self) {
         let (to, wants) = std::sync::mpsc::channel();
         let (ctx, again) = (self.ctx.clone(), self.ctx.clone());
-        let host = Host::open(move |want, args| answer(&to, &ctx, want, args).map_or_else(|e| json!({ "error": e }), |c| json!({ "content": c })), move || again.request_repaint());
+        let host = Host::open(move |want, args| {
+            // (something wrong in one answer isn't the end of the others)
+            let said = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| answer(&to, &ctx, want, args))).unwrap_or_else(|_| Err("that went wrong in RenderCraft, and nothing was changed".into()));
+            said.map_or_else(|e| json!({ "error": e }), |c| json!({ "content": c }))
+        }, move || again.request_repaint());
         match host {
             Ok(h) => (self.assistant.on, self.assistant.trouble) = (Some((h, wants)), None),
             Err(e) => self.assistant.trouble = Some(format!("{e:#}")),
@@ -235,7 +239,7 @@ impl App {
                 ui.label("Let an assistant work here");
             });
             ui.add_space(6.0);
-            hint(ui, "Off until you switch it on, and off again when RenderCraft closes. Only programs you run on this computer can connect. What the assistant sees goes to whoever makes it. It can't reach your files or open models from here.");
+            hint(ui, "Off until you switch it on, and off again when RenderCraft closes. Only programs you run on this computer can connect. What the assistant sees goes to whoever makes it. From this window it can't reach your files or open other models.");
             if let Some(t) = &self.assistant.trouble {
                 trouble(ui, &self.art, t);
             }
