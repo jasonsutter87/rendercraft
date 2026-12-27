@@ -22,6 +22,7 @@ pub(super) enum Act {
     Undo,
     Redo,
     Assistant,
+    Sketchcraft,
     Library,
     PanelsBack,
     Bigger,
@@ -34,7 +35,7 @@ pub(super) enum Act {
     Quit,
 }
 
-const ALL: [Act; 19] = [Act::Open, Act::Example, Act::OpenScene, Act::SaveScene, Act::Save, Act::Pano, Act::Undo, Act::Redo, Act::Assistant, Act::Library, Act::PanelsBack, Act::Bigger, Act::Smaller, Act::ActualSize, Act::Website, Act::Updates, Act::Report, Act::About, Act::Quit];
+const ALL: [Act; 20] = [Act::Open, Act::Example, Act::OpenScene, Act::SaveScene, Act::Save, Act::Pano, Act::Undo, Act::Redo, Act::Assistant, Act::Sketchcraft, Act::Library, Act::PanelsBack, Act::Bigger, Act::Smaller, Act::ActualSize, Act::Website, Act::Updates, Act::Report, Act::About, Act::Quit];
 
 impl Act {
     fn id(self) -> String {
@@ -56,6 +57,7 @@ impl Act {
             Act::Undo => "Undo",
             Act::Redo => "Redo",
             Act::Assistant => "Work with an assistant…",
+            Act::Sketchcraft => "Edit in SketchCraft",
             Act::Library => "Library…",
             Act::PanelsBack => "Put the panels back",
             Act::Bigger => "Bigger",
@@ -94,7 +96,7 @@ impl Act {
 
 /// The menus all have, in order: `None` is a line between.
 const FILE: &[Option<Act>] = &[Some(Act::Open), Some(Act::Example), None, Some(Act::OpenScene), Some(Act::SaveScene), None, Some(Act::Save), Some(Act::Pano)];
-const EDIT: &[Option<Act>] = &[Some(Act::Undo), Some(Act::Redo), None, Some(Act::Assistant)];
+const EDIT: &[Option<Act>] = &[Some(Act::Undo), Some(Act::Redo), None, Some(Act::Sketchcraft), Some(Act::Assistant)];
 const VIEW: &[Option<Act>] = &[Some(Act::Library), None, Some(Act::PanelsBack), None, Some(Act::Bigger), Some(Act::Smaller), Some(Act::ActualSize)];
 const HELP: &[Option<Act>] = &[Some(Act::Website), Some(Act::Report)];
 
@@ -154,6 +156,7 @@ impl App {
             // (in a box, they are about what's typed there)
             Act::Undo => writing || open && idle && self.undoes().is_some(),
             Act::Redo => writing || open && idle && self.redoes().is_some(),
+            Act::Sketchcraft => self.from_sketchcraft(),
             Act::PanelsBack => open,
             Act::Library => open && idle,
             _ => true,
@@ -255,6 +258,7 @@ impl App {
             }
             Act::Undo | Act::Redo => self.step_back(a == Act::Redo),
             Act::Assistant => self.ask_about_assistant(),
+            Act::Sketchcraft => self.edit_in_sketchcraft(),
             Act::Library => self.open_library(),
             Act::PanelsBack => (self.desk.panels, self.opened) = (Desk::default().panels, [None; 2]),
             Act::Bigger => egui::gui_zoom::zoom_in(ctx),
