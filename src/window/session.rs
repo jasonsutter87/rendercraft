@@ -14,7 +14,11 @@ use super::reel::Filming;
 use super::widgets::pixels;
 
 impl App {
+    /// Opens a model, or a scene with its model.
     pub(super) fn load(&mut self, path: PathBuf) {
+        if crate::scene_file::is_scene(&path) {
+            return self.open_scene(path);
+        }
         self.load_with(path, self.desk.follow);
     }
 
@@ -26,6 +30,7 @@ impl App {
             self.follow(path.clone(), &self.ctx.clone());
         }
         self.keep_setup();
+        self.scenes = Default::default();
         self.keep = setup::file(&path);
         (self.mine, self.mine_name, self.mine_renaming, self.mine_trouble) = (vec![], String::new(), None, None);
         self.names.clear();
@@ -62,10 +67,7 @@ impl App {
             self.reel.kept = self.reel.film.clone();
         }
         // (in a film with light of its own, that of the picture is put aside)
-        let now = match &self.reel.still {
-            Some((_, s)) if !self.reel.film.light.is_empty() => Setup { names: self.names.clone(), ..s.clone() },
-            _ => self.setup(),
-        };
+        let now = self.setup_to_keep();
         self.keep_views();
         let Some(at) = self.keep.as_ref().filter(|_| self.name.is_some() && !self.waiting && now != self.kept) else { return };
         // (it can't be helped, and there's a picture to make: said once, where it can be read)
@@ -76,7 +78,7 @@ impl App {
     }
 
     pub(super) fn pick(&mut self) {
-        if let Some(p) = rfd::FileDialog::new().add_filter("Models", &crate::model::OPENS).pick_file() {
+        if let Some(p) = rfd::FileDialog::new().add_filter("Models and scenes", &[&crate::model::OPENS[..], &[crate::scene_file::KIND]].concat()).pick_file() {
             self.load(p);
         }
     }
@@ -105,6 +107,8 @@ impl App {
             self.update = u;
         }
         self.sky_come();
+        self.scene_come();
+        self.own_come();
         while let Ok(t) = self.told.try_recv() {
             match t {
                 Tell::Opened { name, views, roofless, plain, sky, location } => {
@@ -137,7 +141,7 @@ impl App {
                 Tell::SavedMany(all) => self.job_over(all, None),
                 Tell::Stopped => self.job_over([], None),
                 Tell::Trouble(what) if self.saving() => self.job_over([], Some(what)),
-                Tell::Trouble(what) => (self.note, self.opening, self.stopping, self.refining) = (Some(Note::Trouble(what)), false, false, None),
+                Tell::Trouble(what) => (self.scenes.coming, self.note, self.opening, self.stopping, self.refining) = (None, Some(Note::Trouble(what)), false, false, None),
             }
         }
     }
@@ -169,24 +173,27 @@ impl App {
     }
 
     /// Where the sun goes is known. For a model just opened that's the moment to bring back how it was lit.
-    fn sun_found(&mut self, ctx: &egui::Context, to: Vec3) {
+    pub(super) fn sun_found(&mut self, ctx: &egui::Context, to: Vec3) {
         let good = sun::where_is(to).map(f32::round);
         if std::mem::take(&mut self.waiting) {
             self.sun = good;
             self.came = self.setup();
             self.kept = self.came.clone();
-            if let Some(s) = self.keep.as_deref().and_then(setup::read::<Setup>) {
+            let kept = self.keep.as_deref().and_then(setup::read::<Setup>);
+            let any = kept.is_some();
+            if let Some(s) = kept {
                 s.names.values().for_each(|n| style::can_write(ctx, n));
                 self.kept = s.clone();
                 self.put(s);
                 self.sky_there();
             }
-            // (where the model says it is wins over what was kept, if it's said something new)
-            self.place.meets(self.located);
-            self.sync_place();
             if let Some(f) = self.keep.as_deref().and_then(|k| setup::read::<Film>(&k.with_extension("film.json"))) {
                 (self.reel.kept, self.reel.film) = (f.clone(), f);
             }
+            self.scene_in(any);
+            // (where the model says it is wins over what was kept, if it's said something new)
+            self.place.meets(self.located);
+            self.sync_place();
             if let Some(at) = self.again.take().and_then(|a| a.film) {
                 self.reel.at = at;
                 self.turn_film(true);

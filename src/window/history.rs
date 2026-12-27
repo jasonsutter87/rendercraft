@@ -43,7 +43,7 @@ pub(super) struct History {
 }
 
 /// The parts of a setup that a film changes as time goes by.
-fn lit_as(s: &mut Setup, by: &Setup) {
+pub(super) fn lit_as(s: &mut Setup, by: &Setup) {
     (s.sun, s.brighter, s.haze, s.lamps, s.dials) = (by.sun, by.brighter, by.haze, by.lamps, by.dials.clone());
 }
 
@@ -225,6 +225,22 @@ impl App {
         self.history.now = Some(self.as_is());
     }
 
+    /// What the scene is now is where the steps start from.
+    pub(super) fn start_history(&mut self) {
+        self.history = History { of: self.from.clone(), now: Some(self.as_is()), ..Default::default() };
+    }
+
+    /// Takes down what's different now as a step called `what`. False if nothing is.
+    pub(super) fn add_step(&mut self, what: &str) -> bool {
+        let n = self.history.back.len();
+        self.look_back(false);
+        let more = self.history.back.len() > n;
+        if let Some(s) = self.history.back.back_mut().filter(|_| more) {
+            s.1 = what.into();
+        }
+        more
+    }
+
     fn put_back(&mut self, to: &Was) {
         self.turn_film(to.making.is_some());
         let paint = self.paint.take();
@@ -364,7 +380,7 @@ mod tests {
         // back in the picture, a step that was done in the film is taken back in the film
         app.turn_film(false);
         done(&mut app);
-        assert_eq!(app.history.back.len(), 3);
+        assert_eq!((app.history.back.len(), app.coats.props.set.len(), app.sun), (3, 1, [135.0, 35.0]), "only the light goes back");
         app.step_back(false);
         assert!(app.reel.on && app.coats.props.set.is_empty() && app.reel.film.light.len() == 2);
         app.step_back(false);

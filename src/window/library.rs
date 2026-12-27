@@ -21,10 +21,11 @@ pub(super) enum Kind {
     Terrain,
     People,
     Furniture,
+    Yours,
     Materials,
 }
 
-const KINDS: [Kind; 7] = [Kind::Skies, Kind::Plants, Kind::Scatter, Kind::Terrain, Kind::People, Kind::Furniture, Kind::Materials];
+const KINDS: [Kind; 8] = [Kind::Skies, Kind::Plants, Kind::Scatter, Kind::Terrain, Kind::People, Kind::Furniture, Kind::Yours, Kind::Materials];
 
 impl Kind {
     fn name(self) -> &'static str {
@@ -35,6 +36,7 @@ impl Kind {
             Kind::Terrain => "Terrain",
             Kind::People => "People",
             Kind::Furniture => "Furniture",
+            Kind::Yours => "Yours",
             Kind::Materials => "Materials",
         }
     }
@@ -48,6 +50,7 @@ impl Kind {
             Kind::Terrain => "land landscape ground hills",
             Kind::People => "person figure human",
             Kind::Furniture => "",
+            Kind::Yours => "own mine model",
             Kind::Materials => "material surface finish",
         }
     }
@@ -56,7 +59,7 @@ impl Kind {
 #[derive(Clone)]
 enum What {
     Sky(&'static str),
-    Prop(&'static str),
+    Prop(String),
     Cover(Mix),
     Row(&'static [&'static str]),
     Land(Form),
@@ -74,7 +77,7 @@ struct Thing {
 /// All there is, kind by kind.
 fn things() -> Vec<Thing> {
     let thing = |id: String, name: &str, kind, what| Thing { id, name: name.into(), kind, what };
-    let props = |g: Group, kind: Kind| LIBRARY.iter().filter(move |e| e.group == g).map(move |e| thing(format!("prop/{}", e.id), e.name, kind, What::Prop(e.id)));
+    let props = |g: Group, kind: Kind| LIBRARY.iter().filter(move |e| e.group == g).map(move |e| thing(format!("prop/{}", e.id), e.name, kind, What::Prop(e.id.into())));
     let mut all: Vec<Thing> = SKIES.iter().map(|s| thing(format!("sky/{}", s.id), s.name, Kind::Skies, What::Sky(s.id))).collect();
     all.extend(props(Group::Plants, Kind::Plants));
     all.extend(Mix::ALL.map(|m| thing(format!("cover/{}", m.name()), m.name(), Kind::Scatter, What::Cover(m))));
@@ -85,6 +88,11 @@ fn things() -> Vec<Thing> {
     all.extend(props(Group::Furniture, Kind::Furniture));
     all.extend(MATERIALS.iter().map(|m| thing(format!("material/{}", m.name), m.name, Kind::Materials, What::Material(m))));
     all
+}
+
+/// The models a person added.
+fn yours() -> Vec<Thing> {
+    crate::own::list().into_iter().map(|e| Thing { id: e.kind.clone(), name: e.name, kind: Kind::Yours, what: What::Prop(e.kind) }).collect()
 }
 
 /// Those that are looked for: every word typed is in its name, its kind or what else it's called. Names that begin with it first.
@@ -164,7 +172,10 @@ impl App {
         let frame = egui::Frame::new().fill(c.surface).stroke(egui::Stroke::new(1.0, c.border)).inner_margin(22.0).corner_radius(14.0);
         let room = ctx.content_rect().size();
         let (wide, high) = ((room.x - 90.0).clamp(300.0, 790.0), (room.y - 260.0).clamp(140.0, 520.0));
-        let mut to = None;
+        let mut all = things();
+        all.extend(yours());
+        let own: std::collections::HashMap<String, TextureHandle> = all.iter().filter(|t| t.kind == Kind::Yours).filter_map(|t| Some((t.id.clone(), self.own_picture(ctx, &t.id)?))).collect();
+        let (mut to, mut add) = (None, false);
         let shown = egui::Modal::new(egui::Id::unique("the library")).frame(frame).show(ctx, |ui| {
             ui.set_width(wide);
             ui.label(RichText::new("Library").font(strong(22.0)));
@@ -185,7 +196,6 @@ impl App {
                 }
             });
             ui.add_space(6.0);
-            let all = things();
             let some = found(&all, self.shelf.kind, &self.shelf.find);
             if enter {
                 // (Enter takes the first, as one sees it)
@@ -193,12 +203,12 @@ impl App {
             }
             egui::ScrollArea::vertical().id_salt("library").min_scrolled_height(high).max_height(high).auto_shrink(false).show(ui, |ui| {
                 if some.is_empty() {
-                    hint(ui, "Nothing here is called that.");
+                    hint(ui, if self.shelf.kind == Some(Kind::Yours) && self.shelf.find.is_empty() { "Nothing here yet. Add a model file: a chair, a car, a tree." } else { "Nothing here is called that." });
                 }
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
                     for t in some {
-                        if tile(ui, t, &pictures).clicked() {
+                        if tile(ui, t, &pictures, own.get(&t.id)).clicked() {
                             to = Some(t.what.clone());
                         }
                     }
@@ -207,11 +217,15 @@ impl App {
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 let close = button(ui, None, "Close", false, None).clicked();
+                add = style::says(button(ui, None, "Add your own…", false, None), "A model file, to place like the rest").clicked();
                 hint(ui, "Pick one, then click in the picture where it goes. Skies are by Poly Haven (CC0), and are fetched the first time.");
                 close
             }).inner
         });
-        if let Some(what) = to {
+        if add {
+            (self.shelf.open, self.tab) = (false, 3);
+            self.pick_own();
+        } else if let Some(what) = to {
             self.shelf.open = false;
             self.take_up(what, ctx);
         } else if shown.inner || shown.should_close() {
@@ -256,13 +270,15 @@ impl App {
 }
 
 /// One of them: its picture, and its name under it.
-fn tile(ui: &mut egui::Ui, t: &Thing, pictures: &TextureHandle) -> egui::Response {
+fn tile(ui: &mut egui::Ui, t: &Thing, pictures: &TextureHandle, own: Option<&TextureHandle>) -> egui::Response {
     let c = colours(ui);
     let (rect, r) = ui.allocate_exact_size(egui::vec2(SIZE, SIZE + 22.0), egui::Sense::click());
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &t.name));
     if ui.is_rect_visible(rect) {
         let square = egui::Rect::from_min_size(rect.min, egui::Vec2::splat(SIZE));
-        if let Some(uv) = place(&t.id) {
+        if let Some(p) = own {
+            egui::Image::new((p.id(), square.size())).corner_radius(8.0).paint_at(ui, square);
+        } else if let Some(uv) = place(&t.id) {
             egui::Image::new((pictures.id(), square.size())).uv(uv).corner_radius(8.0).paint_at(ui, square);
         }
         if r.hovered() || r.has_focus() {

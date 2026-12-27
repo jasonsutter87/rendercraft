@@ -23,21 +23,28 @@ pub fn piece(id: &str) -> Option<Shape> {
     open(text, id, *turns)
 }
 
-/// A file's text as a shape, turned so its front is -Y and set down on z = 0 with its middle over the origin.
 fn open(text: &str, name: &str, turns: u32) -> Option<Shape> {
     let model = sketchcraft::library::parse_model(text, name).ok()?.0;
-    let read = crate::model::read(&model, DVec3::ZERO);
+    of_model(&model, Mat3::from_rotation_z(turns as f32 * std::f32::consts::FRAC_PI_2), 1.0)
+}
+
+/// A model as a shape, turned (its front should be -Y), made so many times as big, and set down on z = 0 with its middle over
+/// the origin. None if there's nothing to see in it.
+pub fn of_model(model: &sketchcraft::model::Model, turn: Mat3, scale: f32) -> Option<Shape> {
+    let read = crate::model::read(model, DVec3::ZERO);
     let scene = crate::build::scene_without_ground(&read);
     let mut by_id: Vec<_> = scene.bvh.tris.iter().collect();
     by_id.sort_by_key(|t| t.id);
-    let turn = Mat3::from_rotation_z(turns as f32 * std::f32::consts::FRAC_PI_2);
     let (mut tris, mut normals): (Vec<[Vec3; 3]>, Vec<[Vec3; 3]>) = by_id.iter().map(|t| {
         let c = &scene.corners[t.id as usize];
-        ([t.a, t.a + t.e1, t.a + t.e2].map(|p| turn * p), c.normals.map(|n| turn * n))
+        ([t.a, t.a + t.e1, t.a + t.e2].map(|p| turn * p * scale), c.normals.map(|n| turn * n))
     }).unzip();
     let uv: Vec<[Vec2; 3]> = by_id.iter().map(|t| scene.corners[t.id as usize].uv).collect();
     let mat: Vec<u32> = by_id.iter().map(|t| t.mat).collect();
     let (lo, hi) = tris.iter().flatten().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
+    if !(lo.is_finite() && hi.is_finite()) || tris.is_empty() {
+        return None;
+    }
     let by = Vec3::new(-(lo.x + hi.x) * 0.5, -(lo.y + hi.y) * 0.5, -lo.z);
     for t in &mut tris {
         *t = t.map(|p| p + by);

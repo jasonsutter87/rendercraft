@@ -81,6 +81,14 @@ pub fn place() -> Option<PathBuf> {
     Some(at.join("RenderCraft"))
 }
 
+/// The same, for what must not be left there by a test: those have a place of their own.
+pub fn own_place() -> Option<PathBuf> {
+    if cfg!(test) {
+        return Some(std::env::temp_dir().join(format!("rendercraft-tests-{}", std::process::id())));
+    }
+    place()
+}
+
 /// The file for a model's setup.
 pub fn file(model: &Path) -> Option<PathBuf> {
     let whole = model.canonicalize().unwrap_or_else(|_| model.to_path_buf());
