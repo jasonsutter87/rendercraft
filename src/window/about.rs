@@ -138,7 +138,7 @@ mod tests {
         if !shallow {
             assert_eq!(CONTRIBUTORS.first(), Some(&"Jason Sutter"));
             assert!(CONTRIBUTORS.iter().all(|n| !n.to_lowercase().contains("[bot]")));
-            assert_eq!(CONTRIBUTORS.iter().filter(|n| **n == "Praveenduddu").count(), 1);
+            assert_eq!(CONTRIBUTORS.iter().filter(|n| **n == "Praveen Duddu").count(), 1);
         }
     }
 }
