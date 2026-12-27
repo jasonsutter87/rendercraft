@@ -51,6 +51,8 @@ pub struct Bvh {
 /// How many triangles a box may hold without being split, and how many slices the cost of a split is tried at.
 const LEAF: usize = 4;
 const BINS: usize = 12;
+/// More than this are split in halves even if it doesn't pay: a ray that meets the box looks at each of them.
+const CROWD: usize = 64;
 
 /// Where to cut the bins in two, by the surface area heuristic: the cheapest cut, if cutting costs less than `whole` (the
 /// cost of not cutting).
@@ -112,7 +114,7 @@ impl Bvh {
             // binned SAH on the widest centroid axis
             let ext = cb.hi - cb.lo;
             let axis = if ext.x >= ext.y && ext.x >= ext.z { 0 } else if ext.y >= ext.z { 1 } else { 2 };
-            if ext[axis] < 1e-7 {
+            if ext[axis] < 1e-7 && c <= CROWD {
                 continue;
             }
             let mut bb = [Aabb::empty(); BINS];
@@ -124,10 +126,13 @@ impl Bvh {
                 bc[k] += 1;
             }
             // (splitting doesn't pay: leaf)
-            let Some(best) = cheapest_cut(&bb, &bc, b.area() * c as f32) else { continue };
+            let best = Some(()).filter(|_| ext[axis] >= 1e-7).and_then(|_| cheapest_cut(&bb, &bc, b.area() * c as f32));
+            if best.is_none() && c <= CROWD {
+                continue;
+            }
             // partition in place
             let (mut i, mut j) = (s, s + c);
-            while i < j {
+            while let Some(best) = best.filter(|_| i < j) {
                 if bin(cent[i]) < best {
                     i += 1;
                 } else {
@@ -136,6 +141,9 @@ impl Bvh {
                     boxes.swap(i, j);
                     cent.swap(i, j);
                 }
+            }
+            if best.is_none() {
+                i = s + c / 2;
             }
             let left = nodes.len();
             nodes.push(Node { b: Aabb::empty(), start: s as u32, count: (i - s) as u32 });
@@ -192,5 +200,23 @@ impl Bvh {
             }
         }
         deepest
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_crowd_in_one_place_is_split_and_all_of_it_is_still_there() {
+        let one = |x: f32, id| Tri { a: Vec3::new(x, 0.0, 0.0), e1: Vec3::Y, e2: Vec3::Z, mat: 0, id };
+        // (all the same; and big ones that lie over each other)
+        for spread in [0.0, 1e-4] {
+            let b = Bvh::build((0..5000).map(|i| one(i as f32 * spread, i)).collect());
+            assert!(b.nodes.iter().all(|n| n.count as usize <= CROWD) && b.depth() < 32, "{}", b.depth());
+            assert_eq!(b.nodes.iter().map(|n| n.count).sum::<u32>(), 5000);
+            assert_eq!(b.tris.iter().map(|t| t.id).collect::<std::collections::HashSet<_>>().len(), 5000);
+            assert!((b.hit(Vec3::new(-1.0, 0.2, 0.2), Vec3::X).unwrap().0 - 1.0).abs() < 1e-5);
+        }
     }
 }

@@ -23,7 +23,17 @@ pub fn span<'a>(points: impl IntoIterator<Item = &'a DVec3>) -> (DVec3, DVec3) {
 struct Pictures {
     list: Vec<Picture>,
     by_name: HashMap<String, Option<u32>>,
+    /// the same picture is often in many materials
+    by_data: HashMap<(u64, usize, bool), Option<u32>>,
+    #[cfg(test)]
+    other: usize,
 }
+
+/// How many pixels a model's pictures have between them before the rest are made smaller, and then left out. A picture
+/// that's all one color takes no room in a file, and 50 MB here.
+const PLENTY: usize = 200 << 20;
+const MOST_PIXELS: usize = 260 << 20;
+const SMALLER: u32 = 512;
 
 impl Pictures {
     /// The picture in a data: URL, kept once under `name`. `color`: its numbers are sRGB, not plain measures.
@@ -31,8 +41,17 @@ impl Pictures {
         if let Some(i) = self.by_name.get(&name) {
             return *i;
         }
-        let i = match decode_capped(data) {
+        let mut h = std::hash::DefaultHasher::new();
+        data.hash(&mut h);
+        let same = (h.finish(), data.len(), color);
+        if let Some(i) = self.by_data.get(&same) {
+            self.by_name.insert(name, *i);
+            return *i;
+        }
+        let used = self.pixels();
+        let i = match if used < MOST_PIXELS { decode_capped(data) } else { Err(anyhow::anyhow!("this model has too many pictures")) } {
             Ok(img) => {
+                let img = if used > PLENTY && img.width().max(img.height()) > SMALLER { image::DynamicImage::from(img).thumbnail(SMALLER, SMALLER).to_rgb8() } else { img };
                 let px = img.pixels().map(|p| p.0.map(|v| v as f32 / 255.0)).map(|p| if color { linear(p) } else { p.into() }).collect();
                 self.list.push(Picture { w: img.width(), h: img.height(), px });
                 Some(self.list.len() as u32 - 1)
@@ -43,7 +62,15 @@ impl Pictures {
             }
         };
         self.by_name.insert(name, i);
+        self.by_data.insert(same, i);
         i
+    }
+
+    fn pixels(&self) -> usize {
+        let all = self.list.iter().map(|p| p.px.len()).sum::<usize>();
+        #[cfg(test)]
+        let all = all + self.other;
+        all
     }
 
     /// A picture of our own making, kept once under `name`.
@@ -51,7 +78,7 @@ impl Pictures {
         if let Some(i) = self.by_name.get(&name) {
             return *i;
         }
-        let i = how(&self.list).map(|p| {
+        let i = Some(()).filter(|_| self.pixels() < MOST_PIXELS).and_then(|_| how(&self.list)).map(|p| {
             self.list.push(p);
             self.list.len() as u32 - 1
         });
@@ -570,10 +597,39 @@ mod tests {
     use std::path::Path;
 
     #[test]
+    fn the_same_picture_is_kept_once_and_no_more_than_fit() {
+        let of = |v: u8| {
+            let mut png = std::io::Cursor::new(vec![]);
+            image::RgbImage::from_pixel(2048, 2048, image::Rgb([v; 3])).write_to(&mut png, image::ImageFormat::Png).unwrap();
+            format!("data:image/png;base64,{}", crate::commands::base64(png.get_ref()))
+        };
+        let mut p = Pictures::default();
+        assert_eq!((p.add("a".into(), &of(1), true), p.add("b".into(), &of(1), true), p.add("c".into(), &of(1), false)), (Some(0), Some(0), Some(1)));
+        // (as if there were many)
+        p.list.push(Picture { w: 0, h: 0, px: vec![] });
+        p.other = PLENTY;
+        let i = p.add("d".into(), &of(2), true).unwrap() as usize;
+        assert_eq!(p.list[i].w, SMALLER);
+        p.other = MOST_PIXELS;
+        assert!(p.add("e".into(), &of(3), true).is_none() && p.make("f".into(), |_| None).is_none());
+        // what's here already is still found
+        assert_eq!(p.add("g".into(), &of(2), true), Some(i as u32));
+    }
+
+    #[test]
     fn a_colour_with_no_name_is_known_by_its_colour() {
         assert_eq!(coat_id("walnut", [0.1, 0.2, 0.3]), "walnut");
         assert_eq!(coat_id("", [1.0, 0.0, 0.0]), "#ff0000");
         assert_eq!(coat_id("   ", [0.0, 0.5, 0.0]), "#008000");
+    }
+
+    /// (A small graphics card takes 128 MB in one piece, at 8 bytes a pixel here, and it has to open there.)
+    #[test]
+    fn the_example_room_has_room_to_spare_on_a_small_card() {
+        let s = scene(&model::read(&model::open(Path::new("scene/room.sketchcraft")).unwrap(), DVec3::ZERO));
+        let px: usize = s.pictures.iter().map(|p| p.px.len()).sum();
+        println!("{} pictures, {} MB", s.pictures.len(), (px * 8) >> 20);
+        assert!(px * 8 < 126 << 20, "{} MB", (px * 8) >> 20);
     }
 
     /// (All the faces were gone through again for each of them once: a file made for it could keep the window busy for good.)

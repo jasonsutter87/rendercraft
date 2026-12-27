@@ -26,6 +26,17 @@ pub fn readable(at: &Path, most: u64) -> Result<()> {
     Ok(())
 }
 
+/// A picture someone else named, read with care: a small file can say it's an enormous one.
+pub fn read_picture(at: &Path) -> Result<image::DynamicImage> {
+    const WIDEST: u32 = 16384;
+    readable(at, MOST_PICTURE)?;
+    let mut read = image::ImageReader::open(at)?.with_guessed_format()?;
+    let mut limits = image::Limits::default();
+    (limits.max_image_width, limits.max_image_height, limits.max_alloc) = (Some(WIDEST), Some(WIDEST), Some(512 << 20));
+    read.limits(limits);
+    read.decode().with_context(|| format!("{} couldn't be read as a picture", at.display()))
+}
+
 /// A text file someone else named, read with care (see `readable`).
 pub fn read_text(at: &Path, most: u64) -> Result<String> {
     readable(at, most)?;
