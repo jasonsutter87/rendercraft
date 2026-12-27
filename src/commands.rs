@@ -9,7 +9,8 @@ use crate::land::{Form, Land};
 use crate::rows::Row;
 use crate::setup::Setup;
 use crate::studio::{self, Stage, Take};
-use crate::trace::{Camera, Card, Coat, Dial, Dials, Own, Scene, MOST_OWN, READY};
+use crate::trace::{Camera, Card, Coat, Dial, Own, Scene, MOST_OWN, READY};
+use crate::scene_file::{self, Scene as Kept};
 use crate::{output, place, safe, sun, views, window};
 use anyhow::{bail, ensure, Context, Result};
 use glam::Vec3;
@@ -192,10 +193,11 @@ fn lands(all: &[LandArg]) -> Result<Vec<Land>> {
 }
 
 /// All that's placed, on the hills if there are any.
-fn placed(s: &Scene, a: &LightArgs) -> Result<Props> {
-    let mut all = Props { covers: covers(&a.cover)?, rows: rows(&a.rows)?, lands: lands(&a.terrain)?, ..props(&a.props, &a.grass, a.breeze)? };
+/// (`there`: the hills a scene has already.)
+fn placed(s: &Scene, a: &LightArgs, there: &[Land]) -> Result<Props> {
+    let mut all = Props { covers: covers(&a.cover)?, rows: rows(&a.rows)?, lands: lands(&a.terrain)?, ..props(&a.props, &a.grass, a.breeze.unwrap_or(0.0))? };
     all.follow(s, &[]);
-    let hills = crate::land::copies(&all.lands);
+    let hills = crate::land::copies(&[there, &all.lands].concat());
     if let Some(c) = all.covers.iter().find(|c| !c.fits(s, &hills)) {
         bail!("there is no surface of the model at {:?} (within 25 cm) that can be covered: it has to face up, and not be too steep", c.at.to_array());
     }
@@ -329,8 +331,8 @@ struct LightArgs {
     sky_light: Option<f32>,
     sky_behind: Option<f32>,
     sun: Option<[f32; 2]>,
-    brighter: f32,
-    haze: f32,
+    brighter: Option<f32>,
+    haze: Option<f32>,
     lamps: Option<bool>,
     lights: Vec<LightArg>,
     add_lights: Vec<AddArg>,
@@ -343,7 +345,7 @@ struct LightArgs {
     rows: Vec<RowArg>,
     terrain: Vec<LandArg>,
     grass: Vec<GrassArg>,
-    breeze: f32,
+    breeze: Option<f32>,
     /// what's behind the model where the sky would be: "sky", "clear", "#rrggbb" or a picture's file
     backdrop: Option<String>,
     /// a saved picture has its passes saved beside it
@@ -450,10 +452,11 @@ fn seen<'a>(stage: &'a Stage, c: &Camera, ceiling: bool) -> &'a Scene {
     stage.seen(c, ceiling).0
 }
 
-fn camera(stage: &Stage, mine: &[(String, Camera)], a: &CameraArgs) -> Result<Camera> {
+fn camera(stage: &Stage, mine: &[(String, Camera)], scene: Option<&Kept>, a: &CameraArgs) -> Result<Camera> {
     let mut c = match &a.view {
         Some(v) => views::find(&stage.views, mine, v).with_context(|| format!("there is no view called \"{v}\"; there is: {}", names(stage.views.iter().chain(mine).map(|v| v.0.as_str()))))?.clone(),
-        None => stage.views[0].1.clone(),
+        // (a scene is looked at from where it was saved)
+        None => scene.and_then(|s| s.camera.clone()).unwrap_or_else(|| stage.views[0].1.clone()),
     };
     ensure!(a.eye.iter().chain(&a.target).flatten().all(|v| v.is_finite()), "a place has to be three numbers");
     c.eye = a.eye.map_or(c.eye, Vec3::from);
@@ -546,7 +549,8 @@ fn real_sun(stage: &Stage, date: &Option<String>, clock: &Option<String>) -> Res
     Ok(place::Place { file: Some(spot), ..Default::default() }.sun_on(day, hours, place::local_offset()))
 }
 
-fn setup(stage: &Stage, camera: &Camera, ceiling: bool, a: &LightArgs, real: Option<[f32; 2]>) -> Result<Setup> {
+/// How it's lit and what's in it, as asked for; `kept`: on top of how a scene has it, where lists are added to, and the rest is replaced by what's said.
+fn setup(stage: &Stage, camera: &Camera, ceiling: bool, kept: Option<&Setup>, a: &LightArgs, real: Option<[f32; 2]>) -> Result<Setup> {
     let scene = seen(stage, camera, ceiling);
     let mut at = sun::where_is(sun::place(scene, camera, studio::ASPECT).sun);
     at[1] = match a.time {
@@ -555,23 +559,31 @@ fn setup(stage: &Stage, camera: &Camera, ceiling: bool, a: &LightArgs, real: Opt
         _ => at[1],
     };
     // (said outright, then the real sun, then the time of day)
-    let at = a.sun.or(real).unwrap_or(at);
+    let new_sun = a.sun.is_some() || real.is_some() || a.time.is_some();
+    let at = a.sun.or(real).or(kept.filter(|_| !new_sun).map(|k| k.sun)).unwrap_or(at);
     ensure!(at.iter().all(|v| v.is_finite()), "the sun's direction and height are two numbers of degrees");
-    let mut dials = Dials::default();
+    let mut dials = kept.map(|k| k.dials.clone()).unwrap_or_default();
+    let had = dials.own.iter().map(|o| o.id).max().unwrap_or(0);
     for l in &a.lights {
         let of: Vec<_> = scene.fixtures.iter().filter(|f| f.name.eq_ignore_ascii_case(&l.name)).collect();
-        ensure!(!of.is_empty(), "there is no light called \"{}\" in this model; there is: {}", l.name, names(scene.fixtures.iter().map(|f| f.name.as_str())));
+        // (one that was added in the scene goes by its name too)
+        let mut own = false;
+        for o in dials.own.iter_mut().filter(|o| !o.name.is_empty() && o.name.eq_ignore_ascii_case(&l.name)) {
+            (o.dial, own) = (l.over(o.dial)?, true);
+        }
+        ensure!(own || !of.is_empty(), "there is no light called \"{}\" in this model; there is: {}", l.name, names(scene.fixtures.iter().map(|f| f.name.as_str())));
         for f in of {
-            dials.set.insert(f.key, l.over(Dial::default())?);
+            let was = dials.set.get(&f.key).copied().unwrap_or_default();
+            dials.set.insert(f.key, l.over(was)?);
         }
     }
-    ensure!(a.add_lights.len() <= MOST_OWN, "not more than {MOST_OWN} lights can be added");
+    ensure!(dials.own.len() + a.add_lights.len() <= MOST_OWN, "not more than {MOST_OWN} lights can be added");
     for (i, l) in a.add_lights.iter().enumerate() {
         ensure!(l.at.iter().chain(&l.size).chain(&l.width).chain(&l.height).all(|v| v.is_finite()), "a light's numbers have to be numbers");
         let of = LightArg { name: String::new(), on: l.on, brightness: l.brightness, kelvin: l.kelvin, colour: l.colour.clone(), beam: if l.kind == Kind::Spotlight { l.beam.or(Some(40.0)) } else { l.beam }, aim: l.aim, profile: l.profile.clone() };
         let at = Vec3::from(l.at);
         let toward = (l.aim.map_or(at - Vec3::Z, Vec3::from) - at).normalize_or(-Vec3::Z);
-        let mut own = Own { name: l.name.clone(), id: i as u64 + 1, ..Own::new(at, of.over(Dial { aim: Some(at - Vec3::Z), ..Dial::default() })?) };
+        let mut own = Own { name: l.name.clone(), id: had + i as u64 + 1, ..Own::new(at, of.over(Dial { aim: Some(at - Vec3::Z), ..Dial::default() })?) };
         if let Some(s) = l.size {
             own.radius = (s * 0.5).clamp(0.005, 2.0);
         }
@@ -583,10 +595,11 @@ fn setup(stage: &Stage, camera: &Camera, ceiling: bool, a: &LightArgs, real: Opt
         }
         dials.own.push(own);
     }
-    ensure!(a.light_groups.len() < 250, "that's too many groups of lights");
+    let groups = dials.groups.len();
+    ensure!(groups + a.light_groups.len() < 250, "that's too many groups of lights");
     for (i, g) in a.light_groups.iter().enumerate() {
         ensure!(g.brightness.iter().chain(&g.kelvin).all(|v| v.is_finite()), "a group's numbers have to be numbers");
-        let n = i as u8 + 1;
+        let n = (groups + i) as u8 + 1;
         for name in &g.lights {
             let mut found = false;
             for f in scene.fixtures.iter().filter(|f| f.name.eq_ignore_ascii_case(name)) {
@@ -606,8 +619,11 @@ fn setup(stage: &Stage, camera: &Camera, ceiling: bool, a: &LightArgs, real: Opt
             colour: g.colour.as_deref().map(colour).transpose()?,
         });
     }
-    ensure!(a.decals.len() <= crate::trace::MOST_DECALS, "not more than {} decals", crate::trace::MOST_DECALS);
-    let mut coats = crate::trace::Coats { props: placed(scene, a)?, ..Default::default() };
+    let mut coats = kept.map(|k| k.coats.clone()).unwrap_or_default();
+    ensure!(coats.decals.len() + a.decals.len() <= crate::trace::MOST_DECALS, "not more than {} decals", crate::trace::MOST_DECALS);
+    let new = placed(scene, a, &coats.props.lands)?;
+    coats.props.add(new);
+    ensure!(coats.props.sane(), "that's more than a scene can have in it");
     for d in &a.decals {
         let (at, facing) = match d.facing {
             Some(f) => (Vec3::from(d.at), Vec3::from(f).try_normalize().context("a decal's facing is which way it faces, not nothing")?),
@@ -633,11 +649,15 @@ fn setup(stage: &Stage, camera: &Camera, ceiling: bool, a: &LightArgs, real: Opt
             sky.from.get()?;
             Some(sky)
         }
-        None => None,
+        // (a time or a sun that's asked for is seen by: a photographed sky would hide it)
+        None => kept.filter(|_| !new_sun).and_then(|k| k.sky.clone()),
     };
-    let backdrop = a.backdrop.as_deref().map(crate::look::Backdrop::parse).transpose().map_err(anyhow::Error::msg)?.unwrap_or_default();
-    let post = crate::look::Post { backdrop, passes: a.passes, ..Default::default() };
-    Ok(Setup { sun: [at[0].rem_euclid(360.0), at[1].clamp(sun::NIGHT, 90.0)], brighter: a.brighter.clamp(-8.0, 8.0), haze: a.haze.clamp(0.0, 100.0), lamps: a.lamps.unwrap_or(true), dials, post, coats, sky, ..Default::default() })
+    let backdrop = a.backdrop.as_deref().map(crate::look::Backdrop::parse).transpose().map_err(anyhow::Error::msg)?;
+    let mut post = kept.map(|k| k.post.clone()).unwrap_or_default();
+    post.backdrop = backdrop.unwrap_or(post.backdrop);
+    post.passes = a.passes;
+    let of = |said: Option<f32>, kept: Option<f32>| said.or(kept).unwrap_or(0.0);
+    Ok(Setup { sun: [at[0].rem_euclid(360.0), at[1].clamp(sun::NIGHT, 90.0)], brighter: of(a.brighter, kept.map(|k| k.brighter)).clamp(-8.0, 8.0), haze: of(a.haze, kept.map(|k| k.haze)).clamp(0.0, 100.0), lamps: a.lamps.unwrap_or(kept.is_none_or(|k| k.lamps)), dials, post, coats, sky, ..kept.cloned().unwrap_or_default() })
 }
 
 /// A path that's the same however it's written.
@@ -682,6 +702,7 @@ pub fn held<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 pub enum Command {
     OpenModel(OpenArgs),
     SceneInfo(InfoArgs),
+    SaveScene(SceneArgs),
     RenderPicture(PictureArgs),
     MakeFilm(FilmArgs),
     MakeWalkthrough(WalkArgs),
@@ -696,6 +717,20 @@ pub enum Command {
 #[derive(Deserialize)]
 pub struct OpenArgs {
     model: PathBuf,
+}
+
+/// The model with what's asked for, as one file that opens in the window.
+#[derive(Deserialize)]
+pub struct SceneArgs {
+    #[serde(flatten)]
+    shot: PictureArgs,
+    /// put the model in it too, so that it opens anywhere
+    #[serde(default = "yes")]
+    with_model: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Deserialize)]
@@ -753,6 +788,8 @@ type Job = Box<dyn FnOnce(&mut Studio) + Send>;
 struct Studio {
     card: Card,
     open: Option<(PathBuf, Option<std::time::SystemTime>, Stage)>,
+    /// if that's a scene: what's in it, and where its model is
+    scene: Option<(Kept, PathBuf)>,
 }
 
 impl Studio {
@@ -763,8 +800,16 @@ impl Studio {
         let path = path.canonicalize().with_context(|| format!("there is no {}", path.display()))?;
         let when = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
         if self.open.as_ref().is_none_or(|o| o.0 != path || o.1 != when) {
-            self.open = None;
-            let stage = Stage::open(&self.card, &path, None)?;
+            (self.open, self.scene) = (None, None);
+            let stage = if scene_file::is_scene(&path) {
+                let o = scene_file::open(&path)?;
+                let model = o.model.with_context(|| format!("this scene's model, {}, isn't in it: put it beside the scene", o.called))?;
+                let stage = Stage::open(&self.card, &model, None)?;
+                self.scene = Some((o.scene, model));
+                stage
+            } else {
+                Stage::open(&self.card, &path, None)?
+            };
             self.open = Some((path, when, stage));
         }
         Ok(())
@@ -783,7 +828,20 @@ impl Studio {
 
     /// The views that were saved in the window for the model that's open.
     fn mine(&self) -> Vec<(String, Camera)> {
+        if let Some((s, _)) = &self.scene {
+            return s.mine.clone();
+        }
         self.open.as_ref().map(|o| views::load(&o.0)).unwrap_or_default()
+    }
+
+    /// The scene that's open, if it is one.
+    fn kept(&self) -> Option<&Kept> {
+        self.scene.as_ref().map(|s| &s.0)
+    }
+
+    /// Whether a room without a ceiling gets one.
+    fn ceiling(&self, said: Option<bool>) -> bool {
+        said.unwrap_or(self.kept().is_none_or(|k| k.ceiling))
     }
 
     fn now(&self) -> Result<&Stage> {
@@ -808,7 +866,7 @@ impl Session {
             while let Ok(job) = todo.recv() {
                 if studio.is_none() {
                     // (a job that's dropped unanswered says there's no graphics card)
-                    studio = Card::open().ok().map(|card| Studio { card, open: None });
+                    studio = Card::open().ok().map(|card| Studio { card, open: None, scene: None });
                 }
                 if let Some(s) = &mut studio {
                     job(s);
@@ -835,6 +893,7 @@ impl Session {
         match command {
             Command::OpenModel(a) => self.open_model(a),
             Command::SceneInfo(a) => self.scene_info(a),
+            Command::SaveScene(a) => self.save_scene(a),
             Command::RenderPicture(a) => self.render_picture(a),
             Command::MakeFilm(a) => self.make_film(a),
             Command::MakeWalkthrough(a) => self.make_walkthrough(a),
@@ -908,13 +967,15 @@ impl Session {
             let stage = s.now()?;
             let c = &stage.views[0].1;
             let mine = s.mine();
+            let own: Vec<Value> = s.kept().iter().flat_map(|k| &k.setup.dials.own).filter(|o| !o.name.is_empty()).map(|o| json!({ "name": o.name, "middle": o.at, "added": true })).collect();
             let scene = seen(stage, c, true);
             let (lo, hi) = scene.extent();
             let place = sun::place(scene, c, studio::ASPECT);
             Ok(json!({
                 // (the ones saved in the window too, which can be used by name all the same)
                 "views": stage.views.iter().map(|v| (v, false)).chain(mine.iter().map(|v| (v, true))).map(|((n, c), saved)| json!({ "name": n, "eye": c.eye, "target": c.target, "fov": c.fov, "saved": saved, "blur": (c.blur() * 100.0).round(), "focus": c.focus })).collect::<Vec<_>>(),
-                "lights": scene.fixtures.iter().map(|f| json!({ "name": f.name, "middle": (f.lo + f.hi) * 0.5 })).collect::<Vec<_>>(),
+                "lights": scene.fixtures.iter().map(|f| json!({ "name": f.name, "middle": (f.lo + f.hi) * 0.5 })).chain(own).collect::<Vec<_>>(),
+                "scene": s.kept().is_some(),
                 "from": lo, "to": hi,
                 "indoors": place.indoors,
                 "good_sun": sun::where_is(place.sun),
@@ -950,6 +1011,26 @@ impl Session {
         })
     }
 
+    /// Saves the model with what's asked for (on top of the scene that's open, if one is) as a scene.
+    fn save_scene(&self, a: SceneArgs) -> Result<Value> {
+        let (a, inside) = (a.shot, a.with_model);
+        let to = a.save_to.clone().context("a scene needs save_to: where to put it, ending in .rendercraft")?;
+        may_write(&to, &[scene_file::KIND], a.replace, &held(&self.made))?;
+        let made = self.made.clone();
+        self.with(move |s| {
+            s.stage_or_open(a.model.as_deref())?;
+            let (stage, ceiling, mine) = (s.now()?, s.ceiling(a.ceiling), s.mine());
+            let camera = camera(stage, &mine, s.kept(), &a.camera)?;
+            let setup = setup(stage, &camera, ceiling, s.kept().map(|k| &k.setup), &a.light, real_sun(stage, &a.date, &a.clock)?)?;
+            let model = s.scene.as_ref().map(|s| &s.1).or(s.open.as_ref().map(|o| &o.0)).context("no model is open")?;
+            let scene = Kept { setup, film: s.kept().map(|k| k.film.clone()).unwrap_or_default(), mine, camera: Some(camera), ceiling };
+            let done = scene_file::save(scene, model, inside, &to, a.replace)?;
+            held(&made).insert(plain(&to));
+            let missing = scene_file::lacks(&done.missing).map_or(String::new(), |m| format!(" {m}"));
+            Ok(json!({ "message": format!("Saved {}{}.{missing}", to.display(), if inside { ", with the model in it" } else { "; the model isn't in it" }), "saved": to, "missing": done.missing }))
+        })
+    }
+
     fn render_picture(&self, a: PictureArgs) -> Result<Value> {
         if let Some(to) = &a.save_to {
             may_write(to, &["png", "jpg"], a.replace, &held(&self.made))?;
@@ -965,10 +1046,10 @@ impl Session {
         let want = a.image;
         let (p, sun, saved) = self.with(move |s| {
             s.stage_or_open(a.model.as_deref())?;
-            let (stage, ceiling, mine) = (s.now()?, a.ceiling.unwrap_or(true), s.mine());
-            let camera = camera(stage, &mine, &a.camera)?;
+            let (stage, ceiling, mine) = (s.now()?, s.ceiling(a.ceiling), s.mine());
+            let camera = camera(stage, &mine, s.kept(), &a.camera)?;
             let real = real_sun(stage, &a.date, &a.clock)?;
-            let setup = setup(stage, &camera, ceiling, &a.light, real)?;
+            let setup = setup(stage, &camera, ceiling, s.kept().map(|k| &k.setup), &a.light, real)?;
             let p = studio::still_kept(&s.card, stage, &camera, &setup, ceiling, shape.size, samples, a.save_to.as_deref().map(|to| (to, a.replace, shape.dpi)))?;
             if let Some(to) = &a.save_to {
                 held(&made).insert(plain(to));
@@ -1001,10 +1082,10 @@ impl Session {
         let size = a.height.unwrap_or(crate::walk::USUAL_HEIGHT);
         let place = self.with(move |s| {
             s.stage_or_open(a.model.as_deref())?;
-            let (stage, ceiling, mine) = (s.now()?, a.ceiling.unwrap_or(true), s.mine());
+            let (stage, ceiling, mine) = (s.now()?, s.ceiling(a.ceiling), s.mine());
             let stands: Vec<_> = a.places.iter().map(|p| crate::walkthrough::Stand { name: p.name.clone(), eye: Vec3::from(p.eye) }).collect();
             let places = crate::walkthrough::choose(&stage.views, &mine, &a.views, &stands)?;
-            let setup = setup(stage, &places.first().context("a walkthrough needs places")?.1, ceiling, &a.light, real_sun(stage, &a.date, &a.clock)?)?;
+            let setup = setup(stage, &places.first().context("a walkthrough needs places")?.1, ceiling, s.kept().map(|k| &k.setup), &a.light, real_sun(stage, &a.date, &a.clock)?)?;
             let name = s.open.as_ref().and_then(|o| o.0.file_stem().map(|n| n.to_string_lossy().into_owned())).unwrap_or_default();
             let walk = crate::walkthrough::Walk { name, places, setup, ceiling, height: size, samples, to: a.save_to.clone().unwrap_or_default(), replace: a.replace };
             walk.check()?;
@@ -1089,9 +1170,9 @@ const MOST_WORK: u64 = 1_000_000_000_000;
 /// A film from what was asked for.
 fn take(s: &mut Studio, a: FilmArgs, to: PathBuf) -> Result<Take> {
     s.stage_or_open(a.shot.model.as_deref())?;
-    let (stage, ceiling, mine) = (s.now()?, a.shot.ceiling.unwrap_or(true), s.mine());
-    let from = camera(stage, &mine, &a.shot.camera)?;
-    let lit = setup(stage, &from, ceiling, &a.shot.light, real_sun(stage, &a.shot.date, &a.shot.clock)?)?;
+    let (stage, ceiling, mine) = (s.now()?, s.ceiling(a.shot.ceiling), s.mine());
+    let from = camera(stage, &mine, s.kept(), &a.shot.camera)?;
+    let lit = setup(stage, &from, ceiling, s.kept().map(|k| &k.setup), &a.shot.light, real_sun(stage, &a.shot.date, &a.shot.clock)?)?;
     let length = a.seconds.unwrap_or(5.0);
     ensure!((film::SHORTEST..=film::LONGEST).contains(&length), "a film is {} to {} seconds", film::SHORTEST, film::LONGEST);
     let ease = match &a.ease {
@@ -1100,7 +1181,9 @@ fn take(s: &mut Studio, a: FilmArgs, to: PathBuf) -> Result<Take> {
     };
     let fps = a.fps.unwrap_or(film::FRAME_RATES[0]);
     ensure!(film::FRAME_RATES.contains(&fps), "a film has 24, 30 or 60 pictures a second");
-    let mut f = Film { length, ease, fps, ..Default::default() };
+    // (a scene's own film, if no other is asked for)
+    let own = s.kept().map(|k| &k.film).filter(|f| !(f.camera.is_empty() && f.light.is_empty()) && a.how.is_none() && !a.day && a.camera_points.is_empty() && a.light_points.is_empty() && a.seconds.is_none());
+    let mut f = own.map_or_else(|| Film { length, ease, fps, ..Default::default() }, |f| Film { ease: if a.ease.is_some() { ease } else { f.ease }, fps: a.fps.unwrap_or(f.fps), ..f.clone() });
     if let Some(name) = &a.how {
         ensure!(a.camera_points.is_empty(), "either a move or camera_points, not both");
         let how = film::named(name).with_context(|| format!("there is no move called \"{name}\"; there is: {}", MOVES.map(|m| film::called(m.1)).join(", ")))?;
@@ -1114,11 +1197,11 @@ fn take(s: &mut Studio, a: FilmArgs, to: PathBuf) -> Result<Take> {
     let within = |t: f32| if (0.0..=length).contains(&t) { Ok(t) } else { bail!("a point at {t} s isn't in a film of {length} s") };
     ensure!(a.camera_points.len().max(a.light_points.len()) <= 1000, "not more than 1000 points in a film");
     for p in &a.camera_points {
-        f.put_camera(within(p.at)?, camera(stage, &mine, &p.camera)?);
+        f.put_camera(within(p.at)?, camera(stage, &mine, s.kept(), &p.camera)?);
     }
     for p in &a.light_points {
         ensure!(p.light.materials.is_empty(), "materials are for the whole film: say them beside camera_points, not in a light point");
-        f.put_light(within(p.at)?, setup(stage, &from, ceiling, &p.light, None)?);
+        f.put_light(within(p.at)?, setup(stage, &from, ceiling, s.kept().map(|k| &k.setup), &p.light, None)?);
     }
     let gif = crate::video::is_gif(&to);
     let size = size(a.shot.size, if gif { crate::video::GIF_SIZE } else { studio::DEFAULT_SIZE });
@@ -1297,9 +1380,10 @@ pub fn catalog() -> Value {
     let tool = |name: &str, what: &str, props: Value, needs: &[&str], reads: bool| json!({ "name": name, "description": what, "inputSchema": { "type": "object", "properties": props, "required": needs }, "annotations": { "readOnlyHint": reads, "openWorldHint": false } });
     let save = |what: &str| json!({ "save_to": { "type": "string", "description": what } });
     json!([
-        tool("open_model", "Opens a model, and says which views and lights it has, how big it is, where the sun would be good, and where on Earth it says it is (location), if it does.", model.clone(), &["model"], true),
+        tool("open_model", "Opens a model, or a scene that was saved (.rendercraft: then pictures and films start from what's in it, and what a command says goes on top), and says which views and lights it has, how big it is, where the sun would be good, and where on Earth it says it is (location), if it does.", model.clone(), &["model"], true),
         tool("scene_info", "Says what's in a model that a picture can be changed by: its materials (names to use in materials, with their color and finish), the ready-made ones, its lights and views, and how big it is. Opens the model if it isn't the one open.", model_or_open.clone(), &[], true),
         tool("render_picture", "Draws a picture of a model and shows it. It's only kept if save_to says where.", join(&[&model_or_open, &camera, &light, &real, &out, &save("where to keep it, ending in .png or .jpg")]), &[], false),
+        tool("save_scene", "Saves the model with everything that's asked for (lights, props, materials, sky...) as one .rendercraft file, which opens in RenderCraft's window, in open_model and with the model on any computer. If the model that's open is a scene, what's asked for goes on top of what's in it.", join(&[&model_or_open, &camera, &light, &real, &json!({ "with_model": { "type": "boolean", "description": "put the model in the file too, so that it opens anywhere (true if not said)" } }), &save("where to put it, ending in .rendercraft")]), &["save_to"], false),
         tool("make_film", "Makes a film of a model: the camera moves, the sun goes round, lights change. It works on after it answers.", join(&[&model_or_open, &camera, &light, &real, &out, &film, &save("where to put it, ending in .mp4 or .gif")]), &["save_to"], false),
         tool("make_walkthrough", "Makes a walkthrough of a model: a web page of 360 panoramas from several places (views of the model, saved ones, or places to stand), with rings to go from one to the next. It works offline on a computer, a phone and in a headset's browser (not live: each place is a picture). It answers when it's done, which takes a while.", join(&[&model_or_open, &walk, &light, &real, &json!({
             "ceiling": { "type": "boolean", "description": "false leaves a room open that was drawn without a ceiling" },
@@ -1388,6 +1472,7 @@ mod tests {
             json!({ "cmd": "open_model", "model": "scene/room.sketchcraft" }),
             json!({ "cmd": "scene_info", "model": "scene/room.sketchcraft" }),
             json!({ "cmd": "render_picture", "model": "m.sketchcraft", "view": "Sofa", "materials": [{ "name": "fabric", "ready": "Walnut", "color": "#ff8800" }], "eye": [1, 2, 3], "blur": 40, "focus": 2.5, "size": [64, 36], "samples": 1, "time": "dusk", "cover": [{ "at": [1, 2, 0], "mix": "forest", "seed": 3 }], "terrain": [{ "form": "mountain", "at": [0, 900, 0] }], "rows": [{ "path": [[0, 0, 0], [9, 0, 0]], "kinds": ["tree-pine"], "spacing": 3 }], "sky": "sky.hdr", "sky_turn": 90, "sky_behind": 0.5, "lights": [{ "name": "Lamp", "on": false }], "date": "2026-06-21", "clock": "15:30", "image": true }),
+            json!({ "cmd": "save_scene", "model": "scene/room.sketchcraft", "save_to": "a.rendercraft", "haze": 20, "with_model": false }),
             json!({ "cmd": "make_film", "model": "m.sketchcraft", "save_to": "f.mp4", "seconds": 2, "move": "push-in", "ease": "soft", "fps": 30, "camera_points": [{ "at": 0 }] }),
             json!({ "cmd": "make_walkthrough", "model": "m.sketchcraft", "save_to": "w.html", "views": ["all", "Sofa"], "places": [{ "eye": [1, 2, 1.6], "name": "Hall" }], "height": 512, "samples": 4, "time": "dusk" }),
             json!({ "cmd": "film_status" }),
@@ -1410,6 +1495,7 @@ mod tests {
             let said = match c {
                 Command::OpenModel(_) => "open_model",
                 Command::SceneInfo(_) => "scene_info",
+                Command::SaveScene(_) => "save_scene",
                 Command::RenderPicture(_) => "render_picture",
                 Command::MakeFilm(_) => "make_film",
                 Command::MakeWalkthrough(_) => "make_walkthrough",
@@ -1616,5 +1702,37 @@ mod tests {
         assert!(s.run_json(walk(at("old.html"), json!({ "replace": true }))).unwrap_err().to_string().contains("wasn't made here"));
         assert_eq!(std::fs::read_to_string(at("old.html")).unwrap(), "mine");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// What's saved as a scene is drawn the same when it's opened somewhere else, and more can go on top of it.
+    #[test]
+    fn a_scene_that_is_opened_draws_the_same_picture() {
+        let at = std::env::temp_dir().join(format!("rendercraft-kept-{}", safe::fresh()));
+        std::fs::create_dir_all(&at).unwrap();
+        let s = Session::new();
+        let (scene, plainly) = (at.join("a.rendercraft"), json!({ "size": [160, 90], "samples": 8, "image": false }));
+        let with = |more: Value| Value::Object(plainly.as_object().unwrap().clone().into_iter().chain(more.as_object().unwrap().clone()).collect());
+        let draw = |more: Value, to: &str| {
+            let mut c = with(more);
+            (c["cmd"], c["save_to"]) = ("render_picture".into(), json!(at.join(to)));
+            s.run_json(c).unwrap();
+            image::open(at.join(to)).unwrap().to_rgb8()
+        };
+        let put = json!({ "model": "scene/room.sketchcraft", "sun": [200, 20], "add_lights": [{ "kind": "bulb", "at": [3, 2, 2], "name": "Mine", "color": "#ff2000", "brightness": 3 }], "props": [{ "kind": "armchair", "at": [3, 2, 0] }] });
+        let first = draw(put.clone(), "a.png");
+        let mut save = put;
+        (save["cmd"], save["save_to"]) = ("save_scene".into(), json!(scene));
+        let said = s.run_json(save).unwrap();
+        assert!(said["message"].as_str().unwrap().contains("with the model in it"));
+        let info = s.run_json(json!({ "cmd": "open_model", "model": scene })).unwrap();
+        assert!(info["scene"] == true && info["lights"].as_array().unwrap().iter().any(|l| l["name"] == "Mine"));
+        let apart = |a: &image::RgbImage, b: &image::RgbImage| a.iter().zip(b.iter()).map(|(a, b)| f64::from(a.abs_diff(*b))).sum::<f64>() / a.len() as f64;
+        let again = draw(json!({}), "b.png");
+        assert!(apart(&first, &again) < 1.0, "{}", apart(&first, &again));
+        // a light of the scene is changed by its name, and the rest stays
+        let out = draw(json!({ "lights": [{ "name": "mine", "on": false }] }), "c.png");
+        assert!(apart(&first, &out) > 3.0, "{}", apart(&first, &out));
+        assert!(s.run_json(json!({ "cmd": "save_scene", "save_to": at.join("a.png") })).is_err());
+        std::fs::remove_dir_all(&at).unwrap();
     }
 }

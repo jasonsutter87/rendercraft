@@ -141,6 +141,10 @@ impl App {
                     show_file(&all[0]);
                 }
             }
+            Some(Note::Said(what)) => {
+                let r = ui.label(what.as_str());
+                style::aloud(ui, &r);
+            }
             Some(Note::Trouble(what)) if self.name.is_some() => {
                 trouble(ui, &self.art, what);
             }

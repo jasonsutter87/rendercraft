@@ -55,7 +55,7 @@ impl App {
                 }
             });
             ui.add_space(8.0);
-            hint(ui, "Or drop a file here: .sketchcraft, .skp, .fbx, .obj, .glb or .dxf");
+            hint(ui, "Or drop a file here: .sketchcraft, .skp, .fbx, .obj, .glb, .dxf or .rendercraft");
             if let Some(Note::Trouble(what)) = &self.note {
                 ui.add_space(10.0);
                 trouble(ui, &self.art, what);

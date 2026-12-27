@@ -21,6 +21,7 @@ prints each command with its arguments, what they are for and which are needed. 
 - `render_picture`: draws a picture, of the model said in `"model"` or else the one opened last. It is kept if `save_to` says where (.png or .jpg); add `"image": true` to have a small copy sent back in the answer.
 - `make_film`: starts a film (.mp4 or .gif) and answers at once while it works on.
 - `make_walkthrough`: a web page of 360° panoramas from several places, linked by rings, to walk through on a computer, a phone or in a headset's browser (see below). It answers when it's done.
+- `save_scene`: the model with what you ask for (the same words as `render_picture`) as one `.rendercraft` file, which opens in the window and in `open_model`, on any computer. `"with_model": false` leaves the model out: then it has to be beside the scene. When a scene is open, pictures and films start from what's in it: `props`, `lights` and other lists are added to, and the rest is replaced by what you say. `make_film` with no move, day, points or `seconds` makes the scene's own film.
 - `film_status`, `stop_film`: how far the film is, or give it up (nothing is kept).
 - `wait_film`: for scripts: waits until the film is done.
 - `plugins`, `run_plugin`: list the installed plugins, or run one by its `"name"` with its `"inputs"` (see [PLUGINS.md](PLUGINS.md)).

@@ -24,6 +24,7 @@ mod props;
 mod rooms;
 mod rows;
 mod safe;
+mod scene_file;
 mod setup;
 mod skies;
 mod shapes;
@@ -64,18 +65,21 @@ rendercraft gpus                    lists the graphics cards here, to choose one
 rendercraft --version               says which version this is
 rendercraft <model> [options]       draws a picture without one (.sketchcraft, .skp, .fbx, .obj, .glb, .gltf, .dxf)
 
+rendercraft NAME.rendercraft        the same for a scene that was saved in the window, as it was left; with -o film.mp4 (or .gif)
+                                    the film that's in it. --view, --sun and the like go on top
+
   -o picture.png        where to put it (beside the model if you don't say)
   --replace             write over a file that's there
   --view NAME           a view saved in the model (the first one if you don't say)
   --view all            a picture of every view, into the folder -o names (a folder beside the model if
                         you don't say), each called after its view
-  --eye X,Y,Z --target X,Y,Z --fov DEGREES    or your own (metres)
+  --eye X,Y,Z --target X,Y,Z --fov DEGREES    or your own (meters)
   --walkthrough         makes a walkthrough instead: one web page of 360 panoramas from several places, with
                         rings to go from one to the next, for a computer, a phone or a headset's browser
                         (-o walk.html). The places are every view, or each --view NAME you give (--view can be
-                        said again and again), and each --stand X,Y,Z (the eye, in metres; again and again)
+                        said again and again), and each --stand X,Y,Z (the eye, in meters; again and again)
   --pano-height 1024    how tall each panorama is: 512, 1024 or 2048 (a walkthrough has up to 12 places, or 8 at 2048)
-  --cut-above 1.5       a section: everything above that height (metres) is cut away, to look in from above
+  --cut-above 1.5       a section: everything above that height (meters) is cut away, to look in from above
   --shape upright       walls stay upright however the camera tips; flat: no perspective (plans,
                         elevations); usual is as the eye sees
   --size 1280x720       or square, portrait, landscape, 4:3, 3:2, 16:9, 21:9, 4:5 or 9:16 (up to 8192 across and
@@ -98,10 +102,10 @@ rendercraft <model> [options]       draws a picture without one (.sketchcraft, .
   --sky-turn 90         turns that sky, in degrees, anticlockwise from above
   --exposure 1          2 is twice as bright as it would be, 0.5 half
   --passes              also save the picture's passes beside it: an OpenEXR of the light before the film
-                        curve with depth (Z), normals, colour and material and object ids; and pictures of
+                        curve with depth (Z), normals, color and material and object ids; and pictures of
                         the depth, the normals and the ids
   --backdrop clear      what's behind the model where the sky would be: clear (see-through, a .png),
-                        a colour like '#ffffff', or a picture's file (the sky still lights it)
+                        a color like '#ffffff', or a picture's file (the sky still lights it)
   --move NAME           makes a film instead (-o film.mp4 or .gif): pan-left, pan-right, tilt-up, tilt-down,
                         track-left, track-right, push-in, pull-back or go-round
   --day                 a film of a day going by, which may have a move in it too
@@ -343,7 +347,59 @@ fn walk_through(mut a: Args) -> Result<()> {
     Ok(())
 }
 
+/// A scene that was saved: a picture of it as it was left (or its film, if -o says .mp4 or .gif), with what's asked for on top.
+fn draw_scene(mut a: Args) -> Result<()> {
+    ensure!(!a.walkthrough && a.view.as_deref() != Some("all") && a.how.is_none() && !a.day, "a scene is drawn as a picture, or as the film that's in it: for a walkthrough, every view or a camera move, use the window or the commands");
+    let out = a.out.clone().unwrap_or_else(|| a.model.with_extension("png"));
+    let filmed = studio::is_kind(&out, &["mp4", "gif"]);
+    may_write(&out, if filmed { &["mp4", "gif"] } else { &["png", "jpg", "jpeg"] }, a.replace)?;
+    sized(&mut a, filmed)?;
+    get_sky(&a)?;
+    let o = scene_file::open(&a.model)?;
+    if let Some(m) = scene_file::lacks(&o.missing) {
+        eprintln!("{m}");
+    }
+    let model = o.model.with_context(|| format!("this scene's model, {}, isn't in it: put it beside the scene", o.called))?;
+    let (kept, card) = (o.scene, Card::open()?);
+    let stage = Stage::open(&card, &model, None)?;
+    let mut camera = match &a.view {
+        Some(v) => views::find(&stage.views, &kept.mine, v).with_context(|| format!("there is no view called \"{v}\""))?.clone(),
+        None => kept.camera.unwrap_or_else(|| stage.views[0].1.clone()),
+    };
+    camera.eye = a.eye.map_or(camera.eye, |p| DVec3::from(p).as_vec3());
+    camera.target = a.target.map_or(camera.target, |p| DVec3::from(p).as_vec3());
+    camera.fov = a.fov.unwrap_or(camera.fov);
+    camera.shape = a.shape.unwrap_or(camera.shape);
+    camera.cut = a.cut_above.map(|at| trace::Cut { toward: glam::Vec3::Z, at }).or(camera.cut);
+    let sun = a.sun.or(real_sun(&a, stage.location)?);
+    let mut setup = kept.setup;
+    if let Some(s) = sun {
+        (setup.sun, setup.sky) = (s, None);
+    }
+    setup.sky = a.sky.clone().or(setup.sky);
+    setup.lamps &= !a.dark;
+    setup.brighter += a.exposure.log2();
+    setup.post.passes = a.passes;
+    if !a.backdrop.is_sky() {
+        setup.post.backdrop = a.backdrop.clone();
+    }
+    let (ceiling, samples, t) = (kept.ceiling && !a.bare, a.samples.max(1), Instant::now());
+    if filmed {
+        ensure!(!(kept.film.camera.is_empty() && kept.film.light.is_empty()), "there is no film in this scene");
+        let take = studio::Take { film: kept.film, camera, setup, ceiling, size: a.size.map(|s| s & !1), samples, to: out, replace: a.replace, codec: a.codec };
+        studio::shoot(&card, &stage, &take, |_, _, _| true)?;
+        println!("{}: {} pictures in {:.0} s", take.to.display(), take.frames(), t.elapsed().as_secs_f32());
+        return Ok(());
+    }
+    studio::still_kept(&card, &stage, &camera, &setup, ceiling, a.size, samples, Some((&out, a.replace, a.dpi)))?;
+    println!("{} in {:.0} s", out.display(), t.elapsed().as_secs_f32());
+    Ok(())
+}
+
 fn draw(mut a: Args) -> Result<()> {
+    if scene_file::is_scene(&a.model) {
+        return draw_scene(a);
+    }
     if a.walkthrough {
         return walk_through(a);
     }

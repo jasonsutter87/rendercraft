@@ -105,6 +105,18 @@ fn place(v: Vec3) -> bool {
 }
 
 impl Props {
+    /// Puts more beside what's there. (A breeze that's asked for is the one there is.)
+    pub fn add(&mut self, more: Props) {
+        self.set.extend(more.set);
+        self.lawns.extend(more.lawns);
+        self.covers.extend(more.covers);
+        self.rows.extend(more.rows);
+        self.lands.extend(more.lands);
+        if more.breeze > 0.0 {
+            self.breeze = more.breeze;
+        }
+    }
+
     /// Could a person have meant all of it? (A kind that isn't known is kept, not drawn: a later version may have made it.)
     pub fn sane(&self) -> bool {
         let prop = |p: &Prop| p.kind.len() <= 100 && place(p.at) && usual(p.turn) && SIZES.contains(&p.scale) && p.walk.len() <= MOST_STEPS && p.walk.iter().all(|w| place(*w)) && PACES.contains(&p.pace);

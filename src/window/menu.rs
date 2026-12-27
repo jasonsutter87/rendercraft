@@ -15,6 +15,8 @@ const REPORT: &str = "https://github.com/jasonsutter87/rendercraft/issues/new";
 pub(super) enum Act {
     Open,
     Example,
+    OpenScene,
+    SaveScene,
     Save,
     Pano,
     Undo,
@@ -31,7 +33,7 @@ pub(super) enum Act {
     Quit,
 }
 
-const ALL: [Act; 16] = [Act::Open, Act::Example, Act::Save, Act::Pano, Act::Undo, Act::Redo, Act::Library, Act::PanelsBack, Act::Bigger, Act::Smaller, Act::ActualSize, Act::Website, Act::Updates, Act::Report, Act::About, Act::Quit];
+const ALL: [Act; 18] = [Act::Open, Act::Example, Act::OpenScene, Act::SaveScene, Act::Save, Act::Pano, Act::Undo, Act::Redo, Act::Library, Act::PanelsBack, Act::Bigger, Act::Smaller, Act::ActualSize, Act::Website, Act::Updates, Act::Report, Act::About, Act::Quit];
 
 impl Act {
     fn id(self) -> String {
@@ -46,6 +48,8 @@ impl Act {
         match self {
             Act::Open => "Open a model…",
             Act::Example => "Open the example room",
+            Act::OpenScene => "Open scene…",
+            Act::SaveScene => "Save scene as…",
             Act::Save => "Save picture…",
             Act::Pano => "Save 360° panorama…",
             Act::Undo => "Undo",
@@ -87,7 +91,7 @@ impl Act {
 }
 
 /// The menus all have, in order: `None` is a line between.
-const FILE: &[Option<Act>] = &[Some(Act::Open), Some(Act::Example), None, Some(Act::Save), Some(Act::Pano)];
+const FILE: &[Option<Act>] = &[Some(Act::Open), Some(Act::Example), None, Some(Act::OpenScene), Some(Act::SaveScene), None, Some(Act::Save), Some(Act::Pano)];
 const EDIT: &[Option<Act>] = &[Some(Act::Undo), Some(Act::Redo)];
 const VIEW: &[Option<Act>] = &[Some(Act::Library), None, Some(Act::PanelsBack), None, Some(Act::Bigger), Some(Act::Smaller), Some(Act::ActualSize)];
 const HELP: &[Option<Act>] = &[Some(Act::Website), Some(Act::Report)];
@@ -140,6 +144,8 @@ impl App {
         let writing = self.ctx.text_edit_focused();
         match a {
             Act::Open | Act::Example => idle,
+            Act::OpenScene => idle && !self.scene_busy(),
+            Act::SaveScene => open && idle && !self.waiting && !self.opening && !self.scene_busy(),
             // (more can be saved while one is: they wait their turn)
             Act::Save => open && !self.waiting,
             Act::Pano => open && !self.waiting && !self.reel.on,
@@ -235,6 +241,8 @@ impl App {
         match a {
             Act::Open => self.pick(),
             Act::Example => self.example(),
+            Act::OpenScene => self.pick_scene(),
+            Act::SaveScene => self.ask_to_save_scene(),
             Act::Save if self.reel.on => self.save_film(),
             Act::Save => self.save(),
             Act::Pano => self.save_pano(),
