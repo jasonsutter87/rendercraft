@@ -15,6 +15,9 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::sync::Arc;
 
 pub const BOUNCES: u32 = 12;
+/// For a picture of something that's still being dragged about.
+const MOVING_BOUNCES: u32 = 3;
+const MOVING_METER: u32 = 16;
 /// Of the pictures it's made for.
 pub const ASPECT: f32 = 16.0 / 9.0;
 /// How big a picture or film is when nobody says.
@@ -226,14 +229,21 @@ fn look_at(clean: &[Vec3], sums: &Sums, dark: f32) -> Metered {
 
 /// How bright a scene is, from a small quick picture of it.
 pub fn meter(card: &Card, up: &Uploaded, camera: &Camera, light: &Light, size: [u32; 2]) -> Result<Metered> {
-    let mut quick = card.start(up, camera, light, &Shot { width: size[0].div_ceil(5), height: size[1].div_ceil(5), bounces: BOUNCES, cap: f32::MAX, seed: 1, time: 0.0, pano: false })?;
-    quick.add(48)?;
+    Ok(metered(card, up, camera, light, size, 48)?.0)
+}
+
+/// The same from so many samples, and the light that leaves what's seen, on the whole (without the sky).
+fn metered(card: &Card, up: &Uploaded, camera: &Camera, light: &Light, size: [u32; 2], samples: u32) -> Result<(Metered, Vec3)> {
+    let mut quick = card.start(up, camera, light, &Shot { width: size[0].div_ceil(5), height: size[1].div_ceil(5), bounces: BOUNCES, cap: f32::MAX, seed: 1, time: 0.0, pano: false, rest: Vec3::ZERO })?;
+    quick.add(samples)?;
     let sums = quick.sums()?;
-    Ok(look_at(&sums.clean(), &sums, light.dark))
+    let clean = sums.clean();
+    let (all, much) = clean.iter().zip(sums.open_sky()).fold((Vec3::ZERO, 0.0), |(l, n), (c, sky)| (l + *c * (1.0 - sky), n + 1.0 - sky));
+    Ok((look_at(&clean, &sums, light.dark), all / f32::max(much, 1.0)))
 }
 
 pub fn shot(size: [u32; 2], exposure: f32) -> Shot {
-    Shot { width: size[0], height: size[1], bounces: BOUNCES, cap: 12.0 / exposure, seed: 1, time: 0.0, pano: false }
+    Shot { width: size[0], height: size[1], bounces: BOUNCES, cap: 12.0 / exposure, seed: 1, time: 0.0, pano: false, rest: Vec3::ZERO }
 }
 
 /// What to draw.
@@ -297,7 +307,7 @@ pub fn panorama(card: &Card, stage: &Stage, camera: &Camera, setup: &Setup, heig
     card.recoat(up, scene, &setup.coats)?;
     card.relight(up, scene, &Dials::default())?;
     // meter across the whole sphere, not just the forward view
-    let pano = |w: u32, h: u32, cap: f32| Shot { width: w, height: h, bounces: BOUNCES, cap, seed: 1, time: 0.0, pano: true };
+    let pano = |w: u32, h: u32, cap: f32| Shot { width: w, height: h, bounces: BOUNCES, cap, seed: 1, time: 0.0, pano: true, rest: Vec3::ZERO };
     let mut quick = card.start(up, camera, &Light { haze: 0.0, ..light.clone() }, &pano(256, 128, f32::MAX))?;
     quick.add(48)?;
     let qsums = quick.sums()?;
@@ -321,7 +331,7 @@ pub fn pano_picture(card: &Card, stage: &Stage, camera: &Camera, setup: &Setup, 
     let light = Light { behind: false, ..setup.light() };
     card.recoat(up, scene, &setup.coats)?;
     card.relight(up, scene, &Dials::default())?;
-    let pano = |w: u32, h: u32, cap: f32| Shot { width: w, height: h, bounces: BOUNCES, cap, seed: 1, time: 0.0, pano: true };
+    let pano = |w: u32, h: u32, cap: f32| Shot { width: w, height: h, bounces: BOUNCES, cap, seed: 1, time: 0.0, pano: true, rest: Vec3::ZERO };
     let mut quick = card.start(up, camera, &Light { haze: 0.0, ..light.clone() }, &pano(256, 128, f32::MAX))?;
     quick.add(48)?;
     let qsums = quick.sums()?;
@@ -787,10 +797,17 @@ fn draw(card: &Card, stage: &Stage, w: &Wish, seen: &mut usize, asks: &Receiver<
     let changed = w.lamps != w.plain || w.light.haze > 0.0;
     card.recoat(up, scene, &w.coats)?;
     card.relight(up, scene, &w.plain)?;
-    let by = meter(card, up, &w.camera, &Light { haze: 0.0, ..w.light.clone() }, if w.moving { [400, 240] } else { w.size })?;
+    let clear = Light { haze: 0.0, ..w.light.clone() };
+    let (by, mut rest) = if w.moving { metered(card, up, &w.camera, &clear, [400, 240], MOVING_METER)? } else { (meter(card, up, &w.camera, &clear, w.size)?, Vec3::ZERO) };
     card.relight(up, scene, &w.lamps)?;
+    if w.moving && w.lamps != w.plain {
+        rest = metered(card, up, &w.camera, &clear, [200, 120], MOVING_METER)?.1;
+    }
     // (a lamp turned up may bring more than one as it came)
-    let mut job = card.start(up, &w.camera, &w.light, &shot(w.size, by.exposure / w.lamps.loudest()))?;
+    // (while something is dragged about, light goes to three surfaces, which has the shadows and the corners right; for what
+    // would come after that there's as much as there is on the whole)
+    let shot = shot(w.size, by.exposure / w.lamps.loudest());
+    let mut job = card.start(up, &w.camera, &w.light, &if w.moving { Shot { bounces: MOVING_BOUNCES, rest, ..shot } } else { shot })?;
     let (mut done, mut more) = (0, if w.save.is_some() { 1 } else if w.moving { 2 } else { 4 });
     let mut held: Vec<Ask> = vec![];
     while done < w.samples {
@@ -1223,7 +1240,7 @@ mod tests {
         card.recoat(up, scene, &setup.coats).unwrap();
         let light = setup.light();
         let frame = |time: f32| {
-            let mut job = card.start(up, &camera, &light, &Shot { width: 240, height: 135, bounces: 6, cap: f32::MAX, seed: 1, time, pano: false }).unwrap();
+            let mut job = card.start(up, &camera, &light, &Shot { width: 240, height: 135, bounces: 6, cap: f32::MAX, seed: 1, time, pano: false, rest: Vec3::ZERO }).unwrap();
             job.add(24).unwrap();
             job.sums().unwrap().clean()
         };
@@ -1233,6 +1250,27 @@ mod tests {
     }
 
     /// Everything there is to save is painted when it's asked for, and what's see-through stays so.
+    #[test]
+    fn a_picture_on_the_move_is_as_light_as_the_real_one() {
+        let Ok(card) = Card::open() else { return println!("no graphics card here: not tested") };
+        let stage = Stage::open(&card, Path::new("scene/room.sketchcraft"), None).unwrap();
+        let camera = stage.views[0].1.clone();
+        let (scene, up) = stage.seen(&camera, true);
+        let setup = Setup { sun: [250.0, 30.0], lamps: true, ..Default::default() };
+        card.relight(up, scene, &setup.dials).unwrap();
+        let light = setup.light();
+        let (by, rest) = metered(&card, up, &camera, &light, [400, 240], MOVING_METER).unwrap();
+        let of = |bounces: u32, rest: Vec3| {
+            let mut job = card.start(up, &camera, &light, &Shot { bounces, rest, ..shot([160, 90], by.exposure) }).unwrap();
+            job.add(64).unwrap();
+            develop(&job.sums().unwrap(), 1.0, light.dark, Some(by), &setup.post)
+        };
+        let right = of(BOUNCES, Vec3::ZERO);
+        let off = |p: &RgbImage| p.as_raw().iter().zip(right.as_raw()).map(|(a, b)| f32::from(a.abs_diff(*b))).sum::<f32>() / p.as_raw().len() as f32;
+        let (quick, dark) = (off(&of(MOVING_BOUNCES, rest)), off(&of(MOVING_BOUNCES, Vec3::ZERO)));
+        assert!(quick < 8.0 && quick < dark * 0.6, "{quick} {dark}");
+    }
+
     #[test]
     fn pictures_panoramas_and_films_are_painted() {
         let Ok(card) = Card::open() else { return println!("no graphics card here: not tested") };

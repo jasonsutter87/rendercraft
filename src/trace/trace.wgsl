@@ -15,6 +15,7 @@ struct Params {
   env: vec4f,      // width (0 for procedural sky), height, rotation in radians; w: 1 if open sky seen straight on is left black
   cut: vec4f,      // a section: what's past dot(xyz, p) > w is cut away (xyz 0 and w 1: nothing is)
   skies: vec4f,    // the picture of a sky: x: how strongly it lights; y: how bright it is looked straight at; _; _
+  rest: vec4f,     // xyz: the light that comes to where a path is stopped, in place of following it further
 }
 
 @group(0) @binding(0) var<uniform> P: Params;
@@ -977,6 +978,7 @@ fn trace(o0: vec3f, d0: vec3f) -> Path {
     o = p + s.n * (1e-3 * goes);
     d = wi;
     bounce++;
+    if (bounce == P.size.z) { out.light += luck * capped(beta * P.rest.xyz); }
   }
   return out;
 }

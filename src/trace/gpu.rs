@@ -561,7 +561,7 @@ impl Card {
         let make = |usage| self.device.create_buffer(&wgpu::BufferDescriptor { label: None, size, usage, mapped_at_creation: false });
         let sums = make(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
         let back = make(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
-        let params = self.buffer(&[0; 224], wgpu::BufferUsages::UNIFORM)?;
+        let params = self.buffer(&[0; 240], wgpu::BufferUsages::UNIFORM)?;
         let picked = light.picked.as_ref().map(|s| Ok::<_, anyhow::Error>((s, self.picked(&s.from)?))).transpose()?;
         let environment = picked.as_ref().map_or(&up.environment, |p| &p.1);
         let (decals, tables) = (up.decals.borrow(), up.tables.borrow());
@@ -592,7 +592,7 @@ impl Card {
         let lens = [camera.lens, camera.focus.unwrap_or(camera.eye.distance(camera.target)).max(0.01), light.grey, bits(up.triangles)];
         // (a plane no point is past, when there's no cut)
         let cut = camera.cut.map_or([0.0, 0.0, 0.0, 1.0], |c| v4(c.toward, c.at));
-        let fixed = [fixed, vec![lens, [bits(if light.lamps { up.lamps[0].get() } else { 0 }), bits(up.lamps[1].get()), light.dark, bits(if light.lamps { up.bare.get() } else { 0 })], sky, cut, skies]].concat();
+        let fixed = [fixed, vec![lens, [bits(if light.lamps { up.lamps[0].get() } else { 0 }), bits(up.lamps[1].get()), light.dark, bits(if light.lamps { up.bare.get() } else { 0 })], sky, cut, skies, v4(shot.rest, 0.0)]].concat();
         self.fine()?;
         Ok(Job { card: self, group, params, sums, back, fixed, shot: shot.clone(), samples: 0, pace: 20_000.0 })
     }
@@ -699,7 +699,7 @@ mod tests {
             }
         }
         let up = card.upload(&Scene { bvh: Bvh::build(tris), lamps, things: vec![], lamp_of: vec![], sketch: Default::default(), fixtures: vec![], part_of: vec![], corners, mats, paint: vec![], pictures: vec![] }, &card.environment(sky).unwrap()).unwrap();
-        let mut job = card.start(&up, &camera, &light, &Shot { width: 32, height: 32, bounces: 40, cap: f32::MAX, seed: 1, time: 0.0, pano: false }).unwrap();
+        let mut job = card.start(&up, &camera, &light, &Shot { width: 32, height: 32, bounces: 40, cap: f32::MAX, seed: 1, time: 0.0, pano: false, rest: Vec3::ZERO }).unwrap();
         job.add(256).unwrap();
         let s = job.sums().unwrap();
         s.light.iter().sum::<Vec3>() / (s.light.len() as f32 * s.samples as f32)
@@ -722,7 +722,7 @@ mod tests {
         let camera = Camera { eye: Vec3::new(0.0, -0.5, 2.5), target: Vec3::new(0.0, 0.0, -1.5), fov: 50.0, lens: 0.0, focus: None, shape: Default::default(), cut: None };
         let light = Light { sun: Vec3::new(0.7, 0.3, 0.8).normalize(), sun_strength: Vec3::splat(4.0), sky: 0.2, air: 0.0, ..Default::default() };
         let size = if show.is_some() { 384 } else { 96 };
-        let mut job = card.start(&up, &camera, &light, &Shot { width: size, height: size, bounces: 4, cap: f32::MAX, seed: 1, time: 3.0, pano: false }).unwrap();
+        let mut job = card.start(&up, &camera, &light, &Shot { width: size, height: size, bounces: 4, cap: f32::MAX, seed: 1, time: 3.0, pano: false, rest: Vec3::ZERO }).unwrap();
         job.add(32).unwrap();
         let s = job.sums().unwrap();
         let light: Vec<f32> = s.light.iter().map(|l| crate::look::luminance(*l) / s.samples as f32).collect();
@@ -761,7 +761,7 @@ mod tests {
         let mats = vec![Mat { kind: Kind::Light, color: Vec3::ONE, glow: room, ..Default::default() }, glass];
         let up = card.upload(&Scene { bvh: Bvh::build(tris), lamps, things: vec![], lamp_of: vec![], sketch: Default::default(), fixtures: vec![], part_of: vec![], corners, mats, paint: vec![], pictures: vec![] }, &card.environment(None).unwrap()).unwrap();
         let camera = Camera { eye: Vec3::new(0.0, -2.0, 0.0), target: Vec3::ZERO, fov: 14.0, lens: 0.0, focus: None, shape: Default::default(), cut: None };
-        let mut job = card.start(&up, &camera, &Light { sun_strength: Vec3::ZERO, sky: 0.0, air: 0.0, ..Default::default() }, &Shot { width: 32, height: 32, bounces: 20, cap: f32::MAX, seed: 1, time: 0.0, pano: false }).unwrap();
+        let mut job = card.start(&up, &camera, &Light { sun_strength: Vec3::ZERO, sky: 0.0, air: 0.0, ..Default::default() }, &Shot { width: 32, height: 32, bounces: 20, cap: f32::MAX, seed: 1, time: 0.0, pano: false, rest: Vec3::ZERO }).unwrap();
         job.add(256).unwrap();
         let s = job.sums().unwrap();
         s.light.iter().sum::<Vec3>() / (s.light.len() as f32 * s.samples as f32)
@@ -809,7 +809,7 @@ mod tests {
         let up = card.upload(&Scene { bvh: Bvh::build(tris), lamps: vec![], things: vec![], lamp_of: vec![], sketch: Default::default(), fixtures: vec![], part_of: vec![], corners, mats, paint: vec![], pictures: vec![] }, &card.environment(None).unwrap()).unwrap();
         placed.iter().for_each(|p| card.place(&up, p).unwrap());
         let camera = Camera { eye: Vec3::new(1.0, -7.0, 3.0), target: Vec3::new(0.0, 0.0, 0.6), fov: 45.0, lens: 0.0, focus: None, shape: Default::default(), cut };
-        let mut job = card.start(&up, &camera, &Light { sun: Vec3::new(0.5, -0.6, 0.7).normalize(), ..Default::default() }, &Shot { width: 96, height: 64, bounces: 6, cap: 50.0, seed: 1, time: 0.0, pano: false }).unwrap();
+        let mut job = card.start(&up, &camera, &Light { sun: Vec3::new(0.5, -0.6, 0.7).normalize(), ..Default::default() }, &Shot { width: 96, height: 64, bounces: 6, cap: 50.0, seed: 1, time: 0.0, pano: false, rest: Vec3::ZERO }).unwrap();
         job.add(64).unwrap();
         job.sums().unwrap()
     }
@@ -976,7 +976,7 @@ mod tests {
         let cam = Camera { eye: Vec3::new(0.0, 0.0, 2.0), target: Vec3::ZERO, fov: 40.0, lens: 0.0, focus: None, shape: Default::default(), cut: None };
         let light = even_sky(std::f32::consts::PI);
         let mean = |up: &Uploaded| {
-            let mut job = card.start(up, &cam, &light, &Shot { width: 16, height: 16, bounces: 3, cap: f32::MAX, seed: 1, time: 0.0, pano: false }).unwrap();
+            let mut job = card.start(up, &cam, &light, &Shot { width: 16, height: 16, bounces: 3, cap: f32::MAX, seed: 1, time: 0.0, pano: false, rest: Vec3::ZERO }).unwrap();
             job.add(64).unwrap();
             let s = job.sums().unwrap();
             s.light.iter().sum::<Vec3>() / (s.light.len() as f32 * s.samples as f32)

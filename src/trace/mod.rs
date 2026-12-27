@@ -358,6 +358,8 @@ pub struct Shot {
     pub time: f32,
     /// a 360 panorama (equirectangular) instead of an ordinary view; the width should be twice the height
     pub pano: bool,
+    /// the light that comes to where a path is stopped by `bounces`, in place of following it further (none: it's lost)
+    pub rest: Vec3,
 }
 
 /// Every sample so far, added up for each pixel.
