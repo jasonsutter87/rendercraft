@@ -197,6 +197,12 @@ impl Field {
     }
 }
 
+/// How big its tiles are, and how many there are each way. (A long, thin one has few in its area, but many along it.)
+fn tiles(size: Vec2) -> (f32, Vec2) {
+    let across = (size.x * size.y / MOST_TILES).sqrt().max(size.max_element() / MOST_TILES).max(1.0);
+    (across, (size / across).ceil().max(Vec2::ONE))
+}
+
 impl Cover {
     pub fn new(at: Vec3, mix: Mix) -> Cover {
         Cover { at, mix, thick: 1.0, tall: 1.0, seed: 0, hidden: false }
@@ -220,9 +226,7 @@ impl Cover {
     /// All that grows on it.
     pub fn copies(&self, s: &Scene, lands: &[Copy]) -> Vec<Copy> {
         let Some(f) = Field::at(s, lands, self.at).filter(|_| !self.hidden) else { return vec![] };
-        let size = f.hi - f.lo;
-        let across = (size.x * size.y / MOST_TILES).sqrt().max(1.0);
-        let n = (size / across).ceil().max(Vec2::ONE);
+        let (across, n) = tiles(f.hi - f.lo);
         let roll = |i: i32, j: i32, which: u32| chance(i, j, which.wrapping_add(self.seed.wrapping_mul(1009)));
         let open = |p: Vec2| {
             let (z, slope) = f.height(p)?;
@@ -338,6 +342,16 @@ mod tests {
         for mix in Mix::ALL {
             assert!(!Cover { mix, ..c.clone() }.copies(&s, &[]).is_empty());
         }
+    }
+
+    #[test]
+    fn a_long_thin_surface_has_no_more_tiles_than_another() {
+        let (a, b, c) = (Vec3::ZERO, Vec3::X * 4e6, Vec3::new(4e6, 0.1, 0.0));
+        let mut s = hill();
+        s.bvh = Bvh::build(vec![Tri { a, e1: b - a, e2: c - a, mat: 0, id: 0 }]);
+        let f = Field::at(&s, &[], Vec3::new(3e6, 0.05, 0.0)).unwrap();
+        let (across, n) = tiles(f.hi - f.lo);
+        assert!(n.x * n.y <= MOST_TILES * 2.0 && across > 1.0, "{n}");
     }
 
     #[test]

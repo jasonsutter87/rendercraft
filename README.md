@@ -58,7 +58,7 @@ RenderCraft works on your graphics card, so a faster one means less waiting. Fro
 **For the best pictures, name things.** RenderCraft goes by the names of materials and groups. "Oak table" comes out as wood, and "Group 12" just looks painted.
 
 **Your models stay on your computer.** There's no account. RenderCraft goes online to ask GitHub if there's a newer version, to download one when you
-want it, and to fetch the MP4 encoder the first time you save an `.mp4`.
+want it, and to fetch a ready-made sky from Poly Haven the first time you use it.
 
 **What you make is yours.** RenderCraft puts no terms on it. MP4s are a patented format, so if you sell your films, read [H.264 and patents](#h264-and-patents).
 
