@@ -3426,6 +3426,7 @@ version = "0.3.2"
 dependencies = [
  "anyhow",
  "eframe",
+ "getrandom 0.3.4",
  "gif",
  "glam",
  "image",

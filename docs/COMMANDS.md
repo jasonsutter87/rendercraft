@@ -113,4 +113,10 @@ takes commands as they're typed or piped in, one JSON object a line (blank lines
 
 ## From an assistant
 
+### In the open window
+
+`rendercraft mcp` has three more tools, for the scene that's open in the window: `window_scene` says what's in it, `change_window` changes it (it takes what `render_picture` does to the camera, light, materials and props, and `remove_props`, `remove_lights` and `restore_materials`), and `see_window` gives the picture. They work only while **Edit › Work with an assistant** is switched on. It's off to begin with, and off again when RenderCraft closes. Each change shows straight away and is one step in **Edit › Undo**. They can't save files or open models.
+
+While it's on, the window listens on 127.0.0.1 only, for one assistant at a time. The port and a secret, new each time, are in a file only you can read (`assistant.json`, in RenderCraft's own folder), and both ends have to prove they know it.
+
 The MCP tools are the commands (`open_model`, `scene_info`, `render_picture`, `make_film`, `make_walkthrough`, `film_status`, `stop_film`, `plugins`, `run_plugin`) and one more, `run`, which takes `{"commands": [ {"cmd": ...}, ... ]}`, does them in order, and answers with the list of answers. It stops at the first one that goes wrong, and says which (`command 2 (make_film) went wrong, after 1 done: ...`). Pictures come back only for a command that says `"image": true`. `wait_film` isn't for it: an assistant asks `film_status`.

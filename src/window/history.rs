@@ -225,6 +225,12 @@ impl App {
         self.history.now = Some(self.as_is());
     }
 
+    /// What's different by now is a step, without waiting for more of it.
+    pub(super) fn step_now(&mut self) {
+        self.settle();
+        self.look_back(false);
+    }
+
     /// What the scene is now is where the steps start from.
     pub(super) fn start_history(&mut self) {
         self.history = History { of: self.from.clone(), now: Some(self.as_is()), ..Default::default() };

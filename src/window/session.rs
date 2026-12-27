@@ -109,6 +109,7 @@ impl App {
         self.sky_come();
         self.scene_come();
         self.own_come();
+        self.assistant_come();
         while let Ok(t) = self.told.try_recv() {
             match t {
                 Tell::Opened { name, views, roofless, plain, sky, location } => {
@@ -128,6 +129,9 @@ impl App {
                 Tell::Drawn(picture, from, done) => {
                     if self.asked.as_ref() == Some(&from) {
                         self.refining = self.refining.and((done < 1.0).then_some(done));
+                    }
+                    if self.asked.as_ref() == Some(&from) {
+                        self.assistant_sees(&picture, done >= 0.999);
                     }
                     self.shown = Some(from);
                     let img = pixels(&picture);

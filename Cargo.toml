@@ -23,6 +23,8 @@ serde_json = "1"
 # newer versions of the app
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 sha2 = "0.10"
+# the secret between the window and an assistant
+getrandom = "0.3"
 minisign-verify = "0.2"
 gif = "0.14"
 # runs plugins' JavaScript (QuickJS: MIT, a C library built by cargo, with ready-made bindings for macOS, Windows and Linux). Nothing

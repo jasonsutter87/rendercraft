@@ -124,6 +124,14 @@ impl Plain {
         Plain { unknown: vec![], scene: Arc::new(scene), closed: None }
     }
 
+    /// The same, to keep.
+    pub fn kept(&self, camera: &Camera, ceiling: bool) -> Arc<Scene> {
+        match &self.closed {
+            Some((scene, top)) if ceiling && camera.eye.z < *top => scene.clone(),
+            _ => self.scene.clone(),
+        }
+    }
+
     pub fn seen(&self, camera: &Camera, ceiling: bool) -> &Scene {
         match &self.closed {
             Some((scene, top)) if ceiling && camera.eye.z < *top => scene,

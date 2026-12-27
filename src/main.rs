@@ -11,6 +11,7 @@ mod contributors;
 mod denoise;
 mod film;
 mod gltf;
+mod link;
 mod look;
 mod materials;
 mod mcp;
