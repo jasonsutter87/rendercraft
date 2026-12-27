@@ -184,6 +184,15 @@ impl<W: Write> Write for Marking<W> {
     }
 }
 
+/// An .obj has its colors in another file beside it, which wouldn't come along. So it goes in as RenderCraft has it once it's
+/// open, colors and all. (The other kinds have everything in the one file.)
+fn alone(at: &Path) -> Result<Option<Vec<u8>>> {
+    if !at.extension().is_some_and(|e| e.eq_ignore_ascii_case("obj")) {
+        return Ok(None);
+    }
+    Ok(Some(serde_json::to_vec(&model::in_time(|| model::open(at))?)?))
+}
+
 /// Saves a scene. `inside`: the model goes in too. A picture that's gone is left out, and said.
 pub fn save(mut scene: Scene, model: &Path, inside: bool, to: &Path, replace: bool) -> Result<Saved> {
     let called = |p: &Path| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -218,9 +227,11 @@ pub fn save(mut scene: Scene, model: &Path, inside: bool, to: &Path, replace: bo
     }
     ensure!(props.len() <= MOST_FILES, "there are more than {MOST_FILES} models of your own in this scene");
     let own = model.metadata().with_context(|| format!("the model {} isn't there any more", model.display()))?.len();
+    let whole = if inside { alone(model)? } else { None };
+    let own = whole.as_ref().map_or(own, |w| w.len() as u64);
     ensure!(!inside || own <= MOST_MODEL, "the model is too big to put in a scene");
     let id = hex(Sha256::digest(format!("{} {}", safe::fresh(), model.display())));
-    let head = Head { version: VERSION, id, model: Model { name: called(model), inside: inside.then_some(own) }, files: brought, props, scene };
+    let head = Head { version: VERSION, id, model: Model { name: if whole.is_some() { called(&model.with_extension("sketchcraft")) } else { called(model) }, inside: inside.then_some(own) }, files: brought, props, scene };
     let json = serde_json::to_vec(&head)?;
     ensure!(json.len() as u64 <= MOST_HEAD, "there's too much in this scene to save it");
     let (file, part) = safe::scratch(to)?;
@@ -229,12 +240,15 @@ pub fn save(mut scene: Scene, model: &Path, inside: bool, to: &Path, replace: bo
         out.write_all(SAYS)?;
         out.write_all(&(json.len() as u64).to_le_bytes())?;
         out.write_all(&json)?;
-        let all = from.iter().map(PathBuf::as_path).zip(head.files.iter().map(|f| f.bytes)).chain(props_from.iter().map(PathBuf::as_path).zip(head.props.iter().map(|p| Some(p.bytes)))).chain([(model, head.model.inside)]);
+        let all = from.iter().map(PathBuf::as_path).zip(head.files.iter().map(|f| f.bytes)).chain(props_from.iter().map(PathBuf::as_path).zip(head.props.iter().map(|p| Some(p.bytes)))).chain([(model, head.model.inside.filter(|_| whole.is_none()))]);
         for (at, bytes) in all {
             let Some(bytes) = bytes else { continue };
             // (it's said how long it is by now: one that changed meanwhile would shift all that's after it)
             let n = std::io::copy(&mut File::open(at)?.take(bytes), &mut out)?;
             ensure!(n == bytes, "{} changed while it was being saved: try again", at.display());
+        }
+        if let Some(w) = &whole {
+            out.write_all(w)?;
         }
         out.flush()?;
         out.0.get_ref().sync_all()?;
@@ -479,6 +493,25 @@ mod tests {
         std::fs::remove_dir_all(&at).unwrap();
     }
 
+    #[test]
+    fn an_obj_keeps_its_colors_when_it_goes_along() {
+        let (here, there) = (folder(), folder());
+        let at = here.join("My house.OBJ");
+        std::fs::write(&at, "mtllib colors.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl door\nf 1 2 3\n").unwrap();
+        std::fs::write(here.join("colors.mtl"), "newmtl door\nKd 0.8 0.1 0.2\n").unwrap();
+        let look = |p: &Path| model::read(&model::open(p).unwrap(), glam::DVec3::ZERO).surfaces.iter().map(|s| (s.material.clone(), s.color)).collect::<Vec<_>>();
+        let was = look(&at);
+        assert_eq!(was, [(Some("obj:door".to_string()), [0.8, 0.1, 0.2])]);
+        let (to, moved) = (here.join("a.rendercraft"), there.join("a.rendercraft"));
+        let done = save(full(&here), &at, true, &to, false).unwrap();
+        std::fs::rename(&to, &moved).unwrap();
+        std::fs::remove_dir_all(&here).unwrap();
+        let got = open_in(&moved, &there.join("kept")).unwrap();
+        assert_eq!((got.called.as_str(), got.mark), ("My house.sketchcraft", done.mark));
+        assert_eq!(look(&got.model.unwrap()), was);
+        std::fs::remove_dir_all(&there).unwrap();
+    }
+
     /// A file from a stranger, with what it says changed.
     fn forged(at: &Path, good: &[u8], change: impl FnOnce(&mut serde_json::Value)) -> Result<Opened> {
         let n = u64::from_le_bytes(good[SAYS.len()..SAYS.len() + 8].try_into().unwrap()) as usize;
@@ -493,7 +526,7 @@ mod tests {
     #[test]
     fn a_scene_cannot_reach_anything_but_what_it_brings() {
         let at = folder();
-        let model = at.join("room.obj");
+        let model = at.join("room.glb");
         std::fs::write(&model, "v 0 0 0").unwrap();
         let to = at.join("a.rendercraft");
         save(full(&at), &model, true, &to, false).unwrap();
