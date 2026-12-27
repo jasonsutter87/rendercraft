@@ -18,6 +18,8 @@ pub const MOST_PROPS: usize = 2_000;
 pub const MOST_LAWNS: usize = 16;
 /// The most of a lawn that's covered, in tiles of a metre: past it, it's thinned out to a wider spacing.
 const MOST_TILES: usize = 20_000;
+/// The most triangles in all the models of a person's own that are used: past it, no more of them are drawn.
+const MOST_OWN: usize = 10_000_000;
 /// How big a thing can be made, and how small.
 pub const SIZES: std::ops::RangeInclusive<f32> = 0.1..=10.0;
 
@@ -351,7 +353,7 @@ impl Lawn {
             return vec![];
         }
         // (whole tiles, squeezed a little to end where the lawn does; a very big one gets bigger tiles)
-        let across = (size.x * size.y / MOST_TILES as f32).sqrt().max(1.0);
+        let across = (size.x * size.y / MOST_TILES as f32).sqrt().max(size.max_element() / MOST_TILES as f32).max(1.0);
         let n = (size / across).round().max(glam::Vec2::ONE);
         let tile = size / n;
         let top = s.extent().1.z.max(hi.z) + 1.0;
@@ -422,8 +424,16 @@ fn any(kind: &str) -> Option<Arc<Made>> {
     if crate::own::Which::of(kind).is_none() {
         return made(kind, || shapes::make(kind));
     }
-    let there = MADE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default().get(kind).cloned();
+    let (there, all) = {
+        let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
+        let made = made.get_or_insert_default();
+        (made.get(kind).cloned(), made.iter().filter(|(k, _)| k.starts_with("own/")).map(|(_, m)| m.whole.bvh.tris.len()).sum::<usize>())
+    };
     there.or_else(|| {
+        // (a scene from a stranger could bring hundreds of heavy ones, each in every size)
+        if all > MOST_OWN {
+            return None;
+        }
         let s = crate::own::make(kind)?;
         made(kind, || Some(s))
     })
@@ -500,6 +510,11 @@ mod tests {
         assert!(blades(1.0) > blades(0.6) && blades(0.6) > blades(0.2) && blades(0.2) > 0);
         assert!(Lawn::new(Vec3::splat(-900.0), Vec3::splat(900.0)).copies(&s).len() <= MOST_TILES + 1000);
         assert!(Lawn::new(Vec3::ZERO, Vec3::ZERO).copies(&s).is_empty());
+        // nor is one that's hardly wide at all, but as long as a file can say
+        let strip = Lawn::new(Vec3::new(0.0, 900.0, 0.0), Vec3::new(9e6, 900.06, 0.0));
+        assert!(Props { lawns: vec![strip.clone()], ..Default::default() }.sane());
+        let n = strip.copies(&s).len();
+        assert!(n <= MOST_TILES * 2, "{n}");
     }
 
     #[test]

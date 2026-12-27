@@ -51,6 +51,10 @@
 - Trees in the sketch look like trees: whole trunks and full crowns, and pines are pines. They used to float, with bits of brown on the ground under them. A hedge is a green block.
 - The panel beside the picture keeps its margin on both sides. With **My views** open (or **Location**, or **Save several views**) everything in it was pushed against the left edge, and the button ran up to the right one.
 - The **Props** tab no longer lies partly under the panel's ••• button.
+- A scene or model from someone else can't ask for more grass, or more models of its own, than a computer can hold.
+- Mac: giving up a video halfway could crash RenderCraft.
+- **Work with an assistant** says what an assistant's tools can do outside the window, and with the switch off.
+- What a plugin or a model says is printed in a terminal without control characters.
 
 ### Changed
 - American spelling throughout: color, meter, gray. In the commands it's now `color`; `colour` still works, and `scene_info` gives both.

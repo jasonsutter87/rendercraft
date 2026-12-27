@@ -332,6 +332,7 @@ mod vt {
     use anyhow::{anyhow, ensure, Context, Result};
     use core::ffi::{c_int, c_void};
     use core::ptr::{null, null_mut, NonNull};
+    use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
     use objc2_core_foundation::{CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType};
     use objc2_core_media::{kCMSampleAttachmentKey_NotSync, kCMTimeInvalid, kCMVideoCodecType_H264, CMFormatDescription, CMSampleBuffer, CMTime, CMVideoFormatDescriptionGetH264ParameterSetAtIndex};
     use objc2_core_video::{CVPixelBuffer, CVPixelBufferCreate, CVPixelBufferGetBaseAddressOfPlane, CVPixelBufferGetBytesPerRowOfPlane, CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress};
@@ -353,7 +354,8 @@ mod vt {
 
     pub(super) struct Vt {
         session: CFRetained<VTCompressionSession>,
-        got: Box<Got>,
+        /// The encoder writes in it from a thread of its own.
+        got: Arc<Mutex<Got>>,
         size: [u32; 2],
         fps: i32,
         frame: i64,
@@ -362,8 +364,8 @@ mod vt {
     impl Vt {
         pub(super) fn new(size: [u32; 2], fps: f32, bps: u32) -> Result<Vt> {
             let fps = fps.round().max(1.0) as i32;
-            let mut got = Box::new(Got::default());
-            let refcon = (&mut *got as *mut Got).cast::<c_void>();
+            let got = Arc::new(Mutex::new(Got::default()));
+            let refcon = Arc::as_ptr(&got).cast_mut().cast::<c_void>();
             let mut raw: *mut VTCompressionSession = null_mut();
             let st = unsafe { VTCompressionSession::create(None, size[0] as i32, size[1] as i32, kCMVideoCodecType_H264, None, None, None, Some(on_output), refcon, NonNull::from(&mut raw)) };
             ensure!(st == 0, "VideoToolbox couldn't start the H.264 encoder ({st})");
@@ -379,9 +381,24 @@ mod vt {
         }
     }
 
+    /// A film given up halfway still has pictures in the encoder: it's done with them, and with `got`, before `got` goes.
+    impl Drop for Vt {
+        fn drop(&mut self) {
+            unsafe {
+                self.session.complete_frames(kCMTimeInvalid);
+                self.session.invalidate();
+            }
+        }
+    }
+
+    fn held(got: &Mutex<Got>) -> MutexGuard<'_, Got> {
+        got.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     impl Video for Vt {
         fn push(&mut self, yuv: &Yuv) -> Result<Vec<Sample>> {
-            if let Some(e) = self.got.trouble.take() {
+            let trouble = held(&self.got).trouble.take();
+            if let Some(e) = trouble {
                 return Err(anyhow!(e));
             }
             let pb = pixels(self.size, yuv)?;
@@ -397,14 +414,16 @@ mod vt {
         fn finish(&mut self) -> Result<Vec<Sample>> {
             let st = unsafe { self.session.complete_frames(kCMTimeInvalid) };
             ensure!(st == 0, "VideoToolbox couldn't finish the film ({st})");
-            if let Some(e) = self.got.trouble.take() {
+            let trouble = held(&self.got).trouble.take();
+            if let Some(e) = trouble {
                 return Err(anyhow!(e));
             }
-            Ok(std::mem::take(&mut self.got.samples))
+            Ok(std::mem::take(&mut held(&self.got).samples))
         }
 
         fn head(&self, size: [u32; 2]) -> Result<Vec<u8>> {
-            h264_head(&self.got.sps, &self.got.pps, size)
+            let got = held(&self.got);
+            h264_head(&got.sps, &got.pps, size)
         }
 
         fn brand(&self) -> &'static [u8; 4] {
@@ -455,7 +474,7 @@ mod vt {
 
     /// Called by VideoToolbox for each coded picture.
     unsafe extern "C-unwind" fn on_output(refcon: *mut c_void, _src: *mut c_void, status: i32, _flags: VTEncodeInfoFlags, sample: *mut CMSampleBuffer) {
-        let got = unsafe { &mut *(refcon as *mut Got) };
+        let mut got = held(unsafe { &*refcon.cast::<Mutex<Got>>() });
         if status != 0 {
             got.trouble.get_or_insert_with(|| format!("VideoToolbox error {status}"));
             return;
@@ -477,7 +496,7 @@ mod vt {
         let whole = keyframe(sample);
         if whole && got.sps.is_empty() {
             if let Some(fmt) = unsafe { sample.format_description() } {
-                params(&fmt, got);
+                params(&fmt, &mut got);
             }
         }
         got.samples.push(Sample { bytes, whole });
@@ -786,5 +805,26 @@ mod tests {
         let tu = [&td[..], &seq[..]].concat();
         assert_eq!(seq_header(&tu).unwrap(), seq);
         assert_eq!(seq_header(&td), None);
+    }
+
+    /// The encoder works on a thread of its own, and mustn't write where the film was once it's gone.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_film_can_be_given_up_halfway() {
+        let size = [640, 360];
+        let mut yuv = Yuv::new(size);
+        for n in 0..40u32 {
+            let mut film = native_h264(size, 24.0, 2_000_000).unwrap();
+            for i in 0..1 + n % 8 {
+                yuv.fill(&RgbImage::from_fn(size[0], size[1], |x, y| image::Rgb([(x * (i + 1)) as u8, (y + n) as u8, (x ^ y) as u8])));
+                film.push(&yuv).unwrap();
+            }
+        }
+        let mut film = native_h264(size, 24.0, 2_000_000).unwrap();
+        for _ in 0..8 {
+            film.push(&yuv).unwrap();
+        }
+        assert_eq!(film.finish().unwrap().len(), 8);
+        assert!(!film.head(size).unwrap().is_empty());
     }
 }

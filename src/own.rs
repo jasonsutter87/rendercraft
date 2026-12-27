@@ -219,10 +219,7 @@ pub fn make(kind: &str) -> Option<Shape> {
     if let Err(e) = &made {
         eprintln!("{} can't be drawn: {e:#}", name(kind).unwrap_or_default());
         let mut all = BROKEN.lock().unwrap_or_else(|e| e.into_inner());
-        let all = all.get_or_insert_default();
-        if all.len() < MOST_LISTED {
-            all.insert(kind.into());
-        }
+        all.get_or_insert_default().insert(kind.into());
     }
     made.ok()
 }
