@@ -50,8 +50,10 @@ impl App {
                     self.pick();
                 }
                 ui.add_space(4.0);
-                if ui.scope_builder(egui::UiBuilder::new(), |ui| tall_button(ui, "Try the example room")).inner.clicked() {
-                    self.example();
+                for (name, which) in [("Example house", super::HOUSE), ("Example room", super::ROOM)] {
+                    if ui.scope_builder(egui::UiBuilder::new(), |ui| tall_button(ui, name)).inner.clicked() {
+                        self.example(which);
+                    }
                 }
             });
             ui.add_space(8.0);

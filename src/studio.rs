@@ -172,7 +172,7 @@ fn developed(sums: &Sums, gain: f32, dark: f32, by: Option<Metered>, post: &look
     } else {
         look::behind(&unpainted(sums, gain, dark, by, post), &post.backdrop)
     };
-    if post.watercolor { watercolor::painted(&picture, &sums.drawing(), round) } else { picture }
+    if post.watercolor { watercolor::painted(&picture, &sums.drawing(), &post.paint, round) } else { picture }
 }
 
 /// The model alone, see-through where the sky was (drawn with `Light::behind`).
@@ -184,7 +184,7 @@ pub fn cut_out(sums: &Sums, gain: f32, dark: f32, by: Option<Metered>, post: &lo
     // (painted on white paper, and then cut out as it was)
     let mut out = cut.clone();
     let paper = look::behind(&cut, &look::Backdrop::Colour([255; 3]));
-    for (o, p) in out.pixels_mut().zip(watercolor::painted(&paper, &sums.drawing(), false).pixels()) {
+    for (o, p) in out.pixels_mut().zip(watercolor::painted(&paper, &sums.drawing(), &post.paint, false).pixels()) {
         o.0[..3].copy_from_slice(&p.0);
     }
     out
@@ -418,13 +418,13 @@ fn steady_pictures(take: &Take, drawn: Receiver<Option<(Seen, Vec3)>>, ready: Se
     while let Ok(next) = drawn.recv() {
         let last = next.is_none();
         let next = next.map(|(seen, gain)| {
-            gains.push_back((gain, take.setup.post.watercolor.then(|| seen.drawing())));
+            gains.push_back((gain, take.setup.post.watercolor.then(|| (seen.drawing(), take.setup.post.paint))));
             seen
         });
         for p in steady.take(next) {
             let (gain, drawing) = gains.pop_front().unwrap_or((Vec3::ONE, None));
             let picture = look::picture(&p, take.size[0], take.size[1], gain * take.setup.post.tint(), &take.setup.post);
-            if ready.send(match drawing { Some(d) => watercolor::painted(&picture, &d, false), None => picture }).is_err() {
+            if ready.send(match drawing { Some((d, how)) => watercolor::painted(&picture, &d, &how, false), None => picture }).is_err() {
                 return;
             }
         }

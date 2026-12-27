@@ -27,6 +27,8 @@ pub struct Post {
     pub passes: bool,
     /// as if it were painted (`watercolor`)
     pub watercolor: bool,
+    /// and how
+    pub paint: crate::watercolor::Paint,
 }
 
 /// What shows where the camera sees open sky. Anything but the sky only changes that: the sky still lights the scene, and is
@@ -81,12 +83,12 @@ pub fn photo(path: &Path) -> Result<Arc<RgbImage>, String> {
 impl Post {
     /// Does it change nothing over the picture itself (what's behind it, and whether it's painted, aside)? Then there's no work to do.
     pub fn neutral(&self) -> bool {
-        Post { backdrop: Backdrop::Sky, passes: false, watercolor: false, ..self.clone() } == Post::default()
+        Post { backdrop: Backdrop::Sky, passes: false, watercolor: false, paint: Default::default(), ..self.clone() } == Post::default()
     }
 
     /// Could a person have meant it? A kept file can be damaged or changed by hand.
     pub fn sane(&self) -> bool {
-        [self.warmth, self.contrast, self.bloom].into_iter().all(|v| v.is_finite() && v.abs() <= 4.0)
+        [self.warmth, self.contrast, self.bloom].into_iter().all(|v| v.is_finite() && v.abs() <= 4.0) && self.paint.sane()
     }
 
     /// A warm or cool tint that leaves the picture as bright as it was.

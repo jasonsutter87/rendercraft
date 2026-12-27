@@ -30,7 +30,7 @@ It's one app, and you don't need SketchCraft, SketchUp or Blender to use it. It 
 
 **Set the scene.** Bring in things from the library with a click or a drag, then turn, size and move them right in the picture. Cover the ground with a meadow, raise a mountain behind the house, or choose a photographed sky.
 
-**Have it painted.** One click turns the picture into a watercolor.
+**Have it painted.** One click turns the picture into a watercolor, with sliders for its lines, wash, color and paper.
 
 **Make a film.** Glide through the room, or watch a whole day go by, from sunrise to night. Save it as an MP4 or a GIF.
 

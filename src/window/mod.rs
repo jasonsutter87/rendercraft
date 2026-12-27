@@ -68,8 +68,9 @@ use crate::output::{Print, SHAPES as SIZES};
 /// Round the controls.
 const EDGE: f32 = 20.0;
 /// To try it out with.
-const EXAMPLE: &[u8] = include_bytes!("../../scene/room.sketchcraft");
-const EXAMPLE_NAME: &str = "Living room";
+const ROOM: (&str, &[u8]) = ("Living room.sketchcraft", include_bytes!("../../scene/room.sketchcraft"));
+/// (a whole scene, with its garden and its light: `scene/house` makes it)
+const HOUSE: (&str, &[u8]) = ("Fabulous Forties house.rendercraft", include_bytes!("../../scene/house.rendercraft"));
 enum Note {
     Saved(PathBuf),
     /// the pictures of a batch
