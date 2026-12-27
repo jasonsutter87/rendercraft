@@ -27,6 +27,7 @@ use widgets::pad;
 
 mod about;
 mod assistant;
+mod back;
 #[cfg(test)]
 mod access;
 mod controls;
