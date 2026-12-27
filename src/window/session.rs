@@ -108,6 +108,7 @@ impl App {
         }
         self.sky_come();
         self.scene_come();
+        self.own_come();
         while let Ok(t) = self.told.try_recv() {
             match t {
                 Tell::Opened { name, views, roofless, plain, sky, location } => {

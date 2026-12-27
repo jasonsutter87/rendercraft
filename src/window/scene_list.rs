@@ -4,7 +4,6 @@
 use crate::land::{Land, HEIGHTS, MOST_LANDS, WIDTHS};
 use crate::props::{Prop, MOST_LAWNS, MOST_PROPS, SIZES};
 use crate::rows::MOST_ROWS;
-use crate::shapes;
 use crate::style::{self, button, hint, strong, WIDE};
 use crate::trace::{Own, MOST_OWN};
 use eframe::egui::{self, Align, Layout, RichText};
@@ -37,7 +36,7 @@ impl App {
     /// All of it, each with a name; several of a kind are numbered.
     pub(super) fn all_held(&self) -> Vec<(Held, String)> {
         let p = &self.coats.props;
-        let kind = |k: &str| shapes::LIBRARY.iter().find(|e| e.id == k).map_or_else(|| format!("{k} (not known here)"), |e| e.name.to_string());
+        let kind = App::kind_name;
         let mut all: Vec<(Held, String)> = p.set.iter().enumerate().map(|(i, p)| (Held::Prop(i), kind(&p.kind))).collect();
         all.extend(p.rows.iter().enumerate().map(|(i, r)| (Held::Row(i), match &r.kinds[..] {
             [] => "Row of nothing".into(),

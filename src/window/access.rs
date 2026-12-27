@@ -133,7 +133,7 @@ fn a_prop_is_put_down_picked_and_dragged() {
     // looking down at the floor, from the keyboard: it goes where the middle of the picture is
     let (from, way) = (app.camera.eye, (app.camera.target - app.camera.eye).with_z(0.0).normalize());
     app.camera.target = from + way * 1.5 - Vec3::Z * from.z.max(0.5);
-    app.prop_click = props::PropClick::New("sofa");
+    app.prop_click = props::PropClick::New("sofa".into());
     look(&mut app, press(Key::Enter, Modifiers::NONE));
     assert!(app.coats.props.set.len() == 1 && app.prop == Some(scene_list::Held::Prop(0)) && app.prop_click == props::PropClick::Pick, "{:?}", app.coats.props);
     let first = app.coats.props.set[0].clone();
@@ -195,7 +195,7 @@ fn a_hill_is_put_down_and_what_stood_there_stands_on_it() {
     let (_, hi) = app.seen().unwrap().extent();
     app.camera.eye = hi + Vec3::new(30.0, 30.0, 20.0);
     app.camera.target = app.camera.eye + Vec3::new(0.2, 0.1, -1.0);
-    for click in [props::PropClick::New("shrub"), props::PropClick::Land(Form::Hill)] {
+    for click in [props::PropClick::New("shrub".into()), props::PropClick::Land(Form::Hill)] {
         app.prop_click = click;
         look(&mut app, press(Key::Enter, Modifiers::NONE));
     }
@@ -451,4 +451,9 @@ fn pages_to_look_at() {
     ctx.set_theme(egui::Theme::Light);
     app.open_library();
     paint::painted(&ctx, egui::vec2(1100.0, 800.0), 1.0, |ui| app.library_window(ui.ctx())).save(dir.join("library.png")).unwrap();
+    let ctx = egui::Context::default();
+    let mut app = self::app(&ctx);
+    ctx.set_theme(egui::Theme::Light);
+    app.ask_to_save_scene();
+    paint::painted(&ctx, egui::vec2(700.0, 460.0), 1.0, |ui| app.scene_windows(ui.ctx())).save(dir.join("scene.png")).unwrap();
 }

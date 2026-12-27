@@ -45,6 +45,7 @@ mod placing;
 mod props;
 mod reel;
 mod scene_list;
+mod own;
 mod queue;
 mod save;
 mod scene;
@@ -220,6 +221,8 @@ struct App {
     history: history::History,
     /// a scene's file being read or written
     scenes: scene::Scenes,
+    /// models of a person's own, being added to the library
+    own_things: own::Own,
     /// everything that can be put in a scene, to pick from
     shelf: library::Shelf,
     /// Help › About is open
@@ -269,7 +272,7 @@ impl App {
             art: Art::load(ctx), ask, told, name: None, opening: false, waiting: false, views: vec![], small: vec![], view: None, ticked: vec![], mine: vec![], mine_kept: vec![], mine_name: String::new(), mine_renaming: None, mine_trouble: None,
             camera: Camera { eye: Vec3::ZERO, target: Vec3::Y, fov: 45.0, lens: 0.0, focus: None, shape: Default::default(), cut: None },
             sun: [135.0, 35.0], located: None, place: Default::default(), loc: Default::default(), loc_error: None, loc_open: None, brighter: 0.0, post: Default::default(), weather: Default::default(), has_sky: false, drawn_sky: false, sky: None, sky_coming: None, sky_trouble: None, lamps: true, dials: Dials::default(), pick: None, under: None, pointed: None, names: HashMap::new(), naming: None, coats: Coats::default(), paint: None, mat_naming: None, mat_find: String::new(), mat_reveal: false, decal_click: None, mat_put: None, shelf: Default::default(), prop: None, scene_find: String::new(), prop_click: Default::default(), cover_trouble: None, land_trouble: None, stand_ins: Default::default(), keep: None, kept: Setup::default(), came: Setup::default(), find: String::new(), click: Click::Look, reveal: false, grab: None, update: Update::None, news, tell_news, tab: 0, haze: 0.0, model: None, roofless: false, ceiling: true, size: 1, quality: 1, custom: [1600, 900], print: Print::default(), own: [48, 48], queue: Default::default(),
-            picture: None, progress: None, stopping: false, note: None, knows: false, changed: None, moving: false, asked_for: [0, 0], reel: Filming { quality: 1, ..Default::default() }, followed: None, from: None, ctx: ctx.clone(), changed_there: false, again: None, pen: Arc::default(), sketch: false, shown: None, asked: None, refining: None, rendering_at: None, desk: Desk::default(), desk_kept: Desk::default(), opened: [None; 2], menu: menu::Bar::default(), history: Default::default(), scenes: Default::default(), about_open: false,
+            picture: None, progress: None, stopping: false, note: None, knows: false, changed: None, moving: false, asked_for: [0, 0], reel: Filming { quality: 1, ..Default::default() }, followed: None, from: None, ctx: ctx.clone(), changed_there: false, again: None, pen: Arc::default(), sketch: false, shown: None, asked: None, refining: None, rendering_at: None, desk: Desk::default(), desk_kept: Desk::default(), opened: [None; 2], menu: menu::Bar::default(), history: Default::default(), scenes: Default::default(), own_things: Default::default(), about_open: false,
         }
     }
 
@@ -355,6 +358,7 @@ impl eframe::App for App {
         self.keep_drawing(&ctx, space.inner);
         self.remember(&ctx);
         self.library_window(&ctx);
+        self.own_window(&ctx);
         self.about_window(&ctx);
         self.scene_windows(&ctx);
     }

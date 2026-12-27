@@ -16,6 +16,7 @@ mod materials;
 mod mcp;
 mod model;
 mod output;
+mod own;
 mod pano;
 mod passes;
 mod place;

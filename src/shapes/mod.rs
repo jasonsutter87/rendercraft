@@ -4,6 +4,7 @@
 #![allow(dead_code)]
 
 mod furniture;
+pub use furniture::of_model;
 mod grass;
 mod land;
 mod leaf;

@@ -122,7 +122,12 @@ fn surface_near(s: &Scene, at: Vec3) -> Option<(Vec3, Vec3)> {
 #[derive(Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 struct PropArg {
+    #[serde(default)]
     kind: String,
+    /// or a model file, what its numbers are in, and which of its ways is up
+    file: Option<PathBuf>,
+    units: Option<String>,
+    up: Option<String>,
     at: [f32; 3],
     turn: Option<f32>,
     scale: Option<f32>,
@@ -249,6 +254,45 @@ fn covers(all: &[CoverArg]) -> Result<Vec<Cover>> {
     }).collect()
 }
 
+/// Which thing it is: one of the library, one of the person's own by its name, or a model file, which is read and kept for next time.
+fn kind_of(p: &PropArg) -> Result<String> {
+    use crate::own::{self, Which, UNITS, UPS};
+    let Some(from) = &p.file else {
+        ensure!(p.units.is_none() && p.up.is_none(), "units and up are for a prop from a \"file\"");
+        if crate::shapes::LIBRARY.iter().any(|e| e.id == p.kind) || own::name(&p.kind).is_some() {
+            return Ok(p.kind.clone());
+        }
+        let own = own::list();
+        let there = crate::shapes::LIBRARY.iter().map(|e| e.id).chain(own.iter().map(|e| e.name.as_str()));
+        return own.iter().find(|e| e.name.eq_ignore_ascii_case(&p.kind)).map(|e| e.kind.clone()).with_context(|| format!("there is no prop called \"{}\"; there is: {}", p.kind, names(there)));
+    };
+    ensure!(p.kind.is_empty(), "a prop has a \"kind\" or a \"file\", not both");
+    safe::here(from)?;
+    // (read once, however often it's placed)
+    type Read = (PathBuf, Option<std::time::SystemTime>);
+    static READ: Mutex<Vec<(Read, String)>> = Mutex::new(vec![]);
+    let key = (from.canonicalize().with_context(|| format!("there is no {}", from.display()))?, std::fs::metadata(from).and_then(|m| m.modified()).ok());
+    let known = held(&READ).iter().find(|r| r.0 == key).map(|r| r.1.clone());
+    let hash = match known {
+        Some(h) => h,
+        None => {
+            let h = own::bring(from).with_context(|| format!("{} can't be placed", from.display()))?;
+            let mut all = held(&READ);
+            all.truncate(100);
+            all.push((key, h.clone()));
+            h
+        }
+    };
+    let up = p.up.as_deref().map_or(Some(0), |u| UPS.iter().position(|x| x.eq_ignore_ascii_case(u))).with_context(|| format!("up is which way is up in the file: {}", UPS.join(", ")))? as u8;
+    let unit = match &p.units {
+        Some(u) => UNITS.iter().position(|x| x.0.eq_ignore_ascii_case(u)).with_context(|| format!("units is {}", names(UNITS.iter().map(|u| u.0))))? as u8,
+        None => own::guess(own::look(&hash, up)?.0),
+    };
+    let kind = Which { hash, up, unit }.kind();
+    own::named(&kind, &from.file_stem().unwrap_or_default().to_string_lossy());
+    Ok(kind)
+}
+
 fn props(set: &[PropArg], grass: &[GrassArg], breeze: f32) -> Result<Props> {
     ensure!(breeze.is_finite(), "breeze has to be a number");
     ensure!(set.len() <= crate::props::MOST_PROPS, "not more than {} props", crate::props::MOST_PROPS);
@@ -256,12 +300,12 @@ fn props(set: &[PropArg], grass: &[GrassArg], breeze: f32) -> Result<Props> {
     let mut out = Props { breeze: breeze.clamp(0.0, 1.0), ..Default::default() };
     for p in set {
         ensure!(p.at.iter().chain(&p.turn).chain(&p.scale).chain(&p.pace).chain(p.walk.iter().flatten()).all(|v| v.is_finite()), "a prop's numbers have to be numbers");
-        ensure!(crate::shapes::LIBRARY.iter().any(|e| e.id == p.kind), "there is no prop called \"{}\"; there is: {}", p.kind, names(crate::shapes::LIBRARY.iter().map(|e| e.id)));
+        let kind = kind_of(p)?;
         let walk: Vec<Vec3> = p.walk.iter().map(|w| Vec3::from(*w)).collect();
         ensure!(walk.len() <= crate::props::MOST_STEPS, "not more than {} places to walk to", crate::props::MOST_STEPS);
-        ensure!(walk.is_empty() || Prop::new(&p.kind, Vec3::ZERO).can_walk(), "\"{}\" can't walk; these can: {}", p.kind, names(crate::shapes::LIBRARY.iter().filter(|e| e.walks).map(|e| e.id)));
+        ensure!(walk.is_empty() || Prop::new(&kind, Vec3::ZERO).can_walk(), "\"{}\" can't walk; these can: {}", p.kind, names(crate::shapes::LIBRARY.iter().filter(|e| e.walks).map(|e| e.id)));
         let pace = p.pace.unwrap_or(1.3).clamp(*crate::props::PACES.start(), *crate::props::PACES.end());
-        out.set.push(Prop { walk, pace, turn: p.turn.unwrap_or(0.0).rem_euclid(360.0), scale: p.scale.unwrap_or(1.0).clamp(*SIZES.start(), *SIZES.end()), ..Prop::new(&p.kind, p.at.into()) });
+        out.set.push(Prop { walk, pace, turn: p.turn.unwrap_or(0.0).rem_euclid(360.0), scale: p.scale.unwrap_or(1.0).clamp(*SIZES.start(), *SIZES.end()), ..Prop::new(&kind, p.at.into()) });
     }
     for g in grass {
         ensure!(g.from.iter().chain(&g.to).chain(&g.thick).chain(&g.tall).chain(&g.plants).all(|v| v.is_finite()), "the grass's numbers have to be numbers");
@@ -1006,6 +1050,7 @@ impl Session {
                 "materials": materials,
                 "ready_materials": READY.iter().map(|r| json!({ "name": r.name, "group": r.group.name(), "color": hex(window::linear(r.chip())), "colour": hex(window::linear(r.chip())) })).collect::<Vec<_>>(),
                 "lights": scene.fixtures.iter().map(|f| json!({ "name": f.name, "middle": (f.lo + f.hi) * 0.5, "size": f.hi - f.lo })).collect::<Vec<_>>(),
+                "your_props": crate::own::list().iter().map(|e| e.name.clone()).collect::<Vec<_>>(),
                 "views": stage.views.iter().chain(&mine).map(|v| v.0.as_str()).collect::<Vec<_>>(),
             }))
         })
@@ -1291,8 +1336,11 @@ pub fn catalog() -> Value {
             "ripple": number("0 to 1: makes it water, with ripples this choppy"),
             "caustics": number("0 to 2: how much a water's ripples gather light into bright lines (1 as real water)"),
         } } },
-        "props": { "type": "array", "description": "things placed beside the model: people, plants, furniture", "items": { "type": "object", "required": ["kind", "at"], "properties": {
-            "kind": { "type": "string", "enum": crate::shapes::LIBRARY.iter().map(|e| e.id).collect::<Vec<_>>() },
+        "props": { "type": "array", "description": "things placed beside the model: people, plants, furniture, or a model file of your own; each has a kind or a file", "items": { "type": "object", "required": ["at"], "properties": {
+            "kind": { "type": "string", "description": format!("one of the library: {}; or the name of one the person added themselves (your_props in scene_info)", names(crate::shapes::LIBRARY.iter().map(|e| e.id))) },
+            "file": { "type": "string", "description": "or a model file (.glb, .obj, .skp, .fbx, .sketchcraft...), placed with its middle at `at`, standing on its lowest point" },
+            "units": { "type": "string", "enum": crate::own::UNITS.map(|u| u.0), "description": "with file: what its numbers are in (guessed from its size if not said)" },
+            "up": { "type": "string", "enum": crate::own::UPS, "description": "with file: which of its ways is up, if it comes out lying down (z if not said)" },
             "at": place("where it stands: on the floor, or on the ground outside, whose height is the last number of `from` in what open_model says"),
             "turn": number("degrees, anticlockwise from above; at 0 its front is to the south (-y)"),
             "scale": number("1 is life size (0.1 to 10)"),
@@ -1734,5 +1782,21 @@ mod tests {
         assert!(apart(&first, &out) > 3.0, "{}", apart(&first, &out));
         assert!(s.run_json(json!({ "cmd": "save_scene", "save_to": at.join("a.png") })).is_err());
         std::fs::remove_dir_all(&at).unwrap();
+    }
+
+    #[test]
+    fn a_prop_can_be_a_file_of_ones_own() {
+        let at = std::env::temp_dir().join(format!("rendercraft-car-{}.obj", safe::fresh()));
+        std::fs::write(&at, "v 0 0 0\nv 4000 0 0\nv 4000 0 1500\nv 0 1800 1500\nf 1 2 3\nf 1 3 4\n").unwrap();
+        let of = |v: Value| kind_of(&serde_json::from_value(v).unwrap());
+        let a = of(json!({ "file": at, "at": [0, 0, 0] })).unwrap();
+        assert_eq!(of(json!({ "file": at, "at": [1, 0, 0] })).unwrap(), a);
+        assert_ne!(of(json!({ "file": at, "at": [1, 0, 0], "up": "y", "units": "ft" })).unwrap(), a);
+        crate::own::add(&a, "Wedge of mine").unwrap();
+        assert_eq!(of(json!({ "kind": "wedge of MINE", "at": [0, 0, 0] })).unwrap(), a);
+        for bad in [json!({ "at": [0, 0, 0] }), json!({ "kind": "sofa", "file": at, "at": [0, 0, 0] }), json!({ "file": at, "at": [0, 0, 0], "units": "leagues" }), json!({ "file": r"\\\\far\\a.obj", "at": [0, 0, 0] }), json!({ "file": "/no/such.obj", "at": [0, 0, 0] }), json!({ "kind": "sofa", "units": "cm", "at": [0, 0, 0] })] {
+            assert!(of(bad.clone()).is_err(), "{bad}");
+        }
+        std::fs::remove_file(&at).unwrap();
     }
 }

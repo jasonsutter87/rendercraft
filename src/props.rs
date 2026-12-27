@@ -24,7 +24,7 @@ pub const SIZES: std::ops::RangeInclusive<f32> = 0.1..=10.0;
 /// One thing from the library, where it was put.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Prop {
-    /// which of the library (`shapes::LIBRARY`)
+    /// which of the library (`shapes::LIBRARY`), or of a person's own (`own`)
     pub kind: String,
     /// where it stands
     pub at: Vec3,
@@ -229,7 +229,7 @@ impl Props {
             if out.len() > MOST_STAND_INS {
                 break;
             }
-            let Some(m) = made(&p.kind, || shapes::make(&p.kind)) else { continue };
+            let Some(m) = any(&p.kind) else { continue };
             let at = self.now.filter(|_| p.walks()).map_or_else(|| p.stands(), |t| p.walked(t).0);
             out.extend(m.rough.iter().map(|(t, c)| (t.map(|v| at.transform_point3(v)), *c)));
         }
@@ -394,7 +394,7 @@ impl Lawn {
 
 /// What stands in for one of the library in the sketch, in its own space.
 pub fn rough(kind: &str) -> Vec<([Vec3; 3], [f32; 3])> {
-    made(kind, || shapes::make(kind)).map_or(vec![], |m| m.rough.clone())
+    any(kind).map_or(vec![], |m| m.rough.clone())
 }
 
 /// A shape as the tracer has it, and what stands in for it in the sketch: triangles, with a colour each as on a screen.
@@ -420,6 +420,18 @@ fn made(name: &str, make: impl FnOnce() -> Option<shapes::Shape>) -> Option<Arc<
     Some(m)
 }
 
+/// One of the library, or of a person's own. (Those can take a while to make, and others don't wait for it.)
+fn any(kind: &str) -> Option<Arc<Made>> {
+    if crate::own::Which::of(kind).is_none() {
+        return made(kind, || shapes::make(kind));
+    }
+    let there = MADE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default().get(kind).cloned();
+    there.or_else(|| {
+        let s = crate::own::make(kind)?;
+        made(kind, || Some(s))
+    })
+}
+
 /// What stands in for a shape in the sketch, its colours as on a screen.
 pub fn rough_of(s: &shapes::Shape) -> Vec<([Vec3; 3], [f32; 3])> {
     let screen = |c: f32| if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
@@ -438,7 +450,7 @@ const SCATTERED: [&str; 2] = ["grass-ornamental", "shrub"];
 
 /// One of the library, ready to draw. None if there's none called that.
 pub fn shape(kind: &str) -> Option<Arc<Shape>> {
-    Some(made(kind, || shapes::make(kind))?.whole.clone())
+    Some(any(kind)?.whole.clone())
 }
 
 pub use shapes::TILE_PARTS;

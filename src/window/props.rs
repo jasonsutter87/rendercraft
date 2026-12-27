@@ -23,7 +23,7 @@ pub(super) enum PropClick {
     #[default]
     Pick,
     /// puts one of these there
-    New(&'static str),
+    New(String),
     /// moves this one there
     Move(usize),
     /// the next place this one walks to
@@ -126,7 +126,7 @@ impl App {
                             // (facing whoever is looking)
                             let to = (self.camera.eye - w).truncate();
                             let turn = to.x.atan2(-to.y).to_degrees().rem_euclid(360.0).round();
-                            self.props().set.push(Prop { turn, ..Prop::new(kind, w) });
+                            self.props().set.push(Prop { turn, ..Prop::new(&kind, w) });
                             self.prop = Some(Held::Prop(self.coats.props.set.len() - 1));
                         }
                         PropClick::Move(i) => {
@@ -463,17 +463,18 @@ impl App {
             ui.label(RichText::new(title).font(strong(15.0)));
             ui.horizontal_wrapped(|ui| {
                 for e in shapes::LIBRARY.iter().filter(|e| e.group == group) {
-                    let on = self.prop_click == PropClick::New(e.id);
+                    let on = self.prop_click == PropClick::New(e.id.into());
                     let r = ui.add_enabled(room, egui::Button::selectable(on, e.name));
                     if r.clicked() {
                         if r.has_focus() {
                             ui.memory_mut(|m| m.request_focus(stage_id()));
                         }
-                        (self.prop_click, self.prop) = (if on { PropClick::Pick } else { PropClick::New(e.id) }, None);
+                        (self.prop_click, self.prop) = (if on { PropClick::Pick } else { PropClick::New(e.id.into()) }, None);
                     }
                 }
             });
         }
+        self.own_list(ui, room);
         self.row_list(ui);
         self.cover_list(ui);
         self.lawn_list(ui);
@@ -503,10 +504,7 @@ impl App {
                 self.prop_click = PropClick::Move(i);
             }
             if button(ui, None, "Another", false, None).clicked() {
-                let p = &self.coats.props.set[i];
-                if let Some(e) = shapes::LIBRARY.iter().find(|e| e.id == p.kind) {
-                    self.prop_click = PropClick::New(e.id);
-                }
+                self.prop_click = PropClick::New(self.coats.props.set[i].kind.clone());
             }
         });
         if self.coats.props.set.get(i).is_some_and(Prop::can_walk) {

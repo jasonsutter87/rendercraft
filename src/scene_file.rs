@@ -11,7 +11,7 @@ use crate::look::Backdrop;
 use crate::setup::{self, Sane, Setup};
 use crate::skies::From as SkyFrom;
 use crate::trace::Camera;
-use crate::{model, safe, views};
+use crate::{model, own, safe, views};
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -60,6 +60,9 @@ struct Head {
     id: String,
     model: Model,
     files: Vec<Brought>,
+    /// models of a person's own that are placed in it: after the files
+    #[serde(default)]
+    props: Vec<Own>,
     scene: Scene,
 }
 
@@ -69,6 +72,15 @@ struct Model {
     /// how many bytes of it are at the end of the file; none if it isn't in there
     #[serde(default)]
     inside: Option<u64>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Own {
+    /// which: made from what's in it, and checked by that
+    hash: String,
+    bytes: u64,
+    /// what each of its kinds is called
+    names: Vec<(String, String)>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -119,6 +131,22 @@ impl Scene {
     fn files(&mut self) -> Vec<&mut PathBuf> {
         self.film.light.iter_mut().map(|l| &mut l.1).chain(std::iter::once(&mut self.setup)).flat_map(files).collect()
     }
+}
+
+/// The models of a person's own that are placed, whichever way up and however big: which, and each of the ways.
+fn own_kinds(s: &Scene) -> Vec<(String, Vec<String>)> {
+    let mut all: Vec<(String, Vec<String>)> = vec![];
+    for p in s.film.light.iter().map(|l| &l.1).chain([&s.setup]).flat_map(|s| &s.coats.props.set) {
+        let Some(w) = own::Which::of(&p.kind) else { continue };
+        let i = all.iter().position(|a| a.0 == w.hash).unwrap_or_else(|| {
+            all.push((w.hash, vec![]));
+            all.len() - 1
+        });
+        if !all[i].1.contains(&p.kind) {
+            all[i].1.push(p.kind.clone());
+        }
+    }
+    all
 }
 
 impl Sane for Scene {
@@ -175,11 +203,24 @@ pub fn save(mut scene: Scene, model: &Path, inside: bool, to: &Path, replace: bo
         *p = i.to_string().into();
     }
     ensure!(from.len() <= MOST_FILES, "there are more than {MOST_FILES} pictures in this scene");
-    let missing = brought.iter().filter(|b| b.bytes.is_none()).map(|b| b.name.clone()).collect();
+    let mut missing: Vec<String> = brought.iter().filter(|b| b.bytes.is_none()).map(|b| b.name.clone()).collect();
+    let (mut props, mut props_from) = (vec![], vec![]);
+    for (hash, kinds) in own_kinds(&scene) {
+        let at = own::file(&hash).filter(|p| safe::readable(p, own::MOST_FILE).is_ok());
+        let names: Vec<(String, String)> = kinds.into_iter().map(|k| (own::name(&k).unwrap_or_default(), k)).map(|(n, k)| (k, n)).collect();
+        match at {
+            Some(p) => {
+                props.push(Own { hash, bytes: std::fs::metadata(&p)?.len(), names });
+                props_from.push(p);
+            }
+            None => missing.extend(names.into_iter().map(|n| n.1)),
+        }
+    }
+    ensure!(props.len() <= MOST_FILES, "there are more than {MOST_FILES} models of your own in this scene");
     let own = model.metadata().with_context(|| format!("the model {} isn't there any more", model.display()))?.len();
     ensure!(!inside || own <= MOST_MODEL, "the model is too big to put in a scene");
     let id = hex(Sha256::digest(format!("{} {}", safe::fresh(), model.display())));
-    let head = Head { version: VERSION, id, model: Model { name: called(model), inside: inside.then_some(own) }, files: brought, scene };
+    let head = Head { version: VERSION, id, model: Model { name: called(model), inside: inside.then_some(own) }, files: brought, props, scene };
     let json = serde_json::to_vec(&head)?;
     ensure!(json.len() as u64 <= MOST_HEAD, "there's too much in this scene to save it");
     let (file, part) = safe::scratch(to)?;
@@ -188,7 +229,7 @@ pub fn save(mut scene: Scene, model: &Path, inside: bool, to: &Path, replace: bo
         out.write_all(SAYS)?;
         out.write_all(&(json.len() as u64).to_le_bytes())?;
         out.write_all(&json)?;
-        let all = from.iter().map(PathBuf::as_path).zip(head.files.iter().map(|f| f.bytes)).chain([(model, head.model.inside)]);
+        let all = from.iter().map(PathBuf::as_path).zip(head.files.iter().map(|f| f.bytes)).chain(props_from.iter().map(PathBuf::as_path).zip(head.props.iter().map(|p| Some(p.bytes)))).chain([(model, head.model.inside)]);
         for (at, bytes) in all {
             let Some(bytes) = bytes else { continue };
             // (it's said how long it is by now: one that changed meanwhile would shift all that's after it)
@@ -211,22 +252,14 @@ pub fn save(mut scene: Scene, model: &Path, inside: bool, to: &Path, replace: bo
     Ok(Saved { missing, mark })
 }
 
-/// Where what's about scenes is kept. (Tests have a place of their own: they mustn't leave anything in a person's.)
-fn place() -> Option<PathBuf> {
-    if cfg!(test) {
-        return Some(std::env::temp_dir().join(format!("rendercraft-tests-{}", std::process::id())));
-    }
-    setup::place()
-}
-
 /// Reads a scene, and puts what it brings in a folder of RenderCraft's own.
 pub fn open(at: &Path) -> Result<Opened> {
-    open_in(at, &place().context("there's nowhere on this computer to keep what a scene brings")?.join("scenes"))
+    open_in(at, &setup::own_place().context("there's nowhere on this computer to keep what a scene brings")?.join("scenes"))
 }
 
 fn open_in(at: &Path, folder: &Path) -> Result<Opened> {
     let short = || at.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    safe::readable(at, MOST_HEAD + MOST_MODEL + MOST_FILES as u64 * MOST_ONE)?;
+    safe::readable(at, MOST_HEAD + MOST_MODEL + MOST_FILES as u64 * (MOST_ONE + own::MOST_FILE))?;
     let mut f = BufReader::new(File::open(at)?);
     let whole = f.get_ref().metadata()?.len();
     let mut says = [0; SAYS.len()];
@@ -248,7 +281,8 @@ fn open_in(at: &Path, folder: &Path) -> Result<Opened> {
     // every file is one that it brings, before anything is looked for or written
     ensure!(head.files.len() <= MOST_FILES, "{} brings too many files", short());
     ensure!(head.files.iter().all(|b| b.bytes.is_none_or(|n| n <= MOST_ONE)) && head.model.inside.is_none_or(|n| n <= MOST_MODEL), "{} brings a file that's too big", short());
-    let sizes: u64 = head.files.iter().filter_map(|b| b.bytes).sum::<u64>() + head.model.inside.unwrap_or(0);
+    ensure!(head.props.len() <= MOST_FILES && head.props.iter().all(|p| own::is_hash(&p.hash) && p.bytes <= own::MOST_FILE), "{} brings something it can't", short());
+    let sizes: u64 = head.files.iter().filter_map(|b| b.bytes).chain(head.props.iter().map(|p| p.bytes)).sum::<u64>() + head.model.inside.unwrap_or(0);
     ensure!(whole == SAYS.len() as u64 + 8 + long + sizes, "{} is damaged: it isn't as long as it should be", short());
     ensure!(head.scene.sane(), "{} has something in it that no scene can have", short());
     let names: Vec<String> = head.files.iter().map(|b| tame(&b.name, &KINDS)).collect::<Result<_>>()?;
@@ -269,6 +303,15 @@ fn open_in(at: &Path, folder: &Path) -> Result<Opened> {
         if let Some(n) = b.bytes {
             bring(&mut f, n, &place(i))?;
         }
+    }
+    for p in &head.props {
+        // (it's only taken in if it's what it says it is: it could go under the name of another otherwise)
+        let to = folder.join("props").join(&p.hash);
+        bring(&mut f, p.bytes, &to)?;
+        let taken = own::install(&to, &p.hash);
+        let _ = std::fs::remove_file(&to);
+        taken?;
+        p.names.iter().filter(|(k, _)| own::Which::of(k).is_some_and(|w| w.hash == p.hash)).take(20).for_each(|(k, n)| own::named(k, n));
     }
     let model = match head.model.inside {
         Some(n) => {
@@ -311,7 +354,7 @@ impl Sane for Known {
 }
 
 fn known() -> HashMap<String, PathBuf> {
-    place().and_then(|p| setup::read::<Known>(&p.join("scenes.json"))).unwrap_or_default().0
+    setup::own_place().and_then(|p| setup::read::<Known>(&p.join("scenes.json"))).unwrap_or_default().0
 }
 
 /// Remembers where a scene's model is on this computer. (The file itself doesn't say.)
@@ -325,7 +368,7 @@ pub fn know(id: &str, model: &Path) {
         }
     }
     all.insert(id.into(), model.canonicalize().unwrap_or_else(|_| model.into()));
-    if let Some(at) = place() {
+    if let Some(at) = setup::own_place() {
         let _ = setup::write(&at.join("scenes.json"), &Known(all));
     }
 }
@@ -478,6 +521,35 @@ mod tests {
             std::fs::write(&bad, &good[..cut]).unwrap();
             assert!(open_in(&bad, &at.join("kept")).is_err());
         }
+        std::fs::remove_dir_all(&at).unwrap();
+    }
+
+    #[test]
+    fn a_model_of_ones_own_goes_along_and_is_checked() {
+        let at = folder();
+        let model = at.join("room.obj");
+        std::fs::write(&model, "v 0 0 0\nv 1 0 0\nv 1 1 0\nf 1 2 3\n").unwrap();
+        let hash = own::bring(&model).unwrap();
+        let kind = own::Which { hash: hash.clone(), up: 1, unit: 2 }.kind();
+        own::add(&kind, "Tile").unwrap();
+        let mut s = Scene { setup: Setup::default(), film: Film::default(), mine: vec![], camera: None, ceiling: true };
+        s.setup.coats.props.set = vec![Prop::new(&kind, Vec3::ZERO), Prop::new(&kind, Vec3::ONE)];
+        let to = at.join("a.rendercraft");
+        save(s.clone(), &model, true, &to, false).unwrap();
+        // as if it had never been here
+        let kept = own::file(&hash).unwrap();
+        let was = std::fs::read(&kept).unwrap();
+        std::fs::remove_file(&kept).unwrap();
+        assert_eq!(save(s, &model, true, &at.join("b.rendercraft"), false).unwrap().missing, ["Tile"]);
+        assert_eq!(open_in(&to, &at.join("kept")).unwrap().scene.setup.coats.props.set[1].kind, kind);
+        assert_eq!(std::fs::read(&kept).unwrap(), was);
+        // one that isn't what it says
+        std::fs::remove_file(&kept).unwrap();
+        let mut bad = std::fs::read(&to).unwrap();
+        let i = bad.windows(was.len()).position(|w| w == was).unwrap();
+        bad[i + 10] ^= 1;
+        std::fs::write(&to, bad).unwrap();
+        assert!(open_in(&to, &at.join("kept")).is_err() && !kept.exists());
         std::fs::remove_dir_all(&at).unwrap();
     }
 }
