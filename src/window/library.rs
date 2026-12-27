@@ -138,6 +138,8 @@ pub(super) struct Shelf {
     fresh: bool,
     /// for so many frames more, the keyboard goes to the picture: the box doesn't let go of it at once
     to_picture: u8,
+    /// something from here is being dragged into the picture
+    pub(super) carry: bool,
     /// while a video is made: the strip shows this, and not the timeline
     pub(super) in_film: bool,
 }
@@ -197,7 +199,7 @@ impl App {
         let mut all = things();
         all.extend(yours());
         let own: std::collections::HashMap<String, TextureHandle> = all.iter().filter(|t| t.kind == Kind::Yours).filter_map(|t| Some((t.id.clone(), self.own_picture(&ctx, &t.id)?))).collect();
-        let (mut to, mut add) = (None, false);
+        let (mut to, mut add, mut drag) = (None, false, None);
         let idle = !self.saving();
         // (in a small window there's no room beside the kinds: the button is with one's own models)
         let roomy = ui.available_width() > 640.0;
@@ -257,11 +259,19 @@ impl App {
                 add |= own_button(ui);
             }
             for t in some {
-                if tile(ui, t, &pictures, own.get(&t.id), self.armed(&t.what)).clicked() {
+                let r = tile(ui, t, &pictures, own.get(&t.id), self.armed(&t.what));
+                if r.clicked() {
                     to = Some(t.what.clone());
+                }
+                if r.drag_started() && !matches!(t.what, What::Sky(_) | What::Row(_)) {
+                    drag = Some(t.what.clone());
                 }
             }
         })));
+        if let Some(what) = drag {
+            self.take_up(what, &ctx);
+            self.shelf.carry = self.armed_for_click();
+        }
         if add {
             self.tab = 3;
             self.pick_own();
@@ -340,7 +350,7 @@ impl App {
 /// One of them: its picture, and its name under it.
 fn tile(ui: &mut egui::Ui, t: &Thing, pictures: &TextureHandle, own: Option<&TextureHandle>, armed: bool) -> egui::Response {
     let c = colours(ui);
-    let (rect, r) = ui.allocate_exact_size(egui::vec2(SIZE, SIZE + 22.0), egui::Sense::click());
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(SIZE, SIZE + 22.0), egui::Sense::click_and_drag());
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), armed, &t.name));
     if ui.is_rect_visible(rect) {
         let square = egui::Rect::from_min_size(rect.min, egui::Vec2::splat(SIZE));

@@ -51,7 +51,7 @@ impl App {
             // (what's on the screen is the picture being saved; once something is changed meanwhile, the sketch shows it)
             return self.picture.is_none() || self.changed.is_some();
         }
-        self.sketch || self.reel.playing.is_some() || self.picture.is_none() || self.shown.as_ref() != Some(&self.screen_camera(space))
+        self.sketch || self.arranging() || self.reel.playing.is_some() || self.picture.is_none() || self.shown.as_ref() != Some(&self.screen_camera(space))
     }
 
     fn draw_sketch(&self, ui: &egui::Ui, space: egui::Rect) {
@@ -134,7 +134,7 @@ impl App {
     }
 
     /// The part of the picture that nothing floats over.
-    fn clear(&self, space: egui::Rect) -> egui::Rect {
+    pub(super) fn clear(&self, space: egui::Rect) -> egui::Rect {
         self.free.filter(|f| space.contains_rect(*f)).unwrap_or(space.shrink(14.0))
     }
 
@@ -196,9 +196,19 @@ impl App {
                 ui.painter().rect_filled(r, 0.0, dim);
             }
         }
+        let let_go = self.carry(ui, space);
         self.rendering(ui, space);
         self.saving_note(ui, space);
         if !self.saving() && self.reel.playing.is_none() {
+            if self.choosing() {
+                if self.naming.is_none() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    self.let_go();
+                }
+                if let Some(p) = self.clicked(&r, space) {
+                    let lens = Lens::of(&self.camera, space, self.taller(space));
+                    self.choose(&lens, p);
+                }
+            }
             let props = self.tab == 3 && self.click == Click::Look;
             if !(props && self.handle_props(ui, &r, space)) && !self.pull(ui, &r, space) {
                 self.look_around(ui, &r, frame);
@@ -206,7 +216,7 @@ impl App {
             // on the Materials page a click picks a surface to change; otherwise it's for the lights
             if self.click == Click::Focus {
                 self.pick_focus(ui, &r, space);
-            } else if self.tab == 2 {
+            } else if self.tab == 2 && self.click == Click::Look {
                 self.pick_material(ui, &r, space);
             } else if props {
                 self.show_picked_prop(ui, space);
@@ -225,11 +235,11 @@ impl App {
                 Click::Look if props => self.props_say(),
                 Click::Look if materials && self.mat_put.is_some() => "Click the surface it goes on",
                 Click::Look if materials && keys => "Bring a surface to the dot in the middle with the arrows, and press Enter to change it",
-                Click::Look if materials => "Click a surface to change what it's made of",
-                Click::Look if keys => "Arrows look around (shift: step aside), + and - walk, Enter picks the light in the middle",
+                Click::Look if materials => "Click anything to change it",
+                Click::Look if keys => "Arrows look around (shift: step aside), + and - walk, Enter picks what's in the middle",
                 _ if keys => "Bring the place to the dot in the middle with the arrows, and press Enter",
-                Click::Look if self.seen().is_some_and(|s| !s.fixtures.is_empty()) => "Drag to look around, scroll to walk, click a lamp to change it",
-                Click::Look => "Drag to look around, scroll to walk, right-drag to step sideways",
+                Click::Look if self.seen().is_some_and(|s| !s.fixtures.is_empty()) => "Drag to look around, scroll to walk, click anything to change it",
+                Click::Look => "Drag to look around, scroll to walk, click anything to change it",
                 Click::Lamp => "Click the lampshade to light up",
                 Click::Bulb => "Click what the bulb should hang over",
                 Click::Aim => "Click what it should shine on",
@@ -242,10 +252,29 @@ impl App {
                 // (over the switch between the timeline and the library, where there's no room beside it)
                 let low = if self.reel.on && self.clear(space).width() < 800.0 { 62.0 } else { 20.0 };
                 let words = ui.painter().layout_no_wrap(say.into(), egui::FontId::proportional(14.0), Color32::WHITE.gamma_multiply(shown));
-                let at = egui::Rect::from_center_size(egui::pos2(self.clear(space).center().x, self.clear(space).bottom() - low), words.size() + egui::vec2(28.0, 16.0));
+                // (beside the card that says it was saved, and with room for the button)
+                let done = self.armed_for_click() && !self.shelf.carry;
+                let mut room = self.clear(space);
+                if self.note.is_some() && room.width() > 700.0 {
+                    room.max.x -= style::WIDE + 32.0 + 12.0;
+                }
+                let middle = room.center().x - if done { 39.0 } else { 0.0 };
+                let at = egui::Rect::from_center_size(egui::pos2(middle, room.bottom() - low), words.size() + egui::vec2(28.0, 16.0));
                 ui.painter().rect_filled(at, 4.0, style::NIGHT.gamma_multiply(0.92 * shown));
                 ui.painter().galley(at.min + egui::vec2(14.0, 8.0), words, Color32::WHITE);
+                // (putting down several goes on until it's enough)
+                if done {
+                    let done = egui::Rect::from_min_size(egui::pos2(at.right() + 8.0, at.center().y - 17.0), egui::vec2(70.0, 34.0));
+                    let r = ui.scope_builder(egui::UiBuilder::new().max_rect(done), |ui| style::says(style::button(ui, None, "Done", false, Some(70.0)), "Or press Esc")).inner;
+                    if r.clicked() {
+                        self.put_away();
+                        self.decal_click = None;
+                    }
+                }
             }
+        }
+        if let_go {
+            self.put_away();
         }
     }
 
@@ -323,7 +352,7 @@ impl App {
         let Some(since) = self.changed else { return };
         let playing = self.reel.playing.is_some();
         // while the camera goes about there's the sketch, and nothing to wait for
-        let about = self.pen.works() && (self.sketch || playing || self.moving && self.asked.as_ref() != Some(&camera));
+        let about = self.pen.works() && (self.sketch || playing || self.arranging() || self.moving && self.asked.as_ref() != Some(&camera));
         let settled = !playing && (!self.moving || since.elapsed() > STILL_FOR);
         if about && self.asked.take().is_some() {
             let _ = self.ask.send(Ask::Stop);

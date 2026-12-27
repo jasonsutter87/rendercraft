@@ -40,6 +40,7 @@ const TIMES: [(&str, f32); 3] = [("Day", 0.0), ("Dusk", sun::DUSK), ("Night", su
 impl App {
     /// The settings.
     pub(super) fn side(&mut self, ui: &mut egui::Ui) {
+        let was = self.tab;
         egui::Frame::NONE.inner_margin(egui::Margin { left: EDGE as i8, right: EDGE as i8, top: 6, bottom: 0 }).show(ui, |ui| {
             ui.horizontal(|ui| {
                 style::tabs(ui, &mut self.tab, &[if self.reel.on { "Video" } else { "Picture" }, "Lights", "Materials", "Props"], WIDE - 26.0 - 10.0);
@@ -47,6 +48,11 @@ impl App {
             });
         });
         ui.add(egui::Separator::default().spacing(0.0));
+        if self.tab != was && self.armed_for_click() {
+            // (gone to another page: never mind what was to be put down)
+            self.put_away();
+            self.decal_click = None;
+        }
         let tab = self.tab;
         egui::ScrollArea::vertical().id_salt(("page", tab)).auto_shrink(false).show(ui, |ui| {
             egui::Frame::NONE.inner_margin(pad(EDGE, 4.0)).show(ui, |ui| match tab {

@@ -8,6 +8,10 @@
 - **The library is a strip along the bottom.** It stays open while you work, with search, kinds and a picture of each thing. **In the scene** beside it lists what you've added.
 - **Settings are on the right** (or the left, or in a window of their own), in parts that fold and stay folded: **Camera**, **Daylight**, **Look**, **File** and **Live picture**.
 - Hide what you don't need: **L** for the library, **S** for the settings, **H** for both. **R** goes from one view to the next, and **/** searches the library.
+- **Put down several**: pick something in the library, then click as many places as you like. **Done** or Esc stops. You see each thing under the pointer before it's placed, and each is one step to undo.
+- **Drag from the library** into the picture to place one.
+- **Click anything in the picture to change it**, whichever page is open: a wall shows its material, a lamp its brightness, a tree its size. Click the sky, or press Esc, for the picture's own settings.
+- **Turn and resize in the picture**: a prop that's picked has a handle on its ring to turn it, and one at its corner to make it bigger or smaller. Hold Shift for even steps. Its settings come first on the **Props** page.
 - **Delete** or **Backspace** takes away what's picked in the scene.
 - **Undo**, **Redo**, **Picture | Video** and **Save** are at the top. How saving goes shows in a corner of the picture.
 - **Video** has its settings in one place: camera moves, timing, sunrise to night, breeze and the file. The strip is the timeline, one click from the library.

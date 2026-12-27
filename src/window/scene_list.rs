@@ -144,10 +144,11 @@ impl App {
             _ => {}
         }
         (self.prop, self.prop_click) = (None, PropClick::Pick);
+        self.shown = None;
         self.lands_changed(&was, false);
     }
 
-    /// The list, and under it how the one that's picked is set.
+    /// How the one that's picked is set, and under it the list.
     pub(super) fn scene_list(&mut self, ui: &mut egui::Ui) {
         let all = self.all_held();
         if self.prop.is_some_and(|h| !all.iter().any(|a| a.0 == h)) {
@@ -155,6 +156,10 @@ impl App {
         }
         if all.is_empty() {
             return;
+        }
+        // (what's picked is what one wants to change: that comes first)
+        if let Some((h, name)) = self.prop.and_then(|h| all.iter().find(|a| a.0 == h)) {
+            self.held_settings(ui, *h, name);
         }
         ui.add_space(6.0);
         ui.label(RichText::new("In the scene").font(strong(15.0)));
@@ -196,14 +201,10 @@ impl App {
         if let Some((h, to)) = turn {
             self.hide(h, to);
         }
-        if let Some((h, name)) = self.prop.and_then(|h| all.iter().find(|a| a.0 == h)) {
-            self.held_settings(ui, *h, name);
-        }
     }
 
     fn held_settings(&mut self, ui: &mut egui::Ui, h: Held, name: &str) {
         ui.add_space(6.0);
-        ui.separator();
         ui.add(egui::Label::new(RichText::new(name).font(strong(15.0))).truncate());
         self.exactly(ui, h);
         match h {
