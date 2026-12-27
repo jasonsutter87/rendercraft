@@ -67,6 +67,18 @@ impl App {
         }
     }
 
+    /// Takes away a light that was added by hand, from the film too.
+    pub(super) fn remove_own(&mut self, i: usize) {
+        let gone = self.dials.own.remove(i).id;
+        if gone != 0 {
+            self.reel.film.forget(gone);
+            if let Some((_, s)) = &mut self.reel.still {
+                s.dials.own.retain(|o| o.id != gone);
+            }
+        }
+        self.pick = None;
+    }
+
     /// The button that puts a kind of light in the picture, from a list.
     fn add_menu(&mut self, ui: &mut egui::Ui) {
         let add = ui.add_enabled_ui(self.dials.own.len() < MOST_OWN, |ui| button(ui, None, "Add a light", false, Some(WIDE))).inner;
@@ -220,7 +232,7 @@ impl App {
                     (d.group, changed) = (self.dials.groups.len() as u8, true);
                 }
             });
-            style::says(r.response, "Lights in a group are turned up, down or to another colour together. The groups are set under the list of lights, with none picked.");
+            style::says(r.response, "Lights in a group are turned up, down or to another color together. The groups are set under the list of lights, with none picked.");
         });
         changed
     }
@@ -364,13 +376,7 @@ impl App {
                 self.touch(false);
             }
             Pick::Own(i) if button(ui, None, "Remove", false, Some(WIDE)).clicked() => {
-                let gone = self.dials.own.remove(i).id;
-                if gone != 0 {
-                    self.reel.film.forget(gone);
-                    if let Some((_, s)) = &mut self.reel.still {
-                        s.dials.own.retain(|o| o.id != gone);
-                    }
-                }
+                self.remove_own(i);
                 (self.pick, self.click) = (None, Click::Look);
                 self.touch(false);
             }

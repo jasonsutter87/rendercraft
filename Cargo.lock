@@ -3422,10 +3422,11 @@ dependencies = [
 
 [[package]]
 name = "rendercraft"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "anyhow",
  "eframe",
+ "getrandom 0.3.4",
  "gif",
  "glam",
  "image",
@@ -3448,7 +3449,7 @@ dependencies = [
 
 [[package]]
 name = "rendercraft-codec"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "anyhow",
  "image",
@@ -3810,8 +3811,8 @@ checksum = "54b968a05db2b6e4775083dace666558c5ebb5fce602385006c48dfe8d68454e"
 
 [[package]]
 name = "sketchcraft-core"
-version = "0.3.23"
-source = "git+https://github.com/jasonsutter87/sketchcraft?rev=d50feed0806d473c148ccc3f4fd023c8f5a9414f#d50feed0806d473c148ccc3f4fd023c8f5a9414f"
+version = "0.3.27"
+source = "git+https://github.com/jasonsutter87/sketchcraft?rev=1997729ea3a9f134d8aaf8a0ecfd43ad3d746f8e#1997729ea3a9f134d8aaf8a0ecfd43ad3d746f8e"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3840,8 +3841,8 @@ dependencies = [
 
 [[package]]
 name = "sketchcraft-viewmath"
-version = "0.3.23"
-source = "git+https://github.com/jasonsutter87/sketchcraft?rev=d50feed0806d473c148ccc3f4fd023c8f5a9414f#d50feed0806d473c148ccc3f4fd023c8f5a9414f"
+version = "0.3.27"
+source = "git+https://github.com/jasonsutter87/sketchcraft?rev=1997729ea3a9f134d8aaf8a0ecfd43ad3d746f8e#1997729ea3a9f134d8aaf8a0ecfd43ad3d746f8e"
 dependencies = [
  "glam",
 ]

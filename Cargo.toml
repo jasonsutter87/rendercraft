@@ -1,6 +1,6 @@
 [package]
 name = "rendercraft"
-version = "0.3.2"
+version = "0.3.3"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/jasonsutter87/rendercraft"
@@ -12,10 +12,10 @@ members = ["codec"]
 [dependencies]
 anyhow = "1"
 glam = { version = "0.30", features = ["serde"] }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "hdr"] }
 wgpu = { version = "=31.0.1", default-features = false, features = ["std", "wgsl", "metal", "dx12", "vulkan"] }
 # opens models the way SketchCraft does: components, openings the windows cut, hidden things
-sketchcraft = { package = "sketchcraft-core", git = "https://github.com/jasonsutter87/sketchcraft", rev = "d50feed0806d473c148ccc3f4fd023c8f5a9414f" }
+sketchcraft = { package = "sketchcraft-core", git = "https://github.com/jasonsutter87/sketchcraft", rev = "1997729ea3a9f134d8aaf8a0ecfd43ad3d746f8e" }
 eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "glow", "default_fonts", "x11", "wayland"] }
 rfd = "0.18.0"
 serde = { version = "1", features = ["derive"] }
@@ -23,6 +23,8 @@ serde_json = "1"
 # newer versions of the app
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 sha2 = "0.10"
+# the secret between the window and an assistant
+getrandom = "0.3"
 minisign-verify = "0.2"
 gif = "0.14"
 # runs plugins' JavaScript (QuickJS: MIT, a C library built by cargo, with ready-made bindings for macOS, Windows and Linux). Nothing

@@ -5,7 +5,7 @@ use crate::film::Film;
 use crate::props::Props;
 use crate::setup::Setup;
 use crate::steady::{Seen, Steady};
-use crate::{build, look, model, rooms, sun, surfaces, video};
+use crate::{build, look, model, rooms, sun, surfaces, video, watercolor};
 use anyhow::{bail, ensure, Result};
 use glam::{DVec3, Vec3};
 use image::{RgbImage, RgbaImage};
@@ -35,6 +35,8 @@ pub struct Stage {
     pub views: Vec<(String, Camera)>,
     /// where the model says it is on Earth, if it does (#841)
     pub location: Option<crate::place::Spot>,
+    /// what's in the file that isn't drawn
+    pub unknown: Vec<String>,
 }
 
 impl From<CameraSpec> for Camera {
@@ -84,20 +86,23 @@ impl Stage {
             from.surfaces.truncate(with);
             from.surfaces.retain(without);
             scene = build::scene(&from);
-            let inside = rooms.iter().filter(|_| !saved).enumerate().filter_map(|(i, r)| Some((if i == 0 { "Inside".into() } else { format!("Inside {}", i + 1) }, r.view(&whole)?)));
+            let inside = rooms.iter().take(MOST_INSIDE).filter(|_| !saved).enumerate().filter_map(|(i, r)| Some((if i == 0 { "Inside".into() } else { format!("Inside {}", i + 1) }, r.view(&whole)?)));
             views = inside.collect::<Vec<_>>().into_iter().chain(views).collect();
             let up = card.upload(&whole, &environment)?;
             closed = Some((Arc::new(whole), up, rooms.iter().map(|r| r.top).fold(f64::NEG_INFINITY, f64::max) as f32));
         }
         let up = card.upload(&scene, &environment)?;
-        Ok(Stage { scene: Arc::new(scene), up, closed, views, location })
+        Ok(Stage { scene: Arc::new(scene), up, closed, views, location, unknown: from.scenery.unknown })
     }
 }
+
+/// Looking for a good view of a room takes about a second: as many rooms as this get one.
+const MOST_INSIDE: usize = 24;
 
 impl Stage {
     /// The same for the window, which wants to know what is under the pointer.
     pub fn plain(&self) -> Plain {
-        Plain { scene: self.scene.clone(), closed: self.closed.as_ref().map(|c| (c.0.clone(), c.2)) }
+        Plain { unknown: self.unknown.clone(), scene: self.scene.clone(), closed: self.closed.as_ref().map(|c| (c.0.clone(), c.2)) }
     }
 
     /// What there is to see from a place: from over the walls, one looks into a room through its missing ceiling.
@@ -111,6 +116,7 @@ impl Stage {
 
 /// A model, without the graphics card.
 pub struct Plain {
+    pub unknown: Vec<String>,
     scene: Arc<Scene>,
     closed: Option<(Arc<Scene>, f32)>,
 }
@@ -118,7 +124,15 @@ pub struct Plain {
 impl Plain {
     #[cfg(test)]
     pub fn of(scene: Scene) -> Plain {
-        Plain { scene: Arc::new(scene), closed: None }
+        Plain { unknown: vec![], scene: Arc::new(scene), closed: None }
+    }
+
+    /// The same, to keep.
+    pub fn kept(&self, camera: &Camera, ceiling: bool) -> Arc<Scene> {
+        match &self.closed {
+            Some((scene, top)) if ceiling && camera.eye.z < *top => scene.clone(),
+            _ => self.scene.clone(),
+        }
     }
 
     pub fn seen(&self, camera: &Camera, ceiling: bool) -> &Scene {
@@ -139,16 +153,41 @@ pub struct Metered {
 
 /// The picture so far. `gain`: 2 is twice as bright as it would be. `post`: the finishing touches.
 pub fn develop(sums: &Sums, gain: f32, dark: f32, by: Option<Metered>, post: &look::Post) -> RgbImage {
-    if !post.backdrop.is_sky() {
+    developed(sums, gain, dark, by, post, false)
+}
+
+/// `round`: it's a panorama, and goes on at its right where it began at its left.
+fn developed(sums: &Sums, gain: f32, dark: f32, by: Option<Metered>, post: &look::Post, round: bool) -> RgbImage {
+    if post.backdrop == look::Backdrop::Clear {
+        // (what shows that there's nothing there isn't painted)
         return look::behind(&cut_out(sums, gain, dark, by, post), &post.backdrop);
     }
-    let clean = sums.clean();
-    let by = by.unwrap_or_else(|| look_at(&clean, sums, dark));
-    look::picture(&clean, sums.width, sums.height, by.white * by.exposure * gain * post.tint(), post)
+    let picture = if post.backdrop.is_sky() {
+        let clean = sums.clean();
+        let by = by.unwrap_or_else(|| look_at(&clean, sums, dark));
+        look::picture(&clean, sums.width, sums.height, by.white * by.exposure * gain * post.tint(), post)
+    } else {
+        look::behind(&unpainted(sums, gain, dark, by, post), &post.backdrop)
+    };
+    if post.watercolor { watercolor::painted(&picture, &sums.drawing(), round) } else { picture }
 }
 
 /// The model alone, see-through where the sky was (drawn with `Light::behind`).
 pub fn cut_out(sums: &Sums, gain: f32, dark: f32, by: Option<Metered>, post: &look::Post) -> RgbaImage {
+    let cut = unpainted(sums, gain, dark, by, post);
+    if !post.watercolor {
+        return cut;
+    }
+    // (painted on white paper, and then cut out as it was)
+    let mut out = cut.clone();
+    let paper = look::behind(&cut, &look::Backdrop::Colour([255; 3]));
+    for (o, p) in out.pixels_mut().zip(watercolor::painted(&paper, &sums.drawing(), false).pixels()) {
+        o.0[..3].copy_from_slice(&p.0);
+    }
+    out
+}
+
+fn unpainted(sums: &Sums, gain: f32, dark: f32, by: Option<Metered>, post: &look::Post) -> RgbaImage {
     let clean = sums.clean();
     let by = by.unwrap_or_else(|| look_at(&clean, sums, dark));
     look::cut_out(&clean, &sums.open_sky(), sums.width, sums.height, by.white * by.exposure * gain * post.tint(), post)
@@ -224,6 +263,7 @@ pub struct Wish {
 }
 
 /// One picture, all at once.
+#[cfg(test)]
 pub fn still(card: &Card, stage: &Stage, camera: &Camera, setup: &Setup, ceiling: bool, size: [u32; 2], samples: u32) -> Result<RgbImage> {
     still_kept(card, stage, camera, setup, ceiling, size, samples, None)
 }
@@ -248,6 +288,7 @@ pub fn still_kept(card: &Card, stage: &Stage, camera: &Camera, setup: &Setup, ce
 }
 
 /// A 360 panorama from where the camera stands: a 2:1 equirectangular picture of all around, so many pixels tall.
+#[cfg(test)]
 pub fn panorama(card: &Card, stage: &Stage, camera: &Camera, setup: &Setup, height: u32, samples: u32) -> Result<RgbImage> {
     let size = [height * 2, height];
     let (scene, up) = stage.seen(camera, true);
@@ -264,7 +305,7 @@ pub fn panorama(card: &Card, stage: &Stage, camera: &Camera, setup: &Setup, heig
     card.relight(up, scene, &setup.dials)?;
     let mut job = card.start(up, camera, &light, &pano(size[0], size[1], 12.0 / (by.exposure / setup.dials.loudest())))?;
     job.add(samples)?;
-    Ok(develop(&job.sums()?, setup.brighter.exp2(), light.dark, Some(by), &look::Post { backdrop: look::Backdrop::Sky, ..setup.post.clone() }))
+    Ok(developed(&job.sums()?, setup.brighter.exp2(), light.dark, Some(by), &look::Post { backdrop: look::Backdrop::Sky, ..setup.post.clone() }, true))
 }
 
 /// Renders a panorama a few samples at a time, saying how far it's come, and writes the web page. `on(done)` returns false to stop.
@@ -296,7 +337,7 @@ pub fn pano_picture(card: &Card, stage: &Stage, camera: &Camera, setup: &Setup, 
             return Ok(None);
         }
     }
-    Ok(Some(develop(&job.sums()?, setup.brighter.exp2(), light.dark, Some(by), &look::Post { backdrop: look::Backdrop::Sky, ..setup.post.clone() })))
+    Ok(Some(developed(&job.sums()?, setup.brighter.exp2(), light.dark, Some(by), &look::Post { backdrop: look::Backdrop::Sky, ..setup.post.clone() }, true)))
 }
 
 /// A film to make.
@@ -367,12 +408,13 @@ fn steady_pictures(take: &Take, drawn: Receiver<Option<(Seen, Vec3)>>, ready: Se
     while let Ok(next) = drawn.recv() {
         let last = next.is_none();
         let next = next.map(|(seen, gain)| {
-            gains.push_back(gain);
+            gains.push_back((gain, take.setup.post.watercolor.then(|| seen.drawing())));
             seen
         });
         for p in steady.take(next) {
-            let gain = gains.pop_front().unwrap_or(Vec3::ONE);
-            if ready.send(look::picture(&p, take.size[0], take.size[1], gain * take.setup.post.tint(), &take.setup.post)).is_err() {
+            let (gain, drawing) = gains.pop_front().unwrap_or((Vec3::ONE, None));
+            let picture = look::picture(&p, take.size[0], take.size[1], gain * take.setup.post.tint(), &take.setup.post);
+            if ready.send(match drawing { Some(d) => watercolor::painted(&picture, &d, false), None => picture }).is_err() {
                 return;
             }
         }
@@ -507,11 +549,23 @@ fn small(card: &Card, stage: &Stage, view: usize) -> Result<RgbImage> {
 /// The next of those, if there is one; a view that can't be drawn just goes without.
 fn next_small(card: &Card, stage: &Stage, seen: &mut usize, tell: &impl Fn(Tell) -> bool) {
     if *seen < stage.views.len() {
-        if let Ok(p) = small(card, stage, *seen) {
-            tell(Tell::Small(*seen, p));
-        }
+        // (counted first: one that goes wrong isn't tried again)
+        let i = *seen;
         *seen += 1;
+        if let Ok(p) = small(card, stage, i) {
+            tell(Tell::Small(i, p));
+        }
     }
+}
+
+/// Does one thing that was asked. If it goes wrong in a way nobody foresaw, that is said, and the next is done as ever: this
+/// thread is the only one there is, and without it the window would wait for good.
+fn safely<T>(tell: &impl Fn(Tell) -> bool, work: impl FnOnce() -> T) -> Option<T> {
+    let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).ok();
+    if done.is_none() {
+        tell(Tell::Trouble("Something went wrong in RenderCraft with this model. If the picture doesn't come back, open it again.".into()));
+    }
+    done
 }
 
 /// Runs until the window is gone.
@@ -533,7 +587,7 @@ pub fn run(asks: Receiver<Ask>, tell: impl Fn(Tell) -> bool) {
                 Some(s) if seen < s.views.len() => match asks.try_recv() {
                     Ok(ask) => ask,
                     Err(TryRecvError::Empty) => {
-                        next_small(&card, s, &mut seen, &tell);
+                        safely(&tell, || next_small(&card, s, &mut seen, &tell));
                         continue;
                     }
                     Err(TryRecvError::Disconnected) => return,
@@ -543,16 +597,16 @@ pub fn run(asks: Receiver<Ask>, tell: impl Fn(Tell) -> bool) {
                     Err(_) => return,
                 },
             };
-            hear(ask, &card, &mut stage, &mut wish, &mut seen, &asks, &tell);
+            safely(&tell, || hear(ask, &card, &mut stage, &mut wish, &mut seen, &asks, &tell));
             continue;
         }
         let (Some(s), Some(w)) = (&stage, &wish) else { continue };
-        match draw(&card, s, w, &mut seen, &asks, &tell) {
+        match safely(&tell, || draw(&card, s, w, &mut seen, &asks, &tell)).unwrap_or_else(|| Ok(vec![])) {
             Ok(then) => {
                 wish = None;
                 // (all of what was asked meanwhile, in order: opening and saving are not to be lost)
                 for ask in then {
-                    hear(ask, &card, &mut stage, &mut wish, &mut seen, &asks, &tell);
+                    safely(&tell, || hear(ask, &card, &mut stage, &mut wish, &mut seen, &asks, &tell));
                 }
             }
             Err(e) => {
@@ -890,6 +944,17 @@ mod tests {
     }
 
     #[test]
+    fn something_that_goes_wrong_is_said_and_is_not_the_end() {
+        let said = std::cell::Cell::new(0);
+        let tell = |t: Tell| {
+            said.set(said.get() + u32::from(matches!(t, Tell::Trouble(_))));
+            true
+        };
+        assert_eq!(safely(&tell, || std::panic::resume_unwind(Box::new("x")) as i32), None);
+        assert_eq!((safely(&tell, || 2), said.get()), (Some(2), 1));
+    }
+
+    #[test]
     fn the_picture_on_the_screen_stops_at_its_samples_or_its_seconds() {
         // (the time comes first when it's further along than the samples are)
         assert_eq!(shown_fraction(5, 20, 1.0, None, false), 0.25);
@@ -1165,6 +1230,49 @@ mod tests {
         let (a, b) = (frame(0.0), frame(2.5));
         let moved = a.iter().zip(&b).filter(|(x, y)| (**x - **y).length() > 0.05).count();
         assert!(moved > 200, "the water should look different as it ripples over time, but only {moved} pixels changed");
+    }
+
+    /// Everything there is to save is painted when it's asked for, and what's see-through stays so.
+    #[test]
+    fn pictures_panoramas_and_films_are_painted() {
+        let Ok(card) = Card::open() else { return println!("no graphics card here: not tested") };
+        let stage = Stage::open(&card, Path::new("scene/room.sketchcraft"), None).unwrap();
+        let camera = stage.views[0].1.clone();
+        let plain = Setup { sun: [250.0, 30.0], lamps: true, ..Default::default() };
+        let painted = Setup { post: look::Post { watercolor: true, ..Default::default() }, ..plain.clone() };
+        // (how much of one is a good deal darker than the other: the lines)
+        let lines = |a: &RgbImage, b: &RgbImage| a.pixels().zip(b.pixels()).filter(|(a, b)| a.0.iter().zip(b.0).all(|(a, b)| a.saturating_add(40) < b)).count() as f32 / (a.width() * a.height()) as f32;
+        let of = |s: &Setup| still(&card, &stage, &camera, s, true, [320, 180], 8).unwrap();
+        assert!(lines(&of(&painted), &of(&plain)) > 0.005, "{}", lines(&of(&painted), &of(&plain)));
+        assert_ne!(panorama(&card, &stage, &camera, &painted, 128, 8).unwrap(), panorama(&card, &stage, &camera, &plain, 128, 8).unwrap());
+        let dir = std::env::temp_dir().join(format!("rendercraft-painted-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let film = |s: &Setup, name: &str| {
+            let take = Take { film: Film { length: 1.0, ..Default::default() }, camera: camera.clone(), setup: s.clone(), ceiling: true, size: [320, 180], samples: 2, to: dir.join(name), replace: false, codec: crate::codec::Codec::default() };
+            let mut shown = vec![];
+            assert!(shoot(&card, &stage, &take, |_, _, p| {
+                shown.extend(p);
+                true
+            }).unwrap());
+            shown
+        };
+        let (a, b) = (film(&painted, "a.gif"), film(&plain, "b.gif"));
+        assert!(a.iter().zip(&b).all(|(a, b)| lines(a, b) > 0.005));
+        // from one to the next it holds as still as it does unpainted, or nearly
+        let off = |f: &[RgbImage]| f.windows(2).map(|w| w[0].as_raw().iter().zip(w[1].as_raw()).map(|(a, b)| f32::from(a.abs_diff(*b))).sum::<f32>() / w[0].as_raw().len() as f32).fold(0.0, f32::max);
+        println!("from one picture to the next: painted {}, plain {}", off(&a), off(&b));
+        assert!(off(&a) < off(&b) + 2.5, "{} {}", off(&a), off(&b));
+        // (cut out of nothing)
+        let clear = Setup { post: look::Post { backdrop: look::Backdrop::Clear, ..painted.post.clone() }, ..painted };
+        let light = clear.light();
+        let (scene, up) = stage.seen(&camera, true);
+        card.recoat(up, scene, &clear.coats).unwrap();
+        let mut job = card.start(up, &camera, &light, &shot([320, 180], 1.0)).unwrap();
+        job.add(4).unwrap();
+        let sums = job.sums().unwrap();
+        let alphas = |post: &look::Post| cut_out(&sums, 1.0, 0.0, None, post).pixels().map(|p| p.0[3]).collect::<Vec<_>>();
+        assert_eq!(alphas(&clear.post), alphas(&look::Post { watercolor: false, ..clear.post.clone() }));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A film changes smoothly, in light and in view, and one that's stopped leaves nothing.

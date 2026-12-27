@@ -4,7 +4,9 @@
 #![allow(dead_code)]
 
 mod furniture;
+pub use furniture::of_model;
 mod grass;
+mod land;
 mod leaf;
 mod mesh;
 mod people;
@@ -14,15 +16,17 @@ mod rng;
 mod sdf;
 mod textures;
 #[cfg(test)]
-mod sheet;
+pub mod sheet;
 #[cfg(test)]
 mod tests;
 
 use crate::trace::{Mat, Picture};
 use glam::{Vec2, Vec3};
 
-pub use grass::{grass_tile, GRASS_TILES};
+pub use grass::{thinned, DENSITIES, grass_part, grass_tile, groundcover_part, litter_part, TILE_PARTS};
+pub use land::{land, Form, Heights, ROCKY};
 pub use people::{walking, STRIDE};
+pub use textures::noise;
 
 /// A thing that can be placed: metres, z up, standing on z = 0 at the origin, its front facing -Y.
 pub struct Shape {
@@ -92,6 +96,9 @@ pub const LIBRARY: &[Entry] = &[
     entry("tree-broadleaf", "Tree, broadleaf", Group::Plants, 10.0, 150_000, false),
     entry("tree-birch", "Tree, birch", Group::Plants, 9.0, 150_000, false),
     entry("tree-olive", "Tree, olive", Group::Plants, 5.0, 150_000, false),
+    entry("tree-pine", "Pine", Group::Plants, 13.5, 150_000, false),
+    entry("tree-pine-young", "Pine, young", Group::Plants, 5.0, 150_000, false),
+    entry("hedge", "Hedge", Group::Plants, 1.2, 30_000, false),
     entry("shrub", "Shrub", Group::Plants, 1.1, 30_000, false),
     entry("plant-potted", "Potted plant", Group::Plants, 1.5, 30_000, false),
     entry("grass-ornamental", "Ornamental grass", Group::Plants, 1.2, 30_000, false),

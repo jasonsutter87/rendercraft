@@ -10,7 +10,7 @@ mod profile;
 
 pub use bvh::{Bvh, Tri};
 pub use coats::{Coat, Coats, Decal, MOST_DECALS};
-pub use library::{Group, READY};
+pub use library::{Group, Ready, READY};
 pub use gpu::{cards, prefer, Card, Uploaded};
 #[cfg(test)]
 pub use lights::Within;
@@ -47,6 +47,8 @@ pub struct Mat {
     pub through: f32,
     /// the pale rim of cloth seen edge on
     pub sheen: f32,
+    /// glass that light bends in, and whose colour deepens with how thick it is; else it's a pane
+    pub solid: bool,
     /// water (a glass surface): how choppy its ripples are, 0 for none
     pub ripple: f32,
     /// how strongly its ripples gather light into bright lines on what's under them: 1 as real water, 0 not at all
@@ -63,7 +65,7 @@ pub struct Mat {
 
 impl Default for Mat {
     fn default() -> Self {
-        Mat { kind: Kind::Solid, color: Vec3::splat(0.8), rough: 0.6, metal: 0.0, glow: 0.0, through: 0.0, sheen: 0.0, ripple: 0.0, caustics: 1.0, picture: None, rough_map: None, metal_map: None, normal_map: None, bumps: 1.0, fixture: None }
+        Mat { kind: Kind::Solid, color: Vec3::splat(0.8), rough: 0.6, metal: 0.0, glow: 0.0, through: 0.0, sheen: 0.0, solid: false, ripple: 0.0, caustics: 1.0, picture: None, rough_map: None, metal_map: None, normal_map: None, bumps: 1.0, fixture: None }
     }
 }
 
@@ -330,6 +332,8 @@ pub struct Light {
     /// lit by the model's own picture of the sky, if it brought one (an HDRI): it then stands in for the sky, the sun
     /// and the weather here. Off, the sky is drawn here as if there were none.
     pub map: bool,
+    /// a sky a person picked: it stands in for the model's own, and for the one drawn here
+    pub picked: Option<crate::skies::Sky>,
     /// open sky the camera looks straight at comes out black, and is said to be sky (`Sums::open_sky`), for something
     /// else to go behind the model; it still lights the scene and shows in reflections and through windows
     pub behind: bool,
@@ -337,7 +341,7 @@ pub struct Light {
 
 impl Default for Light {
     fn default() -> Self {
-        Light { sun: Vec3::new(0.4, -0.6, 0.7).normalize(), sun_strength: Vec3::new(1.0, 0.92, 0.82) * 6.0, sun_size: 1.0, sky: 1.0, air: 600.0, lamps: true, haze: 0.0, dark: 0.0, clouds: 0.0, grey: 0.0, map: true, behind: false }
+        Light { sun: Vec3::new(0.4, -0.6, 0.7).normalize(), sun_strength: Vec3::new(1.0, 0.92, 0.82) * 6.0, sun_size: 1.0, sky: 1.0, air: 600.0, lamps: true, haze: 0.0, dark: 0.0, clouds: 0.0, grey: 0.0, map: true, picked: None, behind: false }
     }
 }
 
@@ -381,6 +385,13 @@ impl Sums {
     /// The colour of what each pixel shows, as if evenly lit.
     pub fn colours(&self) -> Vec<Vec3> {
         self.albedo.iter().map(|c| *c / self.samples.max(1) as f32).collect()
+    }
+
+    /// The edges of what it shows, for a picture that's to be painted.
+    pub fn drawing(&self) -> crate::watercolor::Drawing {
+        let k = 1.0 / self.samples.max(1) as f32;
+        let far: Vec<f32> = self.far.iter().zip(&self.sky).map(|(f, s)| if s * k > 0.5 { f32::MAX } else { f * k }).collect();
+        crate::watercolor::Drawing::of(&self.normal, &far, self.width as usize, self.height as usize)
     }
 
     /// The light of each pixel, without its grain.

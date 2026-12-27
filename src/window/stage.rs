@@ -30,6 +30,10 @@ pub(super) fn stage_id() -> egui::Id {
     egui::Id::unique("the picture")
 }
 
+/// What one can look at.
+pub(super) const VIEWS: [&str; 3] = ["Realistic", "Watercolor", "Sketch"];
+const SKETCH: usize = 2;
+
 impl App {
     /// The camera as the picture on the screen is drawn: it shows a little more than will be saved.
     fn screen_camera(&self, space: egui::Rect) -> Camera {
@@ -47,7 +51,7 @@ impl App {
             // (what's on the screen is the picture being saved; once something is changed meanwhile, the sketch shows it)
             return self.picture.is_none() || self.changed.is_some();
         }
-        self.sketch || self.reel.playing.is_some() || self.picture.is_none() || self.shown.as_ref() != Some(&self.screen_camera(space))
+        self.sketch || self.arranging() || self.reel.playing.is_some() || self.picture.is_none() || self.shown.as_ref() != Some(&self.screen_camera(space))
     }
 
     fn draw_sketch(&self, ui: &egui::Ui, space: egui::Rect) {
@@ -71,7 +75,7 @@ impl App {
             let mut kept = self.stand_ins.borrow_mut();
             let now = self.coats_now().props;
             if kept.0 != now {
-                let drawn = Arc::new(sketch::plain(&now.stand_ins()));
+                let drawn = Arc::new(sketch::plain(&now.stand_ins(self.seen())));
                 *kept = (now, drawn);
             }
             kept.1.clone()
@@ -97,21 +101,41 @@ impl App {
 
     /// Over the picture: what one looks at.
     pub(super) fn look_switch(&mut self, ui: &mut egui::Ui, space: egui::Rect) {
-        if !self.pen.works() || self.saving() {
+        if self.saving() {
             return;
         }
-        let at = egui::Rect::from_min_size(space.min + egui::vec2(14.0, 14.0), egui::vec2(170.0, 34.0));
+        // (without the sketch, on a computer that can't draw it)
+        let views = if self.pen.works() { &VIEWS[..] } else { &VIEWS[..SKETCH] };
+        let wide = 90.0 * views.len() as f32;
+        let at = egui::Rect::from_min_size(self.clear(space).min, egui::vec2(wide, 34.0));
         ui.scope_builder(egui::UiBuilder::new().max_rect(at), |ui| {
-            let mut which = usize::from(self.sketch);
-            if style::choose_in(ui, &mut which, &["Realistic", "Sketch"], 170.0) {
-                self.sketch = which == 1;
-                if self.sketch {
-                    let _ = self.ask.send(Ask::Stop);
-                    (self.asked, self.refining) = (None, None);
-                }
-                self.touch(false);
+            let mut which = self.looks_at();
+            if style::choose_in(ui, &mut which, views, wide) {
+                self.look_at(which);
             }
         });
+    }
+
+    /// Which of `VIEWS` it is.
+    pub(super) fn looks_at(&self) -> usize {
+        if self.sketch && self.pen.works() { SKETCH } else { usize::from(self.post.watercolor) }
+    }
+
+    /// The real picture, that picture painted, or the sketch (what's saved is then as it was before it).
+    pub(super) fn look_at(&mut self, which: usize) {
+        self.sketch = which == SKETCH && self.pen.works();
+        if self.sketch {
+            let _ = self.ask.send(Ask::Stop);
+            (self.asked, self.refining) = (None, None);
+        } else {
+            self.post.watercolor = which == 1;
+        }
+        self.touch(false);
+    }
+
+    /// The part of the picture that nothing floats over.
+    pub(super) fn clear(&self, space: egui::Rect) -> egui::Rect {
+        self.free.filter(|f| space.contains_rect(*f)).unwrap_or(space.shrink(14.0))
     }
 
     /// How many times taller than what will be saved the picture on the screen is.
@@ -172,9 +196,19 @@ impl App {
                 ui.painter().rect_filled(r, 0.0, dim);
             }
         }
+        let let_go = self.carry(ui, space);
         self.rendering(ui, space);
         self.saving_note(ui, space);
         if !self.saving() && self.reel.playing.is_none() {
+            if self.choosing() {
+                if self.naming.is_none() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    self.let_go();
+                }
+                if let Some(p) = self.clicked(&r, space) {
+                    let lens = Lens::of(&self.camera, space, self.taller(space));
+                    self.choose(&lens, p);
+                }
+            }
             let props = self.tab == 3 && self.click == Click::Look;
             if !(props && self.handle_props(ui, &r, space)) && !self.pull(ui, &r, space) {
                 self.look_around(ui, &r, frame);
@@ -182,7 +216,7 @@ impl App {
             // on the Materials page a click picks a surface to change; otherwise it's for the lights
             if self.click == Click::Focus {
                 self.pick_focus(ui, &r, space);
-            } else if self.tab == 2 {
+            } else if self.tab == 2 && self.click == Click::Look {
                 self.pick_material(ui, &r, space);
             } else if props {
                 self.show_picked_prop(ui, space);
@@ -199,12 +233,13 @@ impl App {
             let materials = self.tab == 2;
             let say = match self.click {
                 Click::Look if props => self.props_say(),
+                Click::Look if materials && self.mat_put.is_some() => "Click the surface it goes on",
                 Click::Look if materials && keys => "Bring a surface to the dot in the middle with the arrows, and press Enter to change it",
-                Click::Look if materials => "Click a surface to change what it's made of",
-                Click::Look if keys => "Arrows look around (shift: step aside), + and - walk, Enter picks the light in the middle",
+                Click::Look if materials => "Click anything to change it",
+                Click::Look if keys => "Arrows look around (shift: step aside), + and - walk, Enter picks what's in the middle",
                 _ if keys => "Bring the place to the dot in the middle with the arrows, and press Enter",
-                Click::Look if self.seen().is_some_and(|s| !s.fixtures.is_empty()) => "Drag to look around, scroll to walk, click a lamp to change it",
-                Click::Look => "Drag to look around, scroll to walk, right-drag to step sideways",
+                Click::Look if self.seen().is_some_and(|s| !s.fixtures.is_empty()) => "Drag to look around, scroll to walk, click anything to change it",
+                Click::Look => "Drag to look around, scroll to walk, click anything to change it",
                 Click::Lamp => "Click the lampshade to light up",
                 Click::Bulb => "Click what the bulb should hang over",
                 Click::Aim => "Click what it should shine on",
@@ -214,11 +249,32 @@ impl App {
             };
             let shown = ui.ctx().animate_bool_with_time(egui::Id::unique("how to look round"), !self.knows || keys || self.click != Click::Look || materials || props, 0.4);
             if shown > 0.0 {
+                // (over the switch between the timeline and the library, where there's no room beside it)
+                let low = if self.reel.on && self.clear(space).width() < 800.0 { 62.0 } else { 20.0 };
                 let words = ui.painter().layout_no_wrap(say.into(), egui::FontId::proportional(14.0), Color32::WHITE.gamma_multiply(shown));
-                let at = egui::Rect::from_center_size(egui::pos2(space.center().x, space.bottom() - 34.0), words.size() + egui::vec2(28.0, 16.0));
+                // (beside the card that says it was saved, and with room for the button)
+                let done = self.armed_for_click() && !self.shelf.carry;
+                let mut room = self.clear(space);
+                if self.note.is_some() && room.width() > 700.0 {
+                    room.max.x -= style::WIDE + 32.0 + 12.0;
+                }
+                let middle = room.center().x - if done { 39.0 } else { 0.0 };
+                let at = egui::Rect::from_center_size(egui::pos2(middle, room.bottom() - low), words.size() + egui::vec2(28.0, 16.0));
                 ui.painter().rect_filled(at, 4.0, style::NIGHT.gamma_multiply(0.92 * shown));
                 ui.painter().galley(at.min + egui::vec2(14.0, 8.0), words, Color32::WHITE);
+                // (putting down several goes on until it's enough)
+                if done {
+                    let done = egui::Rect::from_min_size(egui::pos2(at.right() + 8.0, at.center().y - 17.0), egui::vec2(70.0, 34.0));
+                    let r = ui.scope_builder(egui::UiBuilder::new().max_rect(done), |ui| style::says(style::button(ui, None, "Done", false, Some(70.0)), "Or press Esc")).inner;
+                    if r.clicked() {
+                        self.put_away();
+                        self.decal_click = None;
+                    }
+                }
             }
+        }
+        if let_go {
+            self.put_away();
         }
     }
 
@@ -236,7 +292,7 @@ impl App {
         let words = if hover { format!("Stop at {:.0}%", done * 100.0) } else { format!("Rendering {:.0}%", done * 100.0) };
         let text = ui.painter().layout_no_wrap(words.clone(), egui::FontId::proportional(14.0), Color32::WHITE.gamma_multiply(shown));
         let size = egui::vec2(text.size().x + 50.0, 34.0);
-        let at = egui::Rect::from_min_size(egui::pos2(space.max.x - 14.0 - size.x, space.min.y + 14.0), size);
+        let at = egui::Rect::from_min_size(self.clear(space).right_top() - egui::vec2(size.x, 0.0), size);
         self.rendering_at = Some(at);
         ui.painter().rect_filled(at, 17.0, style::NIGHT.gamma_multiply(if hover { shown } else { 0.85 * shown }));
         let spin = egui::Rect::from_center_size(egui::pos2(at.min.x + 20.0, at.center().y), egui::vec2(16.0, 16.0));
@@ -268,7 +324,7 @@ impl App {
         let words = "Your changes show properly when it's saved";
         let text = ui.painter().layout_no_wrap(words.into(), egui::FontId::proportional(14.0), Color32::WHITE.gamma_multiply(shown));
         let size = egui::vec2(text.size().x + 32.0, 34.0);
-        let at = egui::Rect::from_min_size(egui::pos2(space.max.x - 14.0 - size.x, space.min.y + 14.0), size);
+        let at = egui::Rect::from_min_size(self.clear(space).right_top() - egui::vec2(size.x, 0.0), size);
         ui.painter().rect_filled(at, 17.0, style::NIGHT.gamma_multiply(0.85 * shown));
         ui.painter().galley(egui::pos2(at.min.x + 16.0, at.center().y - text.size().y * 0.5), text, Color32::WHITE);
         let r = ui.interact(at, egui::Id::unique("changed while saving words"), Sense::hover());
@@ -296,7 +352,7 @@ impl App {
         let Some(since) = self.changed else { return };
         let playing = self.reel.playing.is_some();
         // while the camera goes about there's the sketch, and nothing to wait for
-        let about = self.pen.works() && (self.sketch || playing || self.moving && self.asked.as_ref() != Some(&camera));
+        let about = self.pen.works() && (self.sketch || playing || self.arranging() || self.moving && self.asked.as_ref() != Some(&camera));
         let settled = !playing && (!self.moving || since.elapsed() > STILL_FOR);
         if about && self.asked.take().is_some() {
             let _ = self.ask.send(Ask::Stop);

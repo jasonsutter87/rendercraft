@@ -2,7 +2,7 @@
 //! way the lights do — click a surface in the picture, or pick it here, then nudge a slider and watch the picture change.
 
 use crate::style::{self, button, hint, strong, WIDE};
-use crate::trace::{Coat, Decal, Kind, Mat, Group, GRAIN_TOP, MOST_DECALS, READY};
+use crate::trace::{Coat, Decal, Kind, Mat, Group, GRAIN_TOP, MOST_DECALS, READY, Ready};
 use eframe::egui::{self, Align, Color32, RichText};
 use glam::Vec3;
 use super::App;
@@ -48,7 +48,7 @@ impl App {
             None if !id.starts_with('#') => id.to_string(),
             None if m.kind == Kind::Glass => "Glass".into(),
             None if m.metal > 0.5 => "Metal".into(),
-            None => "Colour".into(),
+            None => "Color".into(),
         };
         let mut labels: Vec<String> = paints.iter().map(|(id, m)| label(id, m)).collect();
         // (several the same get a number, as lights do)
@@ -70,7 +70,7 @@ impl App {
     /// Over the picture, on the Materials page: the name of the surface under the pointer, and a click to pick it.
     pub(super) fn pick_material(&mut self, ui: &egui::Ui, r: &egui::Response, space: egui::Rect) {
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            (self.paint, self.decal_click) = (None, None);
+            (self.paint, self.decal_click, self.mat_put) = (None, None, None);
         }
         let lens = Lens::of(&self.camera, space, self.taller(space));
         if let Some(how) = self.decal_click.clone() {
@@ -100,18 +100,22 @@ impl App {
             return;
         }
         let at = |p: egui::Pos2| self.seen().and_then(|s| { let (from, d) = lens.ray_from(p); s.material_at(from, d) }.map(str::to_string));
-        if let Some(p) = r.hover_pos().filter(|_| !r.dragged()) {
+        if let Some(p) = self.over(r).filter(|_| !r.dragged()) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             // the name of what's under the pointer, in a little tag above it
-            if let Some(name) = at(p).and_then(|id| self.paint_label(&id)) {
+            let name = at(p).and_then(|id| self.paint_label(&id)).map(|n| self.mat_put.map_or(n.clone(), |m| format!("{} on {n}", m.name)));
+            if let Some(name) = name {
                 let words = ui.painter().layout_no_wrap(name, strong(13.0), Color32::WHITE);
                 let tag = egui::Rect::from_center_size(p - egui::vec2(0.0, 24.0), words.size() + egui::vec2(16.0, 8.0));
                 ui.painter().rect_filled(tag, 4.0, style::NIGHT);
                 ui.painter().galley(tag.min + egui::vec2(8.0, 4.0), words, Color32::WHITE);
             }
         }
-        if r.clicked() {
-            if let Some(id) = at(r.interact_pointer_pos().unwrap_or(space.center())) {
+        if let Some(p) = self.clicked(r, space) {
+            if let Some(id) = at(p) {
+                if let Some(m) = self.mat_put.take() {
+                    self.put_ready(&id, m);
+                }
                 (self.paint, self.mat_reveal) = (Some(id), true);
                 self.mat_find.clear();
             }
@@ -127,6 +131,9 @@ impl App {
     pub(super) fn materials_page(&mut self, ui: &mut egui::Ui) {
         ui.set_width(WIDE);
         ui.add_space(6.0);
+        if let Some(m) = self.mat_put {
+            hint(ui, &format!("Click the surface that's to be {}. Esc stops.", m.name.to_lowercase()));
+        }
         let all = self.all_paints();
         if all.is_empty() {
             hint(ui, "There's nothing here to change.");
@@ -295,7 +302,7 @@ impl App {
         // a colour of one's own
         let rgba = chip(swatch(&base, self.coats.get(&id))).to_srgba_unmultiplied();
         let mut srgb = [rgba[0], rgba[1], rgba[2]];
-        labelled(ui, "Colour", |ui| {
+        labelled(ui, "Color", |ui| {
             ui.color_edit_button_srgb(&mut srgb);
             if self.coats.get(&id).is_some_and(|c| c.color.is_some()) && button(ui, None, "Model's", false, None).clicked() {
                 self.change_coat(&id, |c| c.color = None);
@@ -310,7 +317,7 @@ impl App {
         // water takes over see-through, so only one of the two shows at a time
         let is_water = coat.ripple.is_some();
         let mut water = is_water;
-        if labelled(ui, "Water", |ui| style::says(style::switch(ui, &mut water, "Water"), "Makes it water — see-through, reflective and gently moving. The colour tints its depth.")).changed() {
+        if labelled(ui, "Water", |ui| style::says(style::switch(ui, &mut water, "Water"), "Makes it water — see-through, reflective and gently moving. The color tints its depth.")).changed() {
             self.change_coat(&id, |c| c.ripple = water.then_some(0.35));
         }
         if is_water {
@@ -326,9 +333,16 @@ impl App {
             }
         } else {
             let mut see_through = glass;
-            if labelled(ui, "See-through", |ui| style::says(style::switch(ui, &mut see_through, "See-through"), "Glass, like a window. The colour tints it — white is clearest.")).changed() {
+            if labelled(ui, "See-through", |ui| style::says(style::switch(ui, &mut see_through, "See-through"), "Glass, like a window. The color tints it — white is clearest.")).changed() {
                 let base_glass = base.kind == Kind::Glass;
                 self.change_coat(&id, |c| c.glass = (see_through != base_glass).then_some(see_through));
+            }
+            if see_through {
+                let shape = self.seen().is_some_and(|s| s.paint.iter().zip(&s.mats).any(|(p, m)| p.as_deref() == Some(&*id) && m.solid));
+                let mut solid = coat.solid.unwrap_or(shape);
+                if labelled(ui, "Solid glass", |ui| style::says(style::switch(ui, &mut solid, "Solid glass"), "Light bends in it, and the color deepens with how thick it is: a vase, a bottle. Off is a thin pane, like a window.")).changed() {
+                    self.change_coat(&id, |c| c.solid = (solid != shape).then_some(solid));
+                }
             }
         }
         ui.add_space(2.0);
@@ -348,7 +362,7 @@ impl App {
     /// A shelf of ready-made materials, by kind: a click puts one on the picked material, and the sliders below tweak it.
     fn ready_shelf(&mut self, ui: &mut egui::Ui, id: &str) {
         let mut chosen = None;
-        egui::CollapsingHeader::new(RichText::new("Ready-made").font(strong(13.0))).id_salt("ready-made").show(ui, |ui| {
+        egui::CollapsingHeader::new(RichText::new("Ready-made").font(strong(13.0))).id_salt("ready-made").show_unindented(ui, |ui| {
             for group in Group::ALL {
                 ui.label(RichText::new(group.name()).font(strong(12.0)));
                 ui.horizontal_wrapped(|ui| {
@@ -366,11 +380,15 @@ impl App {
             }
         });
         if let Some(r) = chosen {
-            // keep a name of their own; everything else is the ready-made one's
-            let name = self.coats.set.get(id).and_then(|c| c.name.clone());
-            self.change_coat(id, |c| *c = Coat { name, ..r.coat() });
+            self.put_ready(id, r);
         }
         ui.add_space(4.0);
+    }
+
+    /// Puts a ready-made material on one of the model's. It keeps a name of their own; everything else is the ready-made one's.
+    fn put_ready(&mut self, id: &str, r: &Ready) {
+        let name = self.coats.set.get(id).and_then(|c| c.name.clone());
+        self.change_coat(id, |c| *c = Coat { name, ..r.coat() });
     }
 
     /// The name shown for a material, if it's one there is.

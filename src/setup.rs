@@ -33,6 +33,9 @@ pub struct Setup {
     /// the sky drawn here, with its weather, even though the model brought its own picture of one
     #[serde(default)]
     pub drawn_sky: bool,
+    /// a photographed sky that was picked here, in place of both
+    #[serde(default)]
+    pub sky: Option<crate::skies::Sky>,
     /// where the model is on Earth, if that's known, and when: for the real sun (#841)
     #[serde(default)]
     pub place: Place,
@@ -52,6 +55,9 @@ impl Setup {
         l.sun_size += w.grey * 7.0;
         l.sky *= 1.0 + 0.8 * w.grey;
         l.map = !self.drawn_sky;
+        if let Some(s) = &self.sky {
+            s.over(&mut l);
+        }
         l.behind = !self.post.backdrop.is_sky();
         l
     }
@@ -73,6 +79,14 @@ pub fn place() -> Option<PathBuf> {
         var("XDG_DATA_HOME").or_else(|| Some(var("HOME")?.join(".local/share")))?
     };
     Some(at.join("RenderCraft"))
+}
+
+/// The same, for what must not be left there by a test: those have a place of their own.
+pub fn own_place() -> Option<PathBuf> {
+    if cfg!(test) {
+        return Some(std::env::temp_dir().join(format!("rendercraft-tests-{}", std::process::id())));
+    }
+    place()
 }
 
 /// The file for a model's setup.
@@ -107,7 +121,8 @@ impl Sane for Setup {
     fn sane(&self) -> bool {
         let dial = |d: &Dial| usual(d.kelvin) && d.stops.abs() <= 16.0 && d.beam.is_none_or(usual) && [d.colour, d.aim].into_iter().flatten().all(|v| v.to_array().into_iter().all(usual)) && d.profile.as_ref().is_none_or(crate::trace::profile_sane);
         let group = |g: &crate::trace::LightGroup| g.name.chars().count() <= 200 && usual(g.kelvin) && g.stops.abs() <= 16.0 && g.colour.is_none_or(|c| c.to_array().into_iter().all(|v| usual(v) && v >= 0.0));
-        let decal = |d: &crate::trace::Decal| [d.at, d.facing].iter().all(|v| v.to_array().into_iter().all(usual)) && d.width > 0.0 && usual(d.width) && usual(d.turn);
+        // (a picture on another computer isn't even looked for: on Windows that says who you are)
+        let decal = |d: &crate::trace::Decal| crate::safe::here(&d.picture).is_ok() && [d.at, d.facing].iter().all(|v| v.to_array().into_iter().all(usual)) && d.width > 0.0 && usual(d.width) && usual(d.turn);
         let own = |o: &Own| dial(&o.dial) && usual(o.radius) && std::iter::once(o.at).chain(o.panel.into_iter().flatten()).all(|v| v.to_array().into_iter().all(usual));
         [self.sun[0], self.sun[1], self.brighter, self.haze].into_iter().all(usual)
             && self.dials.set.len().max(self.names.len()) <= MOST_LISTED
@@ -116,6 +131,7 @@ impl Sane for Setup {
             && self.post.sane()
             && self.weather.sane()
             && self.place.sane()
+            && self.sky.as_ref().is_none_or(crate::skies::Sky::sane)
             && self.dials.set.values().all(dial)
             && self.dials.own.iter().all(own)
             && self.coats.set.values().all(|c| c.sane())
@@ -155,7 +171,7 @@ mod tests {
         let coat = Coat { name: Some("Oak".into()), rough: Some(0.2), glass: Some(true), color: Some(Vec3::new(0.3, 0.2, 0.1)), ..Default::default() };
         let post = Post { warmth: 0.4, contrast: -0.2, bloom: 0.3, ..Default::default() };
         let weather = Weather { clouds: 0.7, grey: 0.3 };
-        let s = Setup { sun: [250.0, -14.0], brighter: 0.5, haze: 35.0, lamps: true, dials: Dials { set: [(u64::MAX, dial)].into(), own, groups: vec![crate::trace::LightGroup { name: "Ceiling".into(), stops: -1.0, ..Default::default() }] }, names: [(7, "By the door".into())].into(), coats: Coats { set: [("walnut".into(), coat)].into(), decals: vec![crate::trace::Decal::new("sign.png".into(), Vec3::ONE, Vec3::Y)], props: Props { set: vec![Prop { turn: 90.0, walk: vec![Vec3::X], pace: 2.0, ..Prop::new("person-man", Vec3::ONE) }], lawns: vec![Lawn::new(Vec3::ZERO, Vec3::ONE)], breeze: 0.5, now: None } }, post, weather, drawn_sky: true, place: Place { own: Some(Spot { lat: -23.5, lon: -46.6, north: 15.0 }), file: None, real: true, date: Some(Date { year: 2026, month: 6, day: 21 }), hours: 16.5 } };
+        let s = Setup { sun: [250.0, -14.0], brighter: 0.5, haze: 35.0, lamps: true, dials: Dials { set: [(u64::MAX, dial)].into(), own, groups: vec![crate::trace::LightGroup { name: "Ceiling".into(), stops: -1.0, ..Default::default() }] }, names: [(7, "By the door".into())].into(), coats: Coats { set: [("walnut".into(), coat)].into(), decals: vec![crate::trace::Decal::new("sign.png".into(), Vec3::ONE, Vec3::Y)], props: Props { set: vec![Prop { turn: 90.0, walk: vec![Vec3::X], pace: 2.0, ..Prop::new("person-man", Vec3::ONE) }], lawns: vec![Lawn::new(Vec3::ZERO, Vec3::ONE)], lands: vec![crate::land::Land::new(crate::land::Form::Map("h.png".into()), Vec3::ONE)], rows: vec![crate::rows::Row { path: vec![Vec3::X, Vec3::Y], ..crate::rows::Row::new(&["tree-pine"]) }], covers: vec![crate::cover::Cover::new(Vec3::ONE, crate::cover::Mix::Meadow)], breeze: 0.5, now: None } }, post, weather, drawn_sky: true, sky: Some(crate::skies::Sky { turn: 40.0, behind: 0.5, ..crate::skies::Sky::new(crate::skies::said("golden")) }), place: Place { own: Some(Spot { lat: -23.5, lon: -46.6, north: 15.0 }), file: None, real: true, date: Some(Date { year: 2026, month: 6, day: 21 }), hours: 16.5 } };
         let at = std::env::temp_dir().join(format!("rendercraft-setup-{}", std::process::id())).join("a.json");
         assert!(read::<Setup>(&at).is_none());
         write(&at, &s).unwrap();

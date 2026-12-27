@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use std::io::{BufRead, Read, Write};
 
 const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
-const ABOUT: &str = "RenderCraft draws realistic pictures and films of 3D models (.sketchcraft, .skp, .fbx, .obj). Start with open_model: it says which views and lights there are (scene_info says more: its materials, which render_picture can change). Then render_picture, with few samples until it looks right. Lengths are metres, z is up, y is north. make_film comes back at once and works on; ask film_status how far it is. A minute of film can take hours. plugins and run_plugin list and run the user's installed plugins.";
+const ABOUT: &str = "RenderCraft draws realistic pictures and films of 3D models (.sketchcraft, .skp, .fbx, .obj, .glb, .gltf, .dxf) and of scenes saved from them (.rendercraft). Start with open_model: it says which views and lights there are (scene_info says more: its materials, which render_picture can change). Then render_picture, with few samples until it looks right. Lengths are meters, z is up, y is north. make_film comes back at once and works on; ask film_status how far it is. A minute of film can take hours. plugins and run_plugin list and run the user's installed plugins. To work in the window the user has open, use window_scene, change_window and see_window.";
 
 fn wrong(id: Value, code: i32, what: &str) -> Option<Value> {
     Some(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": what } }))
@@ -15,11 +15,13 @@ fn wrong(id: Value, code: i32, what: &str) -> Option<Value> {
 
 pub struct Server {
     session: Session,
+    /// the open window, once it has been asked for something
+    window: std::cell::RefCell<Option<crate::link::Guest>>,
 }
 
 impl Server {
     fn new() -> Server {
-        Server { session: Session::new() }
+        Server { session: Session::new(), window: Default::default() }
     }
 
     #[cfg(test)]
@@ -29,7 +31,7 @@ impl Server {
 
     fn call(&self, name: &str, args: Value) -> Result<Vec<Value>> {
         match name {
-            "open_model" | "scene_info" | "plugins" | "run_plugin" | "render_picture" | "make_film" | "make_walkthrough" | "film_status" | "stop_film" => {
+            "open_model" | "scene_info" | "plugins" | "run_plugin" | "render_picture" | "save_scene" | "make_film" | "make_walkthrough" | "film_status" | "stop_film" => {
                 let mut args = args;
                 if name == "render_picture" {
                     // (an assistant is shown the picture, unless it says not)
@@ -49,8 +51,33 @@ impl Server {
                     _ => vec![text(&status(said)?)],
                 })
             }
+            "window_scene" | "change_window" | "see_window" => self.in_window(name, &args),
             "run" => self.run(args),
             _ => bail!("there is no tool called {name}"),
+        }
+    }
+
+    /// Asks the open window, if the person lets an assistant in.
+    fn in_window(&self, name: &str, args: &Value) -> Result<Vec<Value>> {
+        let mut to = self.window.borrow_mut();
+        if to.is_none() {
+            *to = Some(crate::link::Guest::knock()?);
+        }
+        let Some(guest) = to.as_mut() else { bail!("there is no window") };
+        let mut said = match guest.ask(name, args) {
+            Ok(said) => said,
+            Err(e) => {
+                // (it isn't knocked again by itself: the person may just have stopped it)
+                *to = None;
+                return Err(e);
+            }
+        };
+        if let Some(e) = said["error"].as_str() {
+            bail!("{e}");
+        }
+        match said["content"].take() {
+            Value::Array(all) => Ok(all),
+            _ => bail!("the window gave no answer"),
         }
     }
 
@@ -109,6 +136,7 @@ fn text(t: &str) -> Value {
 
 fn tools() -> Value {
     let mut all: Vec<Value> = commands::catalog().as_array().cloned().unwrap_or_default().into_iter().filter(|t| !["wait_film", "commands"].contains(&t["name"].as_str().unwrap_or_default())).collect();
+    all.extend(commands::window_tools().as_array().cloned().unwrap_or_default());
     all.push(json!({
         "name": "run",
         "description": "Does a list of commands in order, and stops at the first that goes wrong, saying which. Each command is an object with its name in cmd, like the tools' (open_model, render_picture, make_film, film_status, stop_film) with the same arguments; {\"cmd\": \"commands\"} lists them all. Pictures come back only if a command says image: true.",
@@ -183,7 +211,7 @@ mod tests {
         assert!(ask(&s, "ping", json!({}))["result"] == json!({}));
         let list = ask(&s, "tools/list", json!({}));
         let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(names, ["open_model", "scene_info", "render_picture", "make_film", "make_walkthrough", "film_status", "stop_film", "plugins", "run_plugin", "run"]);
+        assert_eq!(names, ["open_model", "scene_info", "render_picture", "save_scene", "make_film", "make_walkthrough", "film_status", "stop_film", "plugins", "run_plugin", "window_scene", "change_window", "see_window", "run"]);
         assert!(call(&s, "nothing", json!({})).0 && !call(&s, "film_status", json!({})).0);
         assert_eq!([base64(b"M"), base64(b"Ma"), base64(b"Man")], ["TQ==", "TWE=", "TWFu"]);
     }
@@ -206,7 +234,7 @@ mod tests {
         assert!((4.0..20.0).contains(&wide), "{about}");
         let small = json!({ "model": room, "size": [160, 90], "samples": 4, "time": "night" });
         let with = |more: Value| Value::Object(small.as_object().unwrap().clone().into_iter().chain(more.as_object().unwrap().clone()).collect());
-        let (bad, said) = call(&s, "render_picture", with(json!({ "save_to": at("a.png"), "lights": [{ "name": "table lamp", "on": false }], "add_lights": [{ "kind": "panel", "at": [3.2, 4.2, 1.5], "aim": [3.2, 0.0, 1.5], "colour": "#2050ff" }, { "kind": "spotlight", "at": [2.4, 2.5, 2.3] }] })));
+        let (bad, said) = call(&s, "render_picture", with(json!({ "save_to": at("a.png"), "lights": [{ "name": "table lamp", "on": false }], "add_lights": [{ "kind": "panel", "at": [3.2, 4.2, 1.5], "aim": [3.2, 0.0, 1.5], "color": "#2050ff" }, { "kind": "spotlight", "at": [2.4, 2.5, 2.3] }] })));
         assert!(!bad && said[1]["mimeType"] == "image/jpeg" && said[1]["data"].as_str().unwrap().starts_with("/9j/"), "{:?}", said[0]);
         assert_eq!(image::open(at("a.png")).unwrap().width(), 160);
         // what's wrong is said so that it can be put right

@@ -15,7 +15,9 @@ pub struct Mine {
 
 impl Sane for Mine {
     fn sane(&self) -> bool {
-        let camera = |c: &Camera| c.eye.to_array().into_iter().chain(c.target.to_array()).chain([c.fov, c.lens]).chain(c.focus).all(usual);
+        let camera = |c: &Camera| c.eye.to_array().into_iter().chain(c.target.to_array()).chain([c.fov, c.lens]).chain(c.focus).all(usual)
+            && (0.1..=179.0).contains(&c.fov)
+            && c.cut.is_none_or(|k| k.toward.is_normalized() && usual(k.at));
         self.list.len() <= MOST_LISTED && self.list.iter().all(|(n, c)| !n.trim().is_empty() && n.chars().count() <= LONGEST && camera(c))
     }
 }
@@ -89,6 +91,10 @@ mod tests {
         assert!(setup::read::<Mine>(&at_).is_none());
         std::fs::write(&at_, r#"{"list":[["Hall",{"eye":[0,0,1e30],"target":[0,1,0],"fov":45.0,"lens":0.0,"focus":null}]]}"#).unwrap();
         assert!(setup::read::<Mine>(&at_).is_none());
+        for odd in [r#""fov":0.0"#, r#""fov":-45.0"#, r#""fov":1e6"#, r#""fov":45.0,"cut":{"toward":[0,0,0],"at":1}"#, r#""fov":45.0,"cut":{"toward":[0,0,1],"at":1e30}"#] {
+            std::fs::write(&at_, format!(r#"{{"list":[["Hall",{{"eye":[0,0,0],"target":[0,1,0],{odd},"lens":0.0,"focus":null}}]]}}"#)).unwrap();
+            assert!(setup::read::<Mine>(&at_).is_none(), "{odd}");
+        }
         std::fs::remove_file(at_).unwrap();
     }
 }

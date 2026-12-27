@@ -4,9 +4,13 @@
 
 use crate::film::{self, Film, MOVES};
 use crate::props::{Lawn, Prop, Props, SIZES};
+use crate::cover::{Cover, Mix};
+use crate::land::{Form, Land};
+use crate::rows::Row;
 use crate::setup::Setup;
 use crate::studio::{self, Stage, Take};
-use crate::trace::{Camera, Card, Coat, Dial, Dials, Own, Scene, MOST_OWN, READY};
+use crate::trace::{Camera, Card, Coat, Dial, Own, Scene, MOST_OWN, READY};
+use crate::scene_file::{self, Scene as Kept};
 use crate::{output, place, safe, sun, views, window};
 use anyhow::{bail, ensure, Context, Result};
 use glam::Vec3;
@@ -42,6 +46,8 @@ struct LightArg {
     on: Option<bool>,
     brightness: Option<f32>,
     kelvin: Option<f32>,
+    // (it was spelled "colour" up to 0.3.2)
+    #[serde(rename = "color", alias = "colour")]
     colour: Option<String>,
     beam: Option<f32>,
     aim: Option<[f32; 3]>,
@@ -66,11 +72,14 @@ struct MaterialArg {
     name: String,
     /// a ready-made one from the shelf (`scene_info` lists them), as a start that the rest changes
     ready: Option<String>,
+    // (it was spelled "colour" up to 0.3.2)
+    #[serde(rename = "color", alias = "colour")]
     colour: Option<String>,
     /// matte (1) to glossy (0)
     rough: Option<f32>,
     metal: Option<f32>,
     glass: Option<bool>,
+    solid: Option<bool>,
     glow: Option<f32>,
     ripple: Option<f32>,
     caustics: Option<f32>,
@@ -93,10 +102,11 @@ impl MaterialArg {
         c.rough = self.rough.map(|v| v.clamp(0.0, 1.0)).or(c.rough);
         c.metal = self.metal.map(|v| v.clamp(0.0, 1.0)).or(c.metal);
         c.glass = self.glass.or(c.glass);
+        c.solid = self.solid.or(c.solid);
         c.glow = self.glow.map(|v| v.clamp(0.0, 1e4)).or(c.glow);
         c.ripple = self.ripple.map(|v| v.clamp(0.0, 1.0)).or(c.ripple);
         c.caustics = self.caustics.map(|v| v.clamp(0.0, 2.0)).or(c.caustics);
-        ensure!(!c.bare() && c.sane(), "the material \"{}\" has to say what it becomes: ready, or colour, rough, metal, glass, glow, ripple or caustics", self.name);
+        ensure!(!c.bare() && c.sane(), "the material \"{}\" has to say what it becomes: ready, or color, rough, metal, glass, solid, glow, ripple or caustics", self.name);
         Ok(c)
     }
 }
@@ -114,7 +124,12 @@ fn surface_near(s: &Scene, at: Vec3) -> Option<(Vec3, Vec3)> {
 #[derive(Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 struct PropArg {
+    #[serde(default)]
     kind: String,
+    /// or a model file, what its numbers are in, and which of its ways is up
+    file: Option<PathBuf>,
+    units: Option<String>,
+    up: Option<String>,
     at: [f32; 3],
     turn: Option<f32>,
     scale: Option<f32>,
@@ -134,6 +149,152 @@ struct GrassArg {
     plants: Option<f32>,
 }
 
+/// Grass or planting over a surface of the model: the one at a place.
+#[derive(Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+struct CoverArg {
+    at: [f32; 3],
+    #[serde(default)]
+    mix: Mix,
+    thick: Option<f32>,
+    tall: Option<f32>,
+    #[serde(default)]
+    seed: u32,
+}
+
+/// A hill or a mountain.
+#[derive(Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+struct LandArg {
+    form: String,
+    file: Option<PathBuf>,
+    at: [f32; 3],
+    turn: Option<f32>,
+    wide: Option<f32>,
+    tall: Option<f32>,
+    soft: Option<f32>,
+    #[serde(default)]
+    earth: bool,
+    #[serde(default)]
+    seed: u32,
+}
+
+fn lands(all: &[LandArg]) -> Result<Vec<Land>> {
+    use crate::land::{HEIGHTS, MOST_LANDS, WIDTHS};
+    ensure!(all.len() <= MOST_LANDS, "not more than {MOST_LANDS} hills");
+    all.iter().map(|l| {
+        ensure!(l.at.iter().chain([&l.turn, &l.wide, &l.tall, &l.soft].into_iter().flatten()).all(|v| v.is_finite()), "a hill's numbers have to be numbers");
+        let form = match (l.form.as_str(), &l.file) {
+            ("map", Some(f)) => Form::Map(f.clone()),
+            ("map", None) => bail!("a height map needs its \"file\""),
+            (_, Some(_)) => bail!("only the form \"map\" has a \"file\""),
+            (id, None) => Form::MADE.into_iter().find(|f| f.id() == id).with_context(|| format!("there's no hill called \"{id}\"; there is: {}, map", names(Form::MADE.iter().map(Form::id))))?,
+        };
+        form.check()?;
+        let usual = Land::new(form, l.at.into());
+        let of = |v: Option<f32>, usual: f32, most: std::ops::RangeInclusive<f32>| v.unwrap_or(usual).clamp(*most.start(), *most.end());
+        let land = Land { turn: l.turn.unwrap_or(0.0).rem_euclid(360.0), wide: of(l.wide, usual.wide, WIDTHS), tall: of(l.tall, usual.tall, HEIGHTS), soft: of(l.soft, usual.soft, 0.0..=1.0), earth: l.earth, seed: l.seed, ..usual };
+        ensure!(land.sane(), "a hill is too far away");
+        Ok(land)
+    }).collect()
+}
+
+/// All that's placed, on the hills if there are any.
+/// (`there`: the hills a scene has already.)
+fn placed(s: &Scene, a: &LightArgs, there: &[Land]) -> Result<Props> {
+    let mut all = Props { covers: covers(&a.cover)?, rows: rows(&a.rows)?, lands: lands(&a.terrain)?, ..props(&a.props, &a.grass, a.breeze.unwrap_or(0.0))? };
+    all.follow(s, &[]);
+    let hills = crate::land::copies(&[there, &all.lands].concat());
+    if let Some(c) = all.covers.iter().find(|c| !c.fits(s, &hills)) {
+        bail!("there is no surface of the model at {:?} (within 25 cm) that can be covered: it has to face up, and not be too steep", c.at.to_array());
+    }
+    Ok(all)
+}
+
+/// Plants along a path.
+#[derive(Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+struct RowArg {
+    path: Vec<[f32; 3]>,
+    kinds: Vec<String>,
+    spacing: Option<f32>,
+    uneven: Option<f32>,
+    aside: Option<f32>,
+    turned: Option<f32>,
+    size: Option<f32>,
+    sizes: Option<f32>,
+    #[serde(default)]
+    seed: u32,
+}
+
+fn rows(all: &[RowArg]) -> Result<Vec<Row>> {
+    use crate::rows::{grows, ASIDE, MOST_PLACES, MOST_ROWS, SPACINGS};
+    ensure!(all.len() <= MOST_ROWS, "not more than {MOST_ROWS} rows of plants");
+    all.iter().map(|r| {
+        ensure!(r.path.iter().flatten().chain([&r.spacing, &r.uneven, &r.aside, &r.turned, &r.size, &r.sizes].into_iter().flatten()).all(|v| v.is_finite()), "a row's numbers have to be numbers");
+        ensure!((2..=MOST_PLACES).contains(&r.path.len()), "a row's path has 2 to {MOST_PLACES} places");
+        let plants = || names(crate::shapes::LIBRARY.iter().map(|e| e.id).filter(|k| grows(k)));
+        ensure!(!r.kinds.is_empty(), "a row has to say its kinds; there is: {}", plants());
+        if let Some(k) = r.kinds.iter().find(|k| !grows(k)) {
+            bail!("\"{k}\" can't be planted in a row; these can: {}", plants());
+        }
+        let usual = Row::new(&[]);
+        let of = |v: Option<f32>, usual: f32, most: std::ops::RangeInclusive<f32>| v.unwrap_or(usual).clamp(*most.start(), *most.end());
+        let row = Row { path: r.path.iter().map(|p| Vec3::from(*p)).collect(), kinds: r.kinds.clone(), spacing: of(r.spacing, usual.spacing, SPACINGS), uneven: of(r.uneven, usual.uneven, 0.0..=1.0), aside: of(r.aside, usual.aside, ASIDE), turned: of(r.turned, usual.turned, 0.0..=1.0), size: of(r.size, usual.size, SIZES), sizes: of(r.sizes, usual.sizes, 0.0..=1.0), seed: r.seed, hidden: false };
+        ensure!(row.sane(), "a row of plants is too far away");
+        Ok(row)
+    }).collect()
+}
+
+fn covers(all: &[CoverArg]) -> Result<Vec<Cover>> {
+    ensure!(all.len() <= crate::cover::MOST_COVERS, "not more than {} surfaces can be covered", crate::cover::MOST_COVERS);
+    all.iter().map(|c| {
+        ensure!(c.at.iter().chain(&c.thick).chain(&c.tall).all(|v| v.is_finite()), "a cover's numbers have to be numbers");
+        let cover = Cover { thick: c.thick.unwrap_or(1.0).clamp(0.0, 1.0), tall: c.tall.unwrap_or(1.0).clamp(0.1, 10.0), seed: c.seed, ..Cover::new(c.at.into(), c.mix) };
+        ensure!(cover.sane(), "a cover is too far away");
+        Ok(cover)
+    }).collect()
+}
+
+/// Which thing it is: one of the library, one of the person's own by its name, or a model file, which is read and kept for next time.
+fn kind_of(p: &PropArg) -> Result<String> {
+    use crate::own::{self, Which, UNITS, UPS};
+    let Some(from) = &p.file else {
+        ensure!(p.units.is_none() && p.up.is_none(), "units and up are for a prop from a \"file\"");
+        if crate::shapes::LIBRARY.iter().any(|e| e.id == p.kind) || own::name(&p.kind).is_some() {
+            return Ok(p.kind.clone());
+        }
+        let own = own::list();
+        let there = crate::shapes::LIBRARY.iter().map(|e| e.id).chain(own.iter().map(|e| e.name.as_str()));
+        return own.iter().find(|e| e.name.eq_ignore_ascii_case(&p.kind)).map(|e| e.kind.clone()).with_context(|| format!("there is no prop called \"{}\"; there is: {}", p.kind, names(there)));
+    };
+    ensure!(p.kind.is_empty(), "a prop has a \"kind\" or a \"file\", not both");
+    safe::here(from)?;
+    // (read once, however often it's placed)
+    type Read = (PathBuf, Option<std::time::SystemTime>);
+    static READ: Mutex<Vec<(Read, String)>> = Mutex::new(vec![]);
+    let key = (from.canonicalize().with_context(|| format!("there is no {}", from.display()))?, std::fs::metadata(from).and_then(|m| m.modified()).ok());
+    let known = held(&READ).iter().find(|r| r.0 == key).map(|r| r.1.clone());
+    let hash = match known {
+        Some(h) => h,
+        None => {
+            let h = own::bring(from).with_context(|| format!("{} can't be placed", from.display()))?;
+            let mut all = held(&READ);
+            all.truncate(100);
+            all.push((key, h.clone()));
+            h
+        }
+    };
+    let up = p.up.as_deref().map_or(Some(0), |u| UPS.iter().position(|x| x.eq_ignore_ascii_case(u))).with_context(|| format!("up is which way is up in the file: {}", UPS.join(", ")))? as u8;
+    let unit = match &p.units {
+        Some(u) => UNITS.iter().position(|x| x.0.eq_ignore_ascii_case(u)).with_context(|| format!("units is {}", names(UNITS.iter().map(|u| u.0))))? as u8,
+        None => own::guess(own::look(&hash, up)?.0),
+    };
+    let kind = Which { hash, up, unit }.kind();
+    own::named(&kind, &from.file_stem().unwrap_or_default().to_string_lossy());
+    Ok(kind)
+}
+
 fn props(set: &[PropArg], grass: &[GrassArg], breeze: f32) -> Result<Props> {
     ensure!(breeze.is_finite(), "breeze has to be a number");
     ensure!(set.len() <= crate::props::MOST_PROPS, "not more than {} props", crate::props::MOST_PROPS);
@@ -141,12 +302,12 @@ fn props(set: &[PropArg], grass: &[GrassArg], breeze: f32) -> Result<Props> {
     let mut out = Props { breeze: breeze.clamp(0.0, 1.0), ..Default::default() };
     for p in set {
         ensure!(p.at.iter().chain(&p.turn).chain(&p.scale).chain(&p.pace).chain(p.walk.iter().flatten()).all(|v| v.is_finite()), "a prop's numbers have to be numbers");
-        ensure!(crate::shapes::LIBRARY.iter().any(|e| e.id == p.kind), "there is no prop called \"{}\"; there is: {}", p.kind, names(crate::shapes::LIBRARY.iter().map(|e| e.id)));
+        let kind = kind_of(p)?;
         let walk: Vec<Vec3> = p.walk.iter().map(|w| Vec3::from(*w)).collect();
         ensure!(walk.len() <= crate::props::MOST_STEPS, "not more than {} places to walk to", crate::props::MOST_STEPS);
-        ensure!(walk.is_empty() || Prop::new(&p.kind, Vec3::ZERO).can_walk(), "\"{}\" can't walk; these can: {}", p.kind, names(crate::shapes::LIBRARY.iter().filter(|e| e.walks).map(|e| e.id)));
+        ensure!(walk.is_empty() || Prop::new(&kind, Vec3::ZERO).can_walk(), "\"{}\" can't walk; these can: {}", p.kind, names(crate::shapes::LIBRARY.iter().filter(|e| e.walks).map(|e| e.id)));
         let pace = p.pace.unwrap_or(1.3).clamp(*crate::props::PACES.start(), *crate::props::PACES.end());
-        out.set.push(Prop { walk, pace, turn: p.turn.unwrap_or(0.0).rem_euclid(360.0), scale: p.scale.unwrap_or(1.0).clamp(*SIZES.start(), *SIZES.end()), ..Prop::new(&p.kind, p.at.into()) });
+        out.set.push(Prop { walk, pace, turn: p.turn.unwrap_or(0.0).rem_euclid(360.0), scale: p.scale.unwrap_or(1.0).clamp(*SIZES.start(), *SIZES.end()), ..Prop::new(&kind, p.at.into()) });
     }
     for g in grass {
         ensure!(g.from.iter().chain(&g.to).chain(&g.thick).chain(&g.tall).chain(&g.plants).all(|v| v.is_finite()), "the grass's numbers have to be numbers");
@@ -164,6 +325,8 @@ struct GroupArg {
     on: Option<bool>,
     brightness: Option<f32>,
     kelvin: Option<f32>,
+    // (it was spelled "colour" up to 0.3.2)
+    #[serde(rename = "color", alias = "colour")]
     colour: Option<String>,
 }
 
@@ -189,6 +352,8 @@ struct AddArg {
     on: Option<bool>,
     brightness: Option<f32>,
     kelvin: Option<f32>,
+    // (it was spelled "colour" up to 0.3.2)
+    #[serde(rename = "color", alias = "colour")]
     colour: Option<String>,
     beam: Option<f32>,
     profile: Option<String>,
@@ -206,9 +371,14 @@ enum Time {
 #[serde(default)]
 struct LightArgs {
     time: Option<Time>,
+    /// a photographed sky in place of the sun: a ready-made one's name, or a .hdr file
+    sky: Option<String>,
+    sky_turn: f32,
+    sky_light: Option<f32>,
+    sky_behind: Option<f32>,
     sun: Option<[f32; 2]>,
-    brighter: f32,
-    haze: f32,
+    brighter: Option<f32>,
+    haze: Option<f32>,
     lamps: Option<bool>,
     lights: Vec<LightArg>,
     add_lights: Vec<AddArg>,
@@ -217,12 +387,17 @@ struct LightArgs {
     /// surfaces made another material, by the names `scene_info` gives (a film takes them from the top, not from light_points)
     materials: Vec<MaterialArg>,
     props: Vec<PropArg>,
+    cover: Vec<CoverArg>,
+    rows: Vec<RowArg>,
+    terrain: Vec<LandArg>,
     grass: Vec<GrassArg>,
-    breeze: f32,
+    breeze: Option<f32>,
     /// what's behind the model where the sky would be: "sky", "clear", "#rrggbb" or a picture's file
     backdrop: Option<String>,
     /// a saved picture has its passes saved beside it
     passes: bool,
+    /// as if it were painted
+    watercolor: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -325,10 +500,16 @@ fn seen<'a>(stage: &'a Stage, c: &Camera, ceiling: bool) -> &'a Scene {
     stage.seen(c, ceiling).0
 }
 
-fn camera(stage: &Stage, mine: &[(String, Camera)], a: &CameraArgs) -> Result<Camera> {
+fn camera(stage: &Stage, mine: &[(String, Camera)], scene: Option<&Kept>, a: &CameraArgs) -> Result<Camera> {
+    camera_in(&stage.views, mine, scene.and_then(|s| s.camera.as_ref()), a)
+}
+
+/// `from`: where it's looked at from if no view is said.
+fn camera_in(views: &[(String, Camera)], mine: &[(String, Camera)], from: Option<&Camera>, a: &CameraArgs) -> Result<Camera> {
     let mut c = match &a.view {
-        Some(v) => views::find(&stage.views, mine, v).with_context(|| format!("there is no view called \"{v}\"; there is: {}", names(stage.views.iter().chain(mine).map(|v| v.0.as_str()))))?.clone(),
-        None => stage.views[0].1.clone(),
+        Some(v) => views::find(views, mine, v).with_context(|| format!("there is no view called \"{v}\"; there is: {}", names(views.iter().chain(mine).map(|v| v.0.as_str()))))?.clone(),
+        // (a scene is looked at from where it was saved)
+        None => from.unwrap_or_else(|| &views[0].1).clone(),
     };
     ensure!(a.eye.iter().chain(&a.target).flatten().all(|v| v.is_finite()), "a place has to be three numbers");
     c.eye = a.eye.map_or(c.eye, Vec3::from);
@@ -336,11 +517,11 @@ fn camera(stage: &Stage, mine: &[(String, Camera)], a: &CameraArgs) -> Result<Ca
     c.fov = a.fov.unwrap_or(c.fov).clamp(5.0, 120.0);
     c.shape = a.shape.unwrap_or(c.shape);
     if let Some(h) = a.cut_above {
-        ensure!(h.is_finite(), "cut_above is a height in metres");
+        ensure!(h.is_finite(), "cut_above is a height in meters");
         c.cut = Some(crate::trace::Cut { toward: Vec3::Z, at: h });
     }
     ensure!(c.eye.distance(c.target) > 1e-3, "the camera is where it's looking: eye and target have to differ");
-    ensure!(a.focus.is_none_or(|f| f.is_finite() && f > 0.0), "focus is how far from the camera is sharp, in metres, more than 0");
+    ensure!(a.focus.is_none_or(|f| f.is_finite() && f > 0.0), "focus is how far from the camera is sharp, in meters, more than 0");
     ensure!(a.blur.is_none_or(f32::is_finite), "blur is a number from 0 to 100");
     // (the blur a view was saved with is kept, as how much of it there is, wherever what's sharp is moved to)
     let blur = a.blur.map_or_else(|| c.blur(), |b| b.clamp(0.0, 100.0) / 100.0);
@@ -368,7 +549,7 @@ fn names<'a>(of: impl Iterator<Item = &'a str>) -> String {
 
 fn colour(text: &str) -> Result<Vec3> {
     let hex = text.trim_start_matches('#');
-    let n = u32::from_str_radix(hex, 16).ok().filter(|_| hex.len() == 6).with_context(|| format!("a colour is like #ff8800, not \"{text}\""))?;
+    let n = u32::from_str_radix(hex, 16).ok().filter(|_| hex.len() == 6).with_context(|| format!("a color is like #ff8800, not \"{text}\""))?;
     Ok(window::linear([(n >> 16) as u8, (n >> 8) as u8, n as u8]))
 }
 
@@ -397,10 +578,13 @@ impl LightArg {
 }
 
 /// A light's shape by its name, or read from an IES file.
-fn profile(said: &str) -> Result<crate::trace::Profile> {
-    use crate::trace::Profile;
+fn built_in(said: &str) -> Option<crate::trace::Profile> {
     let plain = said.to_ascii_lowercase().replace([' ', '-'], "_");
-    if let Some(p) = Profile::BUILT_IN.into_iter().find(|p| serde_json::to_value(p).ok().and_then(|v| v.as_str().map(str::to_string)) == Some(plain.clone())) {
+    crate::trace::Profile::BUILT_IN.into_iter().find(|p| serde_json::to_value(p).ok().and_then(|v| v.as_str().map(str::to_string)) == Some(plain.clone()))
+}
+
+fn profile(said: &str) -> Result<crate::trace::Profile> {
+    if let Some(p) = built_in(said) {
         return Ok(p);
     }
     let text = safe::read_text(Path::new(said), 1 << 20).with_context(|| format!("\"{said}\" is neither downlight, spot nor wall_wash, nor an IES file that can be read"))?;
@@ -410,19 +594,27 @@ fn profile(said: &str) -> Result<crate::trace::Profile> {
 /// The sun for a date and a time of day at the model's place; nothing if neither was asked for, and a plain refusal if there's
 /// no place to have a real sun at.
 fn real_sun(stage: &Stage, date: &Option<String>, clock: &Option<String>) -> Result<Option<[f32; 2]>> {
+    real_sun_at(stage.location, date, clock)
+}
+
+fn real_sun_at(location: Option<place::Spot>, date: &Option<String>, clock: &Option<String>) -> Result<Option<[f32; 2]>> {
     if date.is_none() && clock.is_none() {
         return Ok(None);
     }
     let day = date.as_deref().map(place::Date::parse).transpose().map_err(anyhow::Error::msg)?;
     let hours = clock.as_deref().map(place::parse_time).transpose().map_err(anyhow::Error::msg)?;
-    let Some(spot) = stage.location else {
+    let Some(spot) = location else {
         bail!("this model doesn't say where it is, so there is no real sun for a date and clock time: give sun, or time (day, dusk or night), or set a location in SketchCraft and save it again")
     };
     Ok(place::Place { file: Some(spot), ..Default::default() }.sun_on(day, hours, place::local_offset()))
 }
 
-fn setup(stage: &Stage, camera: &Camera, ceiling: bool, a: &LightArgs, real: Option<[f32; 2]>) -> Result<Setup> {
-    let scene = seen(stage, camera, ceiling);
+/// How it's lit and what's in it, as asked for; `kept`: on top of how a scene has it, where lists are added to, and the rest is replaced by what's said.
+fn setup(stage: &Stage, camera: &Camera, ceiling: bool, kept: Option<&Setup>, a: &LightArgs, real: Option<[f32; 2]>) -> Result<Setup> {
+    setup_in(seen(stage, camera, ceiling), camera, kept, a, real)
+}
+
+fn setup_in(scene: &Scene, camera: &Camera, kept: Option<&Setup>, a: &LightArgs, real: Option<[f32; 2]>) -> Result<Setup> {
     let mut at = sun::where_is(sun::place(scene, camera, studio::ASPECT).sun);
     at[1] = match a.time {
         Some(Time::Dusk) => sun::DUSK,
@@ -430,23 +622,31 @@ fn setup(stage: &Stage, camera: &Camera, ceiling: bool, a: &LightArgs, real: Opt
         _ => at[1],
     };
     // (said outright, then the real sun, then the time of day)
-    let at = a.sun.or(real).unwrap_or(at);
+    let new_sun = a.sun.is_some() || real.is_some() || a.time.is_some();
+    let at = a.sun.or(real).or(kept.filter(|_| !new_sun).map(|k| k.sun)).unwrap_or(at);
     ensure!(at.iter().all(|v| v.is_finite()), "the sun's direction and height are two numbers of degrees");
-    let mut dials = Dials::default();
+    let mut dials = kept.map(|k| k.dials.clone()).unwrap_or_default();
+    let had = dials.own.iter().map(|o| o.id).max().unwrap_or(0);
     for l in &a.lights {
         let of: Vec<_> = scene.fixtures.iter().filter(|f| f.name.eq_ignore_ascii_case(&l.name)).collect();
-        ensure!(!of.is_empty(), "there is no light called \"{}\" in this model; there is: {}", l.name, names(scene.fixtures.iter().map(|f| f.name.as_str())));
+        // (one that was added in the scene goes by its name too)
+        let mut own = false;
+        for o in dials.own.iter_mut().filter(|o| !o.name.is_empty() && o.name.eq_ignore_ascii_case(&l.name)) {
+            (o.dial, own) = (l.over(o.dial)?, true);
+        }
+        ensure!(own || !of.is_empty(), "there is no light called \"{}\" in this model; there is: {}", l.name, names(scene.fixtures.iter().map(|f| f.name.as_str())));
         for f in of {
-            dials.set.insert(f.key, l.over(Dial::default())?);
+            let was = dials.set.get(&f.key).copied().unwrap_or_default();
+            dials.set.insert(f.key, l.over(was)?);
         }
     }
-    ensure!(a.add_lights.len() <= MOST_OWN, "not more than {MOST_OWN} lights can be added");
+    ensure!(dials.own.len() + a.add_lights.len() <= MOST_OWN, "not more than {MOST_OWN} lights can be added");
     for (i, l) in a.add_lights.iter().enumerate() {
         ensure!(l.at.iter().chain(&l.size).chain(&l.width).chain(&l.height).all(|v| v.is_finite()), "a light's numbers have to be numbers");
         let of = LightArg { name: String::new(), on: l.on, brightness: l.brightness, kelvin: l.kelvin, colour: l.colour.clone(), beam: if l.kind == Kind::Spotlight { l.beam.or(Some(40.0)) } else { l.beam }, aim: l.aim, profile: l.profile.clone() };
         let at = Vec3::from(l.at);
         let toward = (l.aim.map_or(at - Vec3::Z, Vec3::from) - at).normalize_or(-Vec3::Z);
-        let mut own = Own { name: l.name.clone(), id: i as u64 + 1, ..Own::new(at, of.over(Dial { aim: Some(at - Vec3::Z), ..Dial::default() })?) };
+        let mut own = Own { name: l.name.clone(), id: had + i as u64 + 1, ..Own::new(at, of.over(Dial { aim: Some(at - Vec3::Z), ..Dial::default() })?) };
         if let Some(s) = l.size {
             own.radius = (s * 0.5).clamp(0.005, 2.0);
         }
@@ -458,10 +658,11 @@ fn setup(stage: &Stage, camera: &Camera, ceiling: bool, a: &LightArgs, real: Opt
         }
         dials.own.push(own);
     }
-    ensure!(a.light_groups.len() < 250, "that's too many groups of lights");
+    let groups = dials.groups.len();
+    ensure!(groups + a.light_groups.len() < 250, "that's too many groups of lights");
     for (i, g) in a.light_groups.iter().enumerate() {
         ensure!(g.brightness.iter().chain(&g.kelvin).all(|v| v.is_finite()), "a group's numbers have to be numbers");
-        let n = i as u8 + 1;
+        let n = (groups + i) as u8 + 1;
         for name in &g.lights {
             let mut found = false;
             for f in scene.fixtures.iter().filter(|f| f.name.eq_ignore_ascii_case(name)) {
@@ -481,12 +682,15 @@ fn setup(stage: &Stage, camera: &Camera, ceiling: bool, a: &LightArgs, real: Opt
             colour: g.colour.as_deref().map(colour).transpose()?,
         });
     }
-    ensure!(a.decals.len() <= crate::trace::MOST_DECALS, "not more than {} decals", crate::trace::MOST_DECALS);
-    let mut coats = crate::trace::Coats { props: props(&a.props, &a.grass, a.breeze)?, ..Default::default() };
+    let mut coats = kept.map(|k| k.coats.clone()).unwrap_or_default();
+    ensure!(coats.decals.len() + a.decals.len() <= crate::trace::MOST_DECALS, "not more than {} decals", crate::trace::MOST_DECALS);
+    let new = placed(scene, a, &coats.props.lands)?;
+    coats.props.add(new);
+    ensure!(coats.props.sane(), "that's more than a scene can have in it");
     for d in &a.decals {
         let (at, facing) = match d.facing {
             Some(f) => (Vec3::from(d.at), Vec3::from(f).try_normalize().context("a decal's facing is which way it faces, not nothing")?),
-            None => surface_near(scene, Vec3::from(d.at)).with_context(|| format!("there's no surface within half a metre of {:?} for a decal to go on", d.at))?,
+            None => surface_near(scene, Vec3::from(d.at)).with_context(|| format!("there's no surface within half a meter of {:?} for a decal to go on", d.at))?,
         };
         let picture = PathBuf::from(&d.picture);
         ensure!(d.at.iter().chain(d.facing.iter().flatten()).chain(&d.width).chain(&d.turn).all(|v| v.is_finite()), "a decal's numbers have to be numbers");
@@ -500,9 +704,170 @@ fn setup(stage: &Stage, camera: &Camera, ceiling: bool, a: &LightArgs, real: Opt
         let id = known.iter().map(|p| p.0).find(|p| p.eq_ignore_ascii_case(m.name.trim())).with_context(|| format!("there is no material called \"{}\" in this model (scene_info lists them); there is: {}", m.name, names(known.iter().map(|p| p.0).take(30))))?;
         coats.set.insert(id.to_string(), m.coat()?);
     }
-    let backdrop = a.backdrop.as_deref().map(crate::look::Backdrop::parse).transpose().map_err(anyhow::Error::msg)?.unwrap_or_default();
-    let post = crate::look::Post { backdrop, passes: a.passes, ..Default::default() };
-    Ok(Setup { sun: [at[0].rem_euclid(360.0), at[1].clamp(sun::NIGHT, 90.0)], brighter: a.brighter.clamp(-8.0, 8.0), haze: a.haze.clamp(0.0, 100.0), lamps: a.lamps.unwrap_or(true), dials, post, coats, ..Default::default() })
+    let sky = match &a.sky {
+        Some(said) => {
+            let of = |v: Option<f32>| v.unwrap_or(1.0).clamp(*crate::skies::STRENGTHS.start(), *crate::skies::STRENGTHS.end());
+            let sky = crate::skies::Sky { turn: a.sky_turn, light: of(a.sky_light), behind: of(a.sky_behind), ..crate::skies::Sky::new(crate::skies::said(said)) };
+            ensure!(sky.sane(), "a sky's numbers have to be numbers, and its file on this computer");
+            sky.from.get()?;
+            Some(sky)
+        }
+        // (a time or a sun that's asked for is seen by: a photographed sky would hide it)
+        None => kept.filter(|_| !new_sun).and_then(|k| k.sky.clone()),
+    };
+    let backdrop = a.backdrop.as_deref().map(crate::look::Backdrop::parse).transpose().map_err(anyhow::Error::msg)?;
+    let mut post = kept.map(|k| k.post.clone()).unwrap_or_default();
+    post.backdrop = backdrop.unwrap_or(post.backdrop);
+    post.passes = a.passes;
+    post.watercolor = a.watercolor.unwrap_or(post.watercolor);
+    let of = |said: Option<f32>, kept: Option<f32>| said.or(kept).unwrap_or(0.0);
+    Ok(Setup { sun: [at[0].rem_euclid(360.0), at[1].clamp(sun::NIGHT, 90.0)], brighter: of(a.brighter, kept.map(|k| k.brighter)).clamp(-8.0, 8.0), haze: of(a.haze, kept.map(|k| k.haze)).clamp(0.0, 100.0), lamps: a.lamps.unwrap_or(kept.is_none_or(|k| k.lamps)), dials, post, coats, sky, ..kept.cloned().unwrap_or_default() })
+}
+
+/// What the scene is made of, as it looks with the person's changes on it (`coats`).
+fn materials_in(scene: &Scene, coats: Option<&crate::trace::Coats>) -> Vec<Value> {
+    scene.paints().into_iter().map(|(name, m)| {
+        let mut m = m.clone();
+        if let Some(c) = coats.and_then(|c| c.get(name)) {
+            c.apply(&mut m);
+        }
+            // (a grain's picture is kept dark, and its colour multiplied back in)
+            let c = if m.picture.is_some() { m.color / crate::trace::GRAIN_TOP } else { m.color };
+            json!({ "name": name, "color": hex(c), "colour": hex(c), "kind": match m.kind { crate::trace::Kind::Solid => "solid", crate::trace::Kind::Glass => "glass", crate::trace::Kind::Light => "light" }, "rough": m.rough, "metal": m.metal, "solid_glass": m.solid, "glow": m.glow, "ripple": m.ripple, "picture": m.picture.is_some() })
+        }).collect()
+}
+
+/// The scene that's open in the window, for an assistant that works in it (see `window::assistant`).
+pub struct Here {
+    pub name: String,
+    pub scene: Arc<Scene>,
+    pub views: Vec<(String, Camera)>,
+    pub mine: Vec<(String, Camera)>,
+    pub location: Option<place::Spot>,
+    pub setup: Setup,
+    pub camera: Camera,
+}
+
+/// A prop, by what it is and about where it stands.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct There {
+    kind: String,
+    at: [f32; 3],
+}
+
+#[derive(Deserialize)]
+struct ChangeArgs {
+    #[serde(flatten)]
+    camera: CameraArgs,
+    #[serde(flatten)]
+    light: LightArgs,
+    date: Option<String>,
+    clock: Option<String>,
+    #[serde(default)]
+    remove_props: Vec<There>,
+    #[serde(default)]
+    remove_lights: Vec<String>,
+    #[serde(default)]
+    restore_materials: Vec<String>,
+}
+
+/// What's in the window: what `change_window` can change, and how it is now.
+pub fn window_scene(h: &Here) -> Value {
+    let (lo, hi) = h.scene.extent();
+    let (s, p) = (&h.setup, &h.setup.coats.props);
+    let dial = |d: &Dial| json!({ "on": d.on, "brightness": d.stops, "kelvin": d.kelvin, "aim": d.aim });
+    let sky = s.sky.as_ref().map(|k| k.from.name());
+    json!({
+        "model": h.name,
+        "from": lo, "to": hi,
+        "camera": { "eye": h.camera.eye, "target": h.camera.target, "fov": h.camera.fov },
+        "views": h.views.iter().chain(&h.mine).map(|v| v.0.as_str()).collect::<Vec<_>>(),
+        "sun": s.sun, "sky": sky, "brighter": s.brighter, "haze": s.haze, "lamps": s.lamps,
+        "lights": h.scene.fixtures.iter().map(|f| json!({ "name": f.name, "middle": (f.lo + f.hi) * 0.5, "now": dial(&s.dials.set.get(&f.key).copied().unwrap_or_default()) }))
+            .chain(s.dials.own.iter().map(|o| json!({ "name": o.name, "middle": o.at, "added": true, "now": dial(&o.dial) }))).collect::<Vec<_>>(),
+        "materials": materials_in(&h.scene, Some(&s.coats)),
+        "ready_materials": READY.iter().map(|r| r.name).collect::<Vec<_>>(),
+        "props": p.set.iter().map(|p| json!({ "kind": crate::own::name(&p.kind).unwrap_or_else(|| p.kind.clone()), "at": p.at, "turn": p.turn, "scale": p.scale })).collect::<Vec<_>>(),
+        "prop_kinds": crate::shapes::LIBRARY.iter().map(|e| e.id.to_string()).chain(crate::own::list().into_iter().map(|e| e.name)).collect::<Vec<_>>(),
+        "location": h.location.map(|l| json!({ "lat": l.lat, "lon": l.lon, "north": l.north })),
+    })
+}
+
+/// The window's assistant works with the scene, and not with the person's files: nothing it says may name one. (An own model
+/// or a picture that's in the scene already stays.)
+fn names_no_file(a: &LightArgs) -> Result<()> {
+    let shape = |p: &Option<String>| p.as_deref().is_none_or(|p| p.eq_ignore_ascii_case("none") || built_in(p).is_some());
+    ensure!(a.props.iter().all(|p| p.file.is_none()), "a prop can't come from a file here: the person can add it with \"Add your own…\", and then it has a name");
+    ensure!(a.terrain.iter().all(|t| t.file.is_none()), "terrain can't come from a file here: the person can add it");
+    ensure!(a.decals.is_empty(), "a decal can't be put up from here, since its picture is a file: the person can do it");
+    ensure!(a.lights.iter().map(|l| &l.profile).chain(a.add_lights.iter().map(|l| &l.profile)).all(shape), "a light's shape is downlight, spot, wall_wash or none here, and not a file");
+    ensure!(a.sky.as_deref().is_none_or(|s| crate::skies::said(s).ready().is_some()), "the sky is one of the ready-made ones here, and not a file: {}", crate::skies::READY.map(|r| r.id).join(", "));
+    ensure!(a.backdrop.as_deref().is_none_or(|b| ["sky", "clear"].contains(&b.trim()) || b.trim().starts_with('#')), "what's behind the model is \"sky\", \"clear\" or a color as #rrggbb here, and not a file");
+    Ok(())
+}
+
+/// How the scene in the window is with what's asked for on top.
+pub fn window_change(h: &Here, args: Value) -> Result<(Setup, Camera)> {
+    let known = window_tools();
+    let known = known[1]["inputSchema"]["properties"].as_object().context("there are no arguments")?;
+    let said = args.as_object().context("the arguments are an object")?;
+    ensure!(!said.is_empty(), "say what to change: {}", names(known.keys().map(String::as_str)));
+    // (a word that isn't known would do nothing, and nobody would know)
+    if let Some(odd) = said.keys().find(|k| !known.contains_key(*k)) {
+        bail!("change_window has no \"{odd}\"; it has: {}", names(known.keys().map(String::as_str)));
+    }
+    let a: ChangeArgs = serde_json::from_value(args)?;
+    names_no_file(&a.light)?;
+    let camera = camera_in(&h.views, &h.mine, Some(&h.camera), &a.camera)?;
+    let mut kept = h.setup.clone();
+    for r in &a.remove_props {
+        ensure!(r.at.iter().all(|v| v.is_finite()), "a place has to be three numbers");
+        let set = &mut kept.coats.props.set;
+        let called = |k: &str| k.eq_ignore_ascii_case(&r.kind) || crate::own::name(k).is_some_and(|n| n.eq_ignore_ascii_case(&r.kind));
+        let far = |i: &usize| set[*i].at.distance(Vec3::from(r.at));
+        let i = (0..set.len()).filter(|i| called(&set[*i].kind) && far(i) < 0.5).min_by(|a, b| far(a).total_cmp(&far(b))).with_context(|| format!("there is no {} within half a meter of {:?} (window_scene lists the props)", r.kind, r.at))?;
+        set.remove(i);
+    }
+    for name in &a.remove_lights {
+        let had = kept.dials.own.len();
+        kept.dials.own.retain(|o| o.name.is_empty() || !o.name.eq_ignore_ascii_case(name));
+        ensure!(kept.dials.own.len() < had, "no light called \"{name}\" was added here (the model's own can be put out with lights: on false)");
+    }
+    for name in &a.restore_materials {
+        let id = kept.coats.set.keys().find(|k| k.eq_ignore_ascii_case(name.trim())).cloned().with_context(|| format!("\"{name}\" is as the model has it"))?;
+        kept.coats.set.remove(&id);
+    }
+    let real = real_sun_at(h.location, &a.date, &a.clock)?;
+    let mut new = setup_in(&h.scene, &camera, Some(&kept), &a.light, real)?;
+    // (that's asked for when a picture is saved, which isn't done from here)
+    new.post.passes = kept.post.passes;
+    if new.sun != kept.sun {
+        // (the sun is where it was put now, and not where it really is)
+        new.place.real = false;
+        // (nor behind a sky the model brought)
+        new.drawn_sky = true;
+    }
+    ensure!(crate::setup::Sane::sane(&new), "that's more than a scene can have in it");
+    Ok((new, camera))
+}
+
+/// The tools that work in the open window. What they take is what `render_picture` does.
+pub fn window_tools() -> Value {
+    let all = catalog();
+    let picture = all.as_array().into_iter().flatten().find(|t| t["name"] == "render_picture").map(|t| t["inputSchema"]["properties"].clone()).unwrap_or_default();
+    let mut takes = picture.as_object().cloned().unwrap_or_default();
+    takes.retain(|k, _| !["model", "ceiling", "size", "print", "landscape", "dpi", "samples", "quality", "replace", "image", "save_to", "passes", "decals"].contains(&k.as_str()));
+    let text = |what: &str| json!({ "type": "array", "items": { "type": "string" }, "description": what });
+    takes.insert("remove_props".into(), json!({ "type": "array", "description": "props to take away, each by its kind and where it stands, as window_scene says", "items": { "type": "object", "required": ["kind", "at"], "properties": { "kind": { "type": "string" }, "at": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 } } } }));
+    takes.insert("remove_lights".into(), text("lights that were added here, by name, to take away"));
+    takes.insert("restore_materials".into(), text("materials to put back as the model has them, by name"));
+    let tool = |name: &str, what: &str, takes: Value, reads: bool| json!({ "name": name, "description": what, "inputSchema": { "type": "object", "properties": takes }, "annotations": { "readOnlyHint": reads, "openWorldHint": false } });
+    json!([
+        tool("window_scene", "What's open in RenderCraft's window right now, which the person is looking at: the camera, the sun, lights, materials and props. Works only while the person has switched on \"Work with an assistant\" in the Edit menu.", json!({}), true),
+        tool("change_window", "Changes the scene in the open window; the person sees it straight away, and can undo it. What's said goes on top of what's there: props and lights are added, materials and the sun are changed, and the rest stays. No files can be named here: only what's ready-made or in the scene already.", Value::Object(takes), false),
+        tool("see_window", "The picture in the open window, as the person sees it, once it's drawn.", json!({}), true),
+    ])
 }
 
 /// A path that's the same however it's written.
@@ -547,6 +912,7 @@ pub fn held<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 pub enum Command {
     OpenModel(OpenArgs),
     SceneInfo(InfoArgs),
+    SaveScene(SceneArgs),
     RenderPicture(PictureArgs),
     MakeFilm(FilmArgs),
     MakeWalkthrough(WalkArgs),
@@ -561,6 +927,20 @@ pub enum Command {
 #[derive(Deserialize)]
 pub struct OpenArgs {
     model: PathBuf,
+}
+
+/// The model with what's asked for, as one file that opens in the window.
+#[derive(Deserialize)]
+pub struct SceneArgs {
+    #[serde(flatten)]
+    shot: PictureArgs,
+    /// put the model in it too, so that it opens anywhere
+    #[serde(default = "yes")]
+    with_model: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Deserialize)]
@@ -618,6 +998,8 @@ type Job = Box<dyn FnOnce(&mut Studio) + Send>;
 struct Studio {
     card: Card,
     open: Option<(PathBuf, Option<std::time::SystemTime>, Stage)>,
+    /// if that's a scene: what's in it, and where its model is
+    scene: Option<(Kept, PathBuf)>,
 }
 
 impl Studio {
@@ -628,8 +1010,16 @@ impl Studio {
         let path = path.canonicalize().with_context(|| format!("there is no {}", path.display()))?;
         let when = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
         if self.open.as_ref().is_none_or(|o| o.0 != path || o.1 != when) {
-            self.open = None;
-            let stage = Stage::open(&self.card, &path, None)?;
+            (self.open, self.scene) = (None, None);
+            let stage = if scene_file::is_scene(&path) {
+                let o = scene_file::open(&path)?;
+                let model = o.model.with_context(|| format!("this scene's model, {}, isn't in it: put it beside the scene", o.called))?;
+                let stage = Stage::open(&self.card, &model, None)?;
+                self.scene = Some((o.scene, model));
+                stage
+            } else {
+                Stage::open(&self.card, &path, None)?
+            };
             self.open = Some((path, when, stage));
         }
         Ok(())
@@ -648,7 +1038,20 @@ impl Studio {
 
     /// The views that were saved in the window for the model that's open.
     fn mine(&self) -> Vec<(String, Camera)> {
+        if let Some((s, _)) = &self.scene {
+            return s.mine.clone();
+        }
         self.open.as_ref().map(|o| views::load(&o.0)).unwrap_or_default()
+    }
+
+    /// The scene that's open, if it is one.
+    fn kept(&self) -> Option<&Kept> {
+        self.scene.as_ref().map(|s| &s.0)
+    }
+
+    /// Whether a room without a ceiling gets one.
+    fn ceiling(&self, said: Option<bool>) -> bool {
+        said.unwrap_or(self.kept().is_none_or(|k| k.ceiling))
     }
 
     fn now(&self) -> Result<&Stage> {
@@ -673,7 +1076,7 @@ impl Session {
             while let Ok(job) = todo.recv() {
                 if studio.is_none() {
                     // (a job that's dropped unanswered says there's no graphics card)
-                    studio = Card::open().ok().map(|card| Studio { card, open: None });
+                    studio = Card::open().ok().map(|card| Studio { card, open: None, scene: None });
                 }
                 if let Some(s) = &mut studio {
                     job(s);
@@ -700,6 +1103,7 @@ impl Session {
         match command {
             Command::OpenModel(a) => self.open_model(a),
             Command::SceneInfo(a) => self.scene_info(a),
+            Command::SaveScene(a) => self.save_scene(a),
             Command::RenderPicture(a) => self.render_picture(a),
             Command::MakeFilm(a) => self.make_film(a),
             Command::MakeWalkthrough(a) => self.make_walkthrough(a),
@@ -773,18 +1177,21 @@ impl Session {
             let stage = s.now()?;
             let c = &stage.views[0].1;
             let mine = s.mine();
+            let own: Vec<Value> = s.kept().iter().flat_map(|k| &k.setup.dials.own).filter(|o| !o.name.is_empty()).map(|o| json!({ "name": o.name, "middle": o.at, "added": true })).collect();
             let scene = seen(stage, c, true);
             let (lo, hi) = scene.extent();
             let place = sun::place(scene, c, studio::ASPECT);
             Ok(json!({
                 // (the ones saved in the window too, which can be used by name all the same)
                 "views": stage.views.iter().map(|v| (v, false)).chain(mine.iter().map(|v| (v, true))).map(|((n, c), saved)| json!({ "name": n, "eye": c.eye, "target": c.target, "fov": c.fov, "saved": saved, "blur": (c.blur() * 100.0).round(), "focus": c.focus })).collect::<Vec<_>>(),
-                "lights": scene.fixtures.iter().map(|f| json!({ "name": f.name, "middle": (f.lo + f.hi) * 0.5 })).collect::<Vec<_>>(),
+                "lights": scene.fixtures.iter().map(|f| json!({ "name": f.name, "middle": (f.lo + f.hi) * 0.5 })).chain(own).collect::<Vec<_>>(),
+                "scene": s.kept().is_some(),
                 "from": lo, "to": hi,
                 "indoors": place.indoors,
                 "good_sun": sun::where_is(place.sun),
                 "location": stage.location.map(|l| json!({ "lat": l.lat, "lon": l.lon, "north": l.north })),
                 "triangles": scene.bvh.tris.len(),
+                "not_drawn": stage.unknown,
             }))
         })
     }
@@ -797,21 +1204,38 @@ impl Session {
             let scene = seen(stage, &stage.views[0].1, true);
             let (lo, hi) = scene.extent();
             let things: HashSet<u32> = scene.things.iter().copied().filter(|t| *t != crate::trace::GROUND).collect();
-            let materials: Vec<Value> = scene.paints().into_iter().map(|(name, m)| {
-                // (a grain's picture is kept dark, and its colour multiplied back in)
-                let c = if m.picture.is_some() { m.color / crate::trace::GRAIN_TOP } else { m.color };
-                json!({ "name": name, "colour": hex(c), "kind": match m.kind { crate::trace::Kind::Solid => "solid", crate::trace::Kind::Glass => "glass", crate::trace::Kind::Light => "light" }, "rough": m.rough, "metal": m.metal, "glow": m.glow, "ripple": m.ripple, "picture": m.picture.is_some() })
-            }).collect();
+            let materials = materials_in(scene, None);
             Ok(json!({
                 "model": s.open.as_ref().map(|o| o.0.clone()),
                 "size": if lo.is_finite() { json!(hi - lo) } else { Value::Null },
                 "triangles": scene.bvh.tris.len(),
                 "objects": things.len(),
                 "materials": materials,
-                "ready_materials": READY.iter().map(|r| json!({ "name": r.name, "group": r.group.name(), "colour": hex(window::linear(r.chip())) })).collect::<Vec<_>>(),
+                "ready_materials": READY.iter().map(|r| json!({ "name": r.name, "group": r.group.name(), "color": hex(window::linear(r.chip())), "colour": hex(window::linear(r.chip())) })).collect::<Vec<_>>(),
                 "lights": scene.fixtures.iter().map(|f| json!({ "name": f.name, "middle": (f.lo + f.hi) * 0.5, "size": f.hi - f.lo })).collect::<Vec<_>>(),
+                "your_props": crate::own::list().iter().map(|e| e.name.clone()).collect::<Vec<_>>(),
                 "views": stage.views.iter().chain(&mine).map(|v| v.0.as_str()).collect::<Vec<_>>(),
             }))
+        })
+    }
+
+    /// Saves the model with what's asked for (on top of the scene that's open, if one is) as a scene.
+    fn save_scene(&self, a: SceneArgs) -> Result<Value> {
+        let (a, inside) = (a.shot, a.with_model);
+        let to = a.save_to.clone().context("a scene needs save_to: where to put it, ending in .rendercraft")?;
+        may_write(&to, &[scene_file::KIND], a.replace, &held(&self.made))?;
+        let made = self.made.clone();
+        self.with(move |s| {
+            s.stage_or_open(a.model.as_deref())?;
+            let (stage, ceiling, mine) = (s.now()?, s.ceiling(a.ceiling), s.mine());
+            let camera = camera(stage, &mine, s.kept(), &a.camera)?;
+            let setup = setup(stage, &camera, ceiling, s.kept().map(|k| &k.setup), &a.light, real_sun(stage, &a.date, &a.clock)?)?;
+            let model = s.scene.as_ref().map(|s| &s.1).or(s.open.as_ref().map(|o| &o.0)).context("no model is open")?;
+            let scene = Kept { setup, film: s.kept().map(|k| k.film.clone()).unwrap_or_default(), mine, camera: Some(camera), ceiling };
+            let done = scene_file::save(scene, model, inside, &to, a.replace)?;
+            held(&made).insert(plain(&to));
+            let missing = scene_file::lacks(&done.missing).map_or(String::new(), |m| format!(" {m}"));
+            Ok(json!({ "message": format!("Saved {}{}.{missing}", to.display(), if inside { ", with the model in it" } else { "; the model isn't in it" }), "saved": to, "missing": done.missing }))
         })
     }
 
@@ -830,10 +1254,10 @@ impl Session {
         let want = a.image;
         let (p, sun, saved) = self.with(move |s| {
             s.stage_or_open(a.model.as_deref())?;
-            let (stage, ceiling, mine) = (s.now()?, a.ceiling.unwrap_or(true), s.mine());
-            let camera = camera(stage, &mine, &a.camera)?;
+            let (stage, ceiling, mine) = (s.now()?, s.ceiling(a.ceiling), s.mine());
+            let camera = camera(stage, &mine, s.kept(), &a.camera)?;
             let real = real_sun(stage, &a.date, &a.clock)?;
-            let setup = setup(stage, &camera, ceiling, &a.light, real)?;
+            let setup = setup(stage, &camera, ceiling, s.kept().map(|k| &k.setup), &a.light, real)?;
             let p = studio::still_kept(&s.card, stage, &camera, &setup, ceiling, shape.size, samples, a.save_to.as_deref().map(|to| (to, a.replace, shape.dpi)))?;
             if let Some(to) = &a.save_to {
                 held(&made).insert(plain(to));
@@ -866,10 +1290,10 @@ impl Session {
         let size = a.height.unwrap_or(crate::walk::USUAL_HEIGHT);
         let place = self.with(move |s| {
             s.stage_or_open(a.model.as_deref())?;
-            let (stage, ceiling, mine) = (s.now()?, a.ceiling.unwrap_or(true), s.mine());
+            let (stage, ceiling, mine) = (s.now()?, s.ceiling(a.ceiling), s.mine());
             let stands: Vec<_> = a.places.iter().map(|p| crate::walkthrough::Stand { name: p.name.clone(), eye: Vec3::from(p.eye) }).collect();
             let places = crate::walkthrough::choose(&stage.views, &mine, &a.views, &stands)?;
-            let setup = setup(stage, &places.first().context("a walkthrough needs places")?.1, ceiling, &a.light, real_sun(stage, &a.date, &a.clock)?)?;
+            let setup = setup(stage, &places.first().context("a walkthrough needs places")?.1, ceiling, s.kept().map(|k| &k.setup), &a.light, real_sun(stage, &a.date, &a.clock)?)?;
             let name = s.open.as_ref().and_then(|o| o.0.file_stem().map(|n| n.to_string_lossy().into_owned())).unwrap_or_default();
             let walk = crate::walkthrough::Walk { name, places, setup, ceiling, height: size, samples, to: a.save_to.clone().unwrap_or_default(), replace: a.replace };
             walk.check()?;
@@ -954,9 +1378,9 @@ const MOST_WORK: u64 = 1_000_000_000_000;
 /// A film from what was asked for.
 fn take(s: &mut Studio, a: FilmArgs, to: PathBuf) -> Result<Take> {
     s.stage_or_open(a.shot.model.as_deref())?;
-    let (stage, ceiling, mine) = (s.now()?, a.shot.ceiling.unwrap_or(true), s.mine());
-    let from = camera(stage, &mine, &a.shot.camera)?;
-    let lit = setup(stage, &from, ceiling, &a.shot.light, real_sun(stage, &a.shot.date, &a.shot.clock)?)?;
+    let (stage, ceiling, mine) = (s.now()?, s.ceiling(a.shot.ceiling), s.mine());
+    let from = camera(stage, &mine, s.kept(), &a.shot.camera)?;
+    let lit = setup(stage, &from, ceiling, s.kept().map(|k| &k.setup), &a.shot.light, real_sun(stage, &a.shot.date, &a.shot.clock)?)?;
     let length = a.seconds.unwrap_or(5.0);
     ensure!((film::SHORTEST..=film::LONGEST).contains(&length), "a film is {} to {} seconds", film::SHORTEST, film::LONGEST);
     let ease = match &a.ease {
@@ -965,7 +1389,9 @@ fn take(s: &mut Studio, a: FilmArgs, to: PathBuf) -> Result<Take> {
     };
     let fps = a.fps.unwrap_or(film::FRAME_RATES[0]);
     ensure!(film::FRAME_RATES.contains(&fps), "a film has 24, 30 or 60 pictures a second");
-    let mut f = Film { length, ease, fps, ..Default::default() };
+    // (a scene's own film, if no other is asked for)
+    let own = s.kept().map(|k| &k.film).filter(|f| !(f.camera.is_empty() && f.light.is_empty()) && a.how.is_none() && !a.day && a.camera_points.is_empty() && a.light_points.is_empty() && a.seconds.is_none());
+    let mut f = own.map_or_else(|| Film { length, ease, fps, ..Default::default() }, |f| Film { ease: if a.ease.is_some() { ease } else { f.ease }, fps: a.fps.unwrap_or(f.fps), ..f.clone() });
     if let Some(name) = &a.how {
         ensure!(a.camera_points.is_empty(), "either a move or camera_points, not both");
         let how = film::named(name).with_context(|| format!("there is no move called \"{name}\"; there is: {}", MOVES.map(|m| film::called(m.1)).join(", ")))?;
@@ -979,11 +1405,11 @@ fn take(s: &mut Studio, a: FilmArgs, to: PathBuf) -> Result<Take> {
     let within = |t: f32| if (0.0..=length).contains(&t) { Ok(t) } else { bail!("a point at {t} s isn't in a film of {length} s") };
     ensure!(a.camera_points.len().max(a.light_points.len()) <= 1000, "not more than 1000 points in a film");
     for p in &a.camera_points {
-        f.put_camera(within(p.at)?, camera(stage, &mine, &p.camera)?);
+        f.put_camera(within(p.at)?, camera(stage, &mine, s.kept(), &p.camera)?);
     }
     for p in &a.light_points {
         ensure!(p.light.materials.is_empty(), "materials are for the whole film: say them beside camera_points, not in a light point");
-        f.put_light(within(p.at)?, setup(stage, &from, ceiling, &p.light, None)?);
+        f.put_light(within(p.at)?, setup(stage, &from, ceiling, s.kept().map(|k| &k.setup), &p.light, None)?);
     }
     let gif = crate::video::is_gif(&to);
     let size = size(a.shot.size, if gif { crate::video::GIF_SIZE } else { studio::DEFAULT_SIZE });
@@ -1022,7 +1448,7 @@ pub fn catalog() -> Value {
         "on": { "type": "boolean" },
         "brightness": number("in stops: 1 is twice as bright, -1 half"),
         "kelvin": number("1800 is candlelight, 2700 a warm bulb, 6500 daylight"),
-        "colour": { "type": "string", "description": "like #ff8800, in place of kelvin" },
+        "color": { "type": "string", "description": "like #ff8800, in place of kelvin" },
         "beam": number("how wide a spotlight's beam is, in degrees; a lamp given one shines only that way"),
         "aim": place("what it shines at"),
         "profile": { "type": "string", "description": "a real fitting's shape of light, pointing at aim (straight down if not said): \"downlight\", \"spot\", \"wall_wash\", the path of an IES file (LM-63, type C), or \"none\"" },
@@ -1033,49 +1459,58 @@ pub fn catalog() -> Value {
         "eye": place("where the camera is, in place of a view's"),
         "target": place("what it looks at"),
         "fov": number("how much it sees from top to bottom, in degrees"),
-        "cut_above": number("a section: everything above this height (metres) is cut away, to see in from above like a plan; cut walls are filled in"),
+        "cut_above": number("a section: everything above this height (meters) is cut away, to see in from above like a plan; cut walls are filled in"),
         "shape": { "type": "string", "enum": ["usual", "upright", "flat"], "description": "usual: as the eye sees; upright: walls stay upright however the camera tips (two-point perspective); flat: no perspective (orthographic), as big far off as near" },
         "blur": number("0 to 100: how blurred what's out of focus is (a view saved with a blur keeps it)"),
-        "focus": number("how far from the camera is sharp, in metres (what it looks at, if not said). The picture is sharp there and soft in front and behind, if there's any blur"),
+        "focus": number("how far from the camera is sharp, in meters (what it looks at, if not said). The picture is sharp there and soft in front and behind, if there's any blur"),
     });
     let light = json!({
         "time": { "type": "string", "enum": ["day", "dusk", "night"] },
         "sun": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2, "description": "degrees clockwise from north, and above the horizon (-4 is dusk, -14 night); if not said, where it looks good" },
+        "sky": { "type": "string", "description": "a photographed sky (HDRI) that lights the scene in place of the sun and the time: \"clear\", \"clouds\", \"overcast\", \"golden\", \"dusk\" or \"night\" (by Poly Haven, fetched from polyhaven.com the first time one is used), or the path of a .hdr file" },
+        "sky_turn": number("turns that sky, in degrees, anticlockwise from above"),
+        "sky_light": number("how strongly it lights the scene, 0 to 4 (1 as it is)"),
+        "sky_behind": number("how bright it is where the camera sees it, 0 to 4 (1 as it is)"),
         "brighter": number("the whole picture, in stops"),
         "passes": { "type": "boolean", "description": "with save_to: also save the picture's passes beside it, named after it: \"<name> passes.exr\" (the light before the film curve, high range, with A, Z depth, N.X/N.Y/N.Z normals, albedo and material and object ids) and \"<name> depth.png\", \"normal.png\", \"material id.png\", \"object id.png\"" },
-        "backdrop": { "type": "string", "description": "what's behind the model where the sky would be (pictures only): \"sky\" (as usual), \"clear\" (see-through; save as .png), a colour \"#rrggbb\", or a picture's file" },
+        "watercolor": { "type": "boolean", "description": "the picture (or film) as if it were painted: flat washes of color, and dark lines round the model" },
+        "backdrop": { "type": "string", "description": "what's behind the model where the sky would be (pictures only): \"sky\" (as usual), \"clear\" (see-through; save as .png), a color \"#rrggbb\", or a picture's file" },
         "haze": number("0 to 100: smoke in the air, which shows beams"),
         "lamps": { "type": "boolean", "description": "false puts out every lamp" },
         "lights": { "type": "array", "description": "changes to the model's own lights", "items": { "type": "object", "required": ["name"], "properties": join(&[&json!({ "name": { "type": "string", "description": "as open_model says" } }), &dial]) } },
         "add_lights": { "type": "array", "description": "more lights", "items": { "type": "object", "required": ["kind", "at"], "properties": join(&[&json!({
             "kind": { "type": "string", "enum": ["bulb", "spotlight", "panel"], "description": "a panel is a glowing rectangle" },
-            "at": place("where"), "name": { "type": "string" }, "size": number("how wide a bulb is (metres); a bigger one has softer shadows"), "width": number("of a panel"), "height": number("of a panel"),
+            "at": place("where"), "name": { "type": "string" }, "size": number("how wide a bulb is (meters); a bigger one has softer shadows"), "width": number("of a panel"), "height": number("of a panel"),
         }), &dial]) } },
         "decals": { "type": "array", "description": "pictures laid on surfaces, like a sign, a logo or a poster (pictures only)", "items": { "type": "object", "required": ["picture", "at"], "properties": {
             "picture": { "type": "string", "description": "a picture's file; what's see-through in a PNG is left as the surface was" },
-            "at": place("its middle: it goes onto the surface nearest there, within half a metre"),
+            "at": place("its middle: it goes onto the surface nearest there, within half a meter"),
             "facing": place("which way it faces, with at right on the surface; if not said, as the nearest surface does"),
-            "width": number("metres across (1 if not said); it's as tall as its picture makes it"),
+            "width": number("meters across (1 if not said); it's as tall as its picture makes it"),
             "turn": number("degrees, anticlockwise as one faces it"),
         } } },
-        "materials": { "type": "array", "description": "surfaces made another material for this picture only (the model's file is left alone), by the names scene_info gives: a ready-made one, a colour, or how glossy, metal, see-through or glowing", "items": { "type": "object", "required": ["name"], "properties": {
+        "materials": { "type": "array", "description": "surfaces made another material for this picture only (the model's file is left alone), by the names scene_info gives: a ready-made one, a color, or how glossy, metal, see-through or glowing", "items": { "type": "object", "required": ["name"], "properties": {
             "name": { "type": "string", "description": "the material, as scene_info lists it (capitals don't matter)" },
             "ready": { "type": "string", "description": "a ready-made material to start from, like \"Brass\", \"Walnut\" or \"Clear glass\" (scene_info lists them); the rest below changes it" },
-            "colour": { "type": "string", "description": "like #ff8800" },
+            "color": { "type": "string", "description": "like #ff8800" },
             "rough": number("0 (glossy) to 1 (matte)"),
             "metal": number("0 (not) to 1 (bright metal)"),
-            "glass": { "type": "boolean", "description": "see-through; how clear comes from the colour (white is clearest)" },
+            "glass": { "type": "boolean", "description": "see-through; how clear comes from the color (white is clearest); rough above 0.15 is frosted" },
+            "solid": { "type": "boolean", "description": "for glass: true bends light and gets darker the thicker it is (a vase, a block), false is a thin pane; if not said, the shape tells" },
             "glow": number("how brightly it shines by itself (0 for not)"),
             "ripple": number("0 to 1: makes it water, with ripples this choppy"),
             "caustics": number("0 to 2: how much a water's ripples gather light into bright lines (1 as real water)"),
         } } },
-        "props": { "type": "array", "description": "things placed beside the model: people, plants, furniture", "items": { "type": "object", "required": ["kind", "at"], "properties": {
-            "kind": { "type": "string", "enum": crate::shapes::LIBRARY.iter().map(|e| e.id).collect::<Vec<_>>() },
+        "props": { "type": "array", "description": "things placed beside the model: people, plants, furniture, or a model file of your own; each has a kind or a file", "items": { "type": "object", "required": ["at"], "properties": {
+            "kind": { "type": "string", "description": format!("one of the library: {}; or the name of one the person added themselves (your_props in scene_info)", names(crate::shapes::LIBRARY.iter().map(|e| e.id))) },
+            "file": { "type": "string", "description": "or a model file (.glb, .obj, .skp, .fbx, .sketchcraft...), placed with its middle at `at`, standing on its lowest point" },
+            "units": { "type": "string", "enum": crate::own::UNITS.map(|u| u.0), "description": "with file: what its numbers are in (guessed from its size if not said)" },
+            "up": { "type": "string", "enum": crate::own::UPS, "description": "with file: which of its ways is up, if it comes out lying down (z if not said)" },
             "at": place("where it stands: on the floor, or on the ground outside, whose height is the last number of `from` in what open_model says"),
             "turn": number("degrees, anticlockwise from above; at 0 its front is to the south (-y)"),
             "scale": number("1 is life size (0.1 to 10)"),
             "walk": { "type": "array", "description": "in a film: the places this person walks to, one after the other, from `at`; then they stand (the four grown-ups who stand can)", "items": place("where to") },
-            "pace": number("how fast they walk, metres a second (1.3 if not said)"),
+            "pace": number("how fast they walk, meters a second (1.3 if not said)"),
         } } },
         "grass": { "type": "array", "description": "grass over level pieces of ground; it doesn't come up through floors", "items": { "type": "object", "required": ["from", "to"], "properties": {
             "from": place("one corner"),
@@ -1084,18 +1519,47 @@ pub fn catalog() -> Value {
             "tall": number("how long it is: 1 is an ordinary lawn's"),
             "plants": number("small plants among it, 0 (none, if not said) to 1 (a meadow)"),
         } } },
+        "cover": { "type": "array", "description": "grass or planting over surfaces of the model, whatever their outline, up and down slopes: each goes over the surface at a place, and what joins on to it and is of the same material", "items": { "type": "object", "required": ["at"], "properties": {
+            "at": place("a place on the surface"),
+            "mix": { "type": "string", "enum": ["lawn", "meadow", "groundcover", "forest"], "description": "lawn if not said" },
+            "thick": number("0 (hardly any) to 1 (if not said)"),
+            "tall": number("how tall it is: 1 is as it usually is"),
+            "seed": { "type": "integer", "minimum": 0, "description": "another number, another arrangement" },
+        } } },
+        "rows": { "type": "array", "description": "plants along paths: rows of trees, or a hedge (which goes from end to end, whatever the spacing). Each stands on the ground under it", "items": { "type": "object", "required": ["path", "kinds"], "properties": {
+            "path": { "type": "array", "minItems": 2, "items": place("a place on the path"), "description": "from one place to the next" },
+            "kinds": { "type": "array", "items": { "type": "string", "enum": crate::shapes::LIBRARY.iter().map(|e| e.id).filter(|k| crate::rows::grows(k)).collect::<Vec<_>>() }, "description": "which plants, mixed by chance (one said twice is twice as likely)" },
+            "spacing": number("meters from one to the next, more or less (4 if not said)"),
+            "uneven": number("how much that differs, 0 to 1 (0.5 if not said)"),
+            "aside": number("how far to the side of the path they may be, meters (0.8 if not said)"),
+            "turned": number("0 (all the same way round) to 1 (any way, if not said)"),
+            "size": number("1 is life size (0.1 to 10)"),
+            "sizes": number("how much their sizes differ, 0 to 1 (0.3 if not said)"),
+            "seed": { "type": "integer", "minimum": 0, "description": "another number, another arrangement" },
+        } } },
+        "terrain": { "type": "array", "description": "hills and mountains round the model, rock where they're steep. Props, plants and people that are given places on the open ground stand on them", "items": { "type": "object", "required": ["form", "at"], "properties": {
+            "form": { "type": "string", "enum": Form::MADE.iter().map(Form::id).chain(["map"]).collect::<Vec<_>>(), "description": "map: from a height map of yours" },
+            "file": { "type": "string", "description": "for a map: a grayscale PNG or JPEG, black for low and white for high, north at its top" },
+            "at": place("the middle of it, on the ground"),
+            "turn": number("degrees, from above and to the left"),
+            "wide": number("meters across (5 to 5000)"),
+            "tall": number("meters high (0.2 to 2000)"),
+            "soft": number("how gently its edge meets the ground, 0 to 1 (0.5 if not said)"),
+            "earth": { "type": "boolean", "description": "bare earth where it isn't rock, and not grass" },
+            "seed": { "type": "integer", "minimum": 0, "description": "another number, another one of its kind" },
+        } } },
         "breeze": number("in a film: how much plants and grass move, 0 (not at all, if not said) to 1"),
-        "light_groups": { "type": "array", "description": "lights set together (a light mix): each group dials all its lights up, down, or to one colour, on top of how each is set", "items": { "type": "object", "required": ["name", "lights"], "properties": {
+        "light_groups": { "type": "array", "description": "lights set together (a light mix): each group dials all its lights up, down, or to one color, on top of how each is set", "items": { "type": "object", "required": ["name", "lights"], "properties": {
             "name": { "type": "string" },
             "lights": { "type": "array", "items": { "type": "string" }, "description": "the names of the model's lights (as open_model says) and of added ones" },
             "on": { "type": "boolean" },
             "brightness": number("in stops, on top of each light's own: 1 is twice as bright"),
             "kelvin": number("all of them this warm (2700) or cool (6500)"),
-            "colour": { "type": "string", "description": "all of them this colour, \"#rrggbb\"" },
+            "color": { "type": "string", "description": "all of them this color, \"#rrggbb\"" },
         } } },
     });
-    let model = json!({ "model": { "type": "string", "description": "the model's file (.sketchcraft, .skp, .fbx or .obj), best as a whole path" } });
-    let model_or_open = json!({ "model": { "type": "string", "description": "the model's file (.sketchcraft, .skp, .fbx or .obj), best as a whole path; if not said, the one opened last" } });
+    let model = json!({ "model": { "type": "string", "description": "the model's file (.sketchcraft, .skp, .fbx, .obj, .glb, .gltf or .dxf), best as a whole path" } });
+    let model_or_open = json!({ "model": { "type": "string", "description": "the model's file (.sketchcraft, .skp, .fbx, .obj, .glb, .gltf or .dxf), best as a whole path; if not said, the one opened last" } });
     let real = json!({
         "date": { "type": "string", "description": "for the real sun at the place the model says it is (open_model says if it does): the day, like 2026-06-21 (today if not said). sun said outright wins over it" },
         "clock": { "type": "string", "description": "the time of day for the real sun, like 15:30 (13:00 if not said); a model with no place has no real sun" },
@@ -1123,15 +1587,16 @@ pub fn catalog() -> Value {
     });
     let walk = json!({
         "views": { "type": "array", "items": { "type": "string" }, "description": "the places, as views of the model or saved in the window, by name; \"all\" is every one, and is what's used if no place is said. Up to 12 places (8 at height 2048)" },
-        "places": { "type": "array", "description": "and places of your own, each looking north to begin with", "items": { "type": "object", "required": ["eye"], "properties": { "eye": place("where the eye is, in metres"), "name": { "type": "string", "description": "what to call it (Place 2, Place 3... if not said)" } } } },
+        "places": { "type": "array", "description": "and places of your own, each looking north to begin with", "items": { "type": "object", "required": ["eye"], "properties": { "eye": place("where the eye is, in meters"), "name": { "type": "string", "description": "what to call it (Place 2, Place 3... if not said)" } } } },
         "height": { "type": "integer", "enum": crate::walk::HEIGHTS, "description": "how tall each panorama is in pixels, and twice that wide: 512 (a small file), 1024 (if not said; about 0.3 MB a place) or 2048 (sharper in a headset; about 1 MB a place, and up to 8 places)" },
     });
     let tool = |name: &str, what: &str, props: Value, needs: &[&str], reads: bool| json!({ "name": name, "description": what, "inputSchema": { "type": "object", "properties": props, "required": needs }, "annotations": { "readOnlyHint": reads, "openWorldHint": false } });
     let save = |what: &str| json!({ "save_to": { "type": "string", "description": what } });
     json!([
-        tool("open_model", "Opens a model, and says which views and lights it has, how big it is, where the sun would be good, and where on Earth it says it is (location), if it does.", model.clone(), &["model"], true),
-        tool("scene_info", "Says what's in a model that a picture can be changed by: its materials (names to use in materials, with their colour and finish), the ready-made ones, its lights and views, and how big it is. Opens the model if it isn't the one open.", model_or_open.clone(), &[], true),
+        tool("open_model", "Opens a model, or a scene that was saved (.rendercraft: then pictures and films start from what's in it, and what a command says goes on top), and says which views and lights it has, how big it is, where the sun would be good, and where on Earth it says it is (location), if it does.", model.clone(), &["model"], true),
+        tool("scene_info", "Says what's in a model that a picture can be changed by: its materials (names to use in materials, with their color and finish), the ready-made ones, its lights and views, and how big it is. Opens the model if it isn't the one open.", model_or_open.clone(), &[], true),
         tool("render_picture", "Draws a picture of a model and shows it. It's only kept if save_to says where.", join(&[&model_or_open, &camera, &light, &real, &out, &save("where to keep it, ending in .png or .jpg")]), &[], false),
+        tool("save_scene", "Saves the model with everything that's asked for (lights, props, materials, sky...) as one .rendercraft file, which opens in RenderCraft's window, in open_model and with the model on any computer. If the model that's open is a scene, what's asked for goes on top of what's in it.", join(&[&model_or_open, &camera, &light, &real, &json!({ "with_model": { "type": "boolean", "description": "put the model in the file too, so that it opens anywhere (true if not said)" } }), &save("where to put it, ending in .rendercraft")]), &["save_to"], false),
         tool("make_film", "Makes a film of a model: the camera moves, the sun goes round, lights change. It works on after it answers.", join(&[&model_or_open, &camera, &light, &real, &out, &film, &save("where to put it, ending in .mp4 or .gif")]), &["save_to"], false),
         tool("make_walkthrough", "Makes a walkthrough of a model: a web page of 360 panoramas from several places (views of the model, saved ones, or places to stand), with rings to go from one to the next. It works offline on a computer, a phone and in a headset's browser (not live: each place is a picture). It answers when it's done, which takes a while.", join(&[&model_or_open, &walk, &light, &real, &json!({
             "ceiling": { "type": "boolean", "description": "false leaves a room open that was drawn without a ceiling" },
@@ -1219,7 +1684,8 @@ mod tests {
         vec![
             json!({ "cmd": "open_model", "model": "scene/room.sketchcraft" }),
             json!({ "cmd": "scene_info", "model": "scene/room.sketchcraft" }),
-            json!({ "cmd": "render_picture", "model": "m.sketchcraft", "view": "Sofa", "materials": [{ "name": "fabric", "ready": "Walnut", "colour": "#ff8800" }], "eye": [1, 2, 3], "blur": 40, "focus": 2.5, "size": [64, 36], "samples": 1, "time": "dusk", "lights": [{ "name": "Lamp", "on": false }], "date": "2026-06-21", "clock": "15:30", "image": true }),
+            json!({ "cmd": "render_picture", "model": "m.sketchcraft", "view": "Sofa", "materials": [{ "name": "fabric", "ready": "Walnut", "color": "#ff8800" }], "eye": [1, 2, 3], "blur": 40, "focus": 2.5, "size": [64, 36], "samples": 1, "time": "dusk", "cover": [{ "at": [1, 2, 0], "mix": "forest", "seed": 3 }], "terrain": [{ "form": "mountain", "at": [0, 900, 0] }], "rows": [{ "path": [[0, 0, 0], [9, 0, 0]], "kinds": ["tree-pine"], "spacing": 3 }], "sky": "sky.hdr", "sky_turn": 90, "sky_behind": 0.5, "lights": [{ "name": "Lamp", "on": false }], "date": "2026-06-21", "clock": "15:30", "image": true }),
+            json!({ "cmd": "save_scene", "model": "scene/room.sketchcraft", "save_to": "a.rendercraft", "haze": 20, "with_model": false }),
             json!({ "cmd": "make_film", "model": "m.sketchcraft", "save_to": "f.mp4", "seconds": 2, "move": "push-in", "ease": "soft", "fps": 30, "camera_points": [{ "at": 0 }] }),
             json!({ "cmd": "make_walkthrough", "model": "m.sketchcraft", "save_to": "w.html", "views": ["all", "Sofa"], "places": [{ "eye": [1, 2, 1.6], "name": "Hall" }], "height": 512, "samples": 4, "time": "dusk" }),
             json!({ "cmd": "film_status" }),
@@ -1242,6 +1708,7 @@ mod tests {
             let said = match c {
                 Command::OpenModel(_) => "open_model",
                 Command::SceneInfo(_) => "scene_info",
+                Command::SaveScene(_) => "save_scene",
                 Command::RenderPicture(_) => "render_picture",
                 Command::MakeFilm(_) => "make_film",
                 Command::MakeWalkthrough(_) => "make_walkthrough",
@@ -1330,16 +1797,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// "colour" is how it was spelled up to 0.3.2: what was written for that goes on working.
+    #[test]
+    fn both_spellings_of_color_are_understood_and_one_is_told() {
+        for key in ["color", "colour"] {
+            let m: MaterialArg = serde_json::from_value(json!({ "name": "x", key: "#ff0000" })).unwrap();
+            assert_eq!(m.colour.as_deref(), Some("#ff0000"));
+            let l: LightArg = serde_json::from_value(json!({ "name": "x", key: "#ff0000" })).unwrap();
+            assert_eq!(l.colour.as_deref(), Some("#ff0000"));
+        }
+        let told = format!("{}{}", catalog(), include_str!("../docs/COMMANDS.md")).to_lowercase();
+        for word in ["colour", "metre", "grey"] {
+            assert!(!told.contains(word), "{word}");
+        }
+    }
+
     #[test]
     fn a_material_is_made_from_what_is_said() {
         let m = |v: Value| serde_json::from_value::<MaterialArg>(v).unwrap().coat().map_err(|e| e.to_string());
         let c = m(json!({ "name": "x", "ready": " brass ", "rough": 0.9 })).unwrap();
         assert_eq!((c.metal, c.rough, c.glass), (Some(1.0), Some(0.9), Some(false)));
-        let c = m(json!({ "name": "x", "colour": "#ff0000", "rough": 5, "glass": true })).unwrap();
+        let c = m(json!({ "name": "x", "color": "#ff0000", "rough": 5, "glass": true })).unwrap();
         assert!(c.rough == Some(1.0) && c.glass == Some(true) && c.color.unwrap().x > 0.9);
         assert!(m(json!({ "name": "x" })).unwrap_err().contains("has to say what it becomes"));
         assert!(m(json!({ "name": "x", "ready": "Gold leaf" })).unwrap_err().contains("Brass"));
-        assert!(m(json!({ "name": "x", "colour": "red" })).unwrap_err().contains("#ff8800"));
+        assert!(m(json!({ "name": "x", "color": "red" })).unwrap_err().contains("#ff8800"));
         assert!(m(json!({ "name": "x", "metal": f64::MAX })).unwrap_err().contains("numbers") && m(json!({ "name": "x", "metal": 1e9 })).is_ok() && serde_json::from_value::<MaterialArg>(json!({ "name": "x", "shiny": 1 })).is_err());
         assert_eq!(hex(window::linear([160, 48, 32])), "#a03020");
     }
@@ -1433,5 +1915,53 @@ mod tests {
         assert!(s.run_json(walk(at("old.html"), json!({ "replace": true }))).unwrap_err().to_string().contains("wasn't made here"));
         assert_eq!(std::fs::read_to_string(at("old.html")).unwrap(), "mine");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// What's saved as a scene is drawn the same when it's opened somewhere else, and more can go on top of it.
+    #[test]
+    fn a_scene_that_is_opened_draws_the_same_picture() {
+        let at = std::env::temp_dir().join(format!("rendercraft-kept-{}", safe::fresh()));
+        std::fs::create_dir_all(&at).unwrap();
+        let s = Session::new();
+        let (scene, plainly) = (at.join("a.rendercraft"), json!({ "size": [160, 90], "samples": 8, "image": false }));
+        let with = |more: Value| Value::Object(plainly.as_object().unwrap().clone().into_iter().chain(more.as_object().unwrap().clone()).collect());
+        let draw = |more: Value, to: &str| {
+            let mut c = with(more);
+            (c["cmd"], c["save_to"]) = ("render_picture".into(), json!(at.join(to)));
+            s.run_json(c).unwrap();
+            image::open(at.join(to)).unwrap().to_rgb8()
+        };
+        let put = json!({ "model": "scene/room.sketchcraft", "sun": [200, 20], "add_lights": [{ "kind": "bulb", "at": [3, 2, 2], "name": "Mine", "color": "#ff2000", "brightness": 3 }], "props": [{ "kind": "shrub", "at": [3, 2, 0] }] });
+        let first = draw(put.clone(), "a.png");
+        let mut save = put;
+        (save["cmd"], save["save_to"]) = ("save_scene".into(), json!(scene));
+        let said = s.run_json(save).unwrap();
+        assert!(said["message"].as_str().unwrap().contains("with the model in it"));
+        let info = s.run_json(json!({ "cmd": "open_model", "model": scene })).unwrap();
+        assert!(info["scene"] == true && info["lights"].as_array().unwrap().iter().any(|l| l["name"] == "Mine"));
+        let apart = |a: &image::RgbImage, b: &image::RgbImage| a.iter().zip(b.iter()).map(|(a, b)| f64::from(a.abs_diff(*b))).sum::<f64>() / a.len() as f64;
+        let again = draw(json!({}), "b.png");
+        assert!(apart(&first, &again) < 1.0, "{}", apart(&first, &again));
+        // a light of the scene is changed by its name, and the rest stays
+        let out = draw(json!({ "lights": [{ "name": "mine", "on": false }] }), "c.png");
+        assert!(apart(&first, &out) > 3.0, "{}", apart(&first, &out));
+        assert!(s.run_json(json!({ "cmd": "save_scene", "save_to": at.join("a.png") })).is_err());
+        std::fs::remove_dir_all(&at).unwrap();
+    }
+
+    #[test]
+    fn a_prop_can_be_a_file_of_ones_own() {
+        let at = std::env::temp_dir().join(format!("rendercraft-car-{}.obj", safe::fresh()));
+        std::fs::write(&at, "v 0 0 0\nv 4000 0 0\nv 4000 0 1500\nv 0 1800 1500\nf 1 2 3\nf 1 3 4\n").unwrap();
+        let of = |v: Value| kind_of(&serde_json::from_value(v).unwrap());
+        let a = of(json!({ "file": at, "at": [0, 0, 0] })).unwrap();
+        assert_eq!(of(json!({ "file": at, "at": [1, 0, 0] })).unwrap(), a);
+        assert_ne!(of(json!({ "file": at, "at": [1, 0, 0], "up": "y", "units": "ft" })).unwrap(), a);
+        crate::own::add(&a, "Wedge of mine").unwrap();
+        assert_eq!(of(json!({ "kind": "wedge of MINE", "at": [0, 0, 0] })).unwrap(), a);
+        for bad in [json!({ "at": [0, 0, 0] }), json!({ "kind": "sofa", "file": at, "at": [0, 0, 0] }), json!({ "file": at, "at": [0, 0, 0], "units": "leagues" }), json!({ "file": r"\\\\far\\a.obj", "at": [0, 0, 0] }), json!({ "file": "/no/such.obj", "at": [0, 0, 0] }), json!({ "kind": "sofa", "units": "cm", "at": [0, 0, 0] })] {
+            assert!(of(bad.clone()).is_err(), "{bad}");
+        }
+        std::fs::remove_file(&at).unwrap();
     }
 }
