@@ -447,7 +447,6 @@ impl App {
     pub(super) fn props_page(&mut self, ui: &mut egui::Ui) {
         ui.set_width(WIDE);
         ui.add_space(6.0);
-        self.browse(ui);
         match self.prop_click {
             PropClick::Walk(_) => hint(ui, "Click in the picture where to walk, one place after the other. Esc when done."),
             PropClick::Path(_) => hint(ui, "Click in the picture where the row goes, one place after the other. Esc when done."),

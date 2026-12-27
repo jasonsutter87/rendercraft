@@ -184,6 +184,10 @@ impl App {
                         }
                     });
                 }
+                // (here, so that it's in the same place whichever page is open, and doesn't scroll away)
+                if self.name.is_some() && self.when_idle(ui, |ui| style::says(button(ui, None, "Library", false, None), "Everything you can put in a scene, with a picture of each")).inner.clicked() {
+                    self.open_library();
+                }
                 self.newer(ui);
                 self.assistant_sign(ui);
             });

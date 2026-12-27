@@ -131,7 +131,6 @@ impl App {
     pub(super) fn materials_page(&mut self, ui: &mut egui::Ui) {
         ui.set_width(WIDE);
         ui.add_space(6.0);
-        self.browse(ui);
         if let Some(m) = self.mat_put {
             hint(ui, &format!("Click the surface that's to be {}. Esc stops.", m.name.to_lowercase()));
         }
