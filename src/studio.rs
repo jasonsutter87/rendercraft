@@ -86,7 +86,7 @@ impl Stage {
             from.surfaces.truncate(with);
             from.surfaces.retain(without);
             scene = build::scene(&from);
-            let inside = rooms.iter().filter(|_| !saved).enumerate().filter_map(|(i, r)| Some((if i == 0 { "Inside".into() } else { format!("Inside {}", i + 1) }, r.view(&whole)?)));
+            let inside = rooms.iter().take(MOST_INSIDE).filter(|_| !saved).enumerate().filter_map(|(i, r)| Some((if i == 0 { "Inside".into() } else { format!("Inside {}", i + 1) }, r.view(&whole)?)));
             views = inside.collect::<Vec<_>>().into_iter().chain(views).collect();
             let up = card.upload(&whole, &environment)?;
             closed = Some((Arc::new(whole), up, rooms.iter().map(|r| r.top).fold(f64::NEG_INFINITY, f64::max) as f32));
@@ -95,6 +95,9 @@ impl Stage {
         Ok(Stage { scene: Arc::new(scene), up, closed, views, location, unknown: from.scenery.unknown })
     }
 }
+
+/// Looking for a good view of a room takes about a second: as many rooms as this get one.
+const MOST_INSIDE: usize = 24;
 
 impl Stage {
     /// The same for the window, which wants to know what is under the pointer.
@@ -520,11 +523,23 @@ fn small(card: &Card, stage: &Stage, view: usize) -> Result<RgbImage> {
 /// The next of those, if there is one; a view that can't be drawn just goes without.
 fn next_small(card: &Card, stage: &Stage, seen: &mut usize, tell: &impl Fn(Tell) -> bool) {
     if *seen < stage.views.len() {
-        if let Ok(p) = small(card, stage, *seen) {
-            tell(Tell::Small(*seen, p));
-        }
+        // (counted first: one that goes wrong isn't tried again)
+        let i = *seen;
         *seen += 1;
+        if let Ok(p) = small(card, stage, i) {
+            tell(Tell::Small(i, p));
+        }
     }
+}
+
+/// Does one thing that was asked. If it goes wrong in a way nobody foresaw, that is said, and the next is done as ever: this
+/// thread is the only one there is, and without it the window would wait for good.
+fn safely<T>(tell: &impl Fn(Tell) -> bool, work: impl FnOnce() -> T) -> Option<T> {
+    let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).ok();
+    if done.is_none() {
+        tell(Tell::Trouble("Something went wrong in RenderCraft with this model. If the picture doesn't come back, open it again.".into()));
+    }
+    done
 }
 
 /// Runs until the window is gone.
@@ -546,7 +561,7 @@ pub fn run(asks: Receiver<Ask>, tell: impl Fn(Tell) -> bool) {
                 Some(s) if seen < s.views.len() => match asks.try_recv() {
                     Ok(ask) => ask,
                     Err(TryRecvError::Empty) => {
-                        next_small(&card, s, &mut seen, &tell);
+                        safely(&tell, || next_small(&card, s, &mut seen, &tell));
                         continue;
                     }
                     Err(TryRecvError::Disconnected) => return,
@@ -556,16 +571,16 @@ pub fn run(asks: Receiver<Ask>, tell: impl Fn(Tell) -> bool) {
                     Err(_) => return,
                 },
             };
-            hear(ask, &card, &mut stage, &mut wish, &mut seen, &asks, &tell);
+            safely(&tell, || hear(ask, &card, &mut stage, &mut wish, &mut seen, &asks, &tell));
             continue;
         }
         let (Some(s), Some(w)) = (&stage, &wish) else { continue };
-        match draw(&card, s, w, &mut seen, &asks, &tell) {
+        match safely(&tell, || draw(&card, s, w, &mut seen, &asks, &tell)).unwrap_or_else(|| Ok(vec![])) {
             Ok(then) => {
                 wish = None;
                 // (all of what was asked meanwhile, in order: opening and saving are not to be lost)
                 for ask in then {
-                    hear(ask, &card, &mut stage, &mut wish, &mut seen, &asks, &tell);
+                    safely(&tell, || hear(ask, &card, &mut stage, &mut wish, &mut seen, &asks, &tell));
                 }
             }
             Err(e) => {
@@ -900,6 +915,17 @@ mod tests {
         ask.send(Ask::Stop).unwrap();
         while !matches!(next(), Tell::Stopped) {}
         assert!(!to.exists());
+    }
+
+    #[test]
+    fn something_that_goes_wrong_is_said_and_is_not_the_end() {
+        let said = std::cell::Cell::new(0);
+        let tell = |t: Tell| {
+            said.set(said.get() + u32::from(matches!(t, Tell::Trouble(_))));
+            true
+        };
+        assert_eq!(safely(&tell, || std::panic::resume_unwind(Box::new("x")) as i32), None);
+        assert_eq!((safely(&tell, || 2), said.get()), (Some(2), 1));
     }
 
     #[test]

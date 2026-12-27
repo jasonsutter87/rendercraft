@@ -216,7 +216,7 @@ mod tests {
                         outer.reverse();
                     }
                     let face = WFace { owner: f.len() as u32, group: None, face: None, outer: outer.clone(), holes: vec![], normal, color: None, back_color: None, material: None, place: None, uv: None, vcol: None, uv2: None, cut: 0, tag: None };
-                    f.push(Surface { outer, holes: vec![], normal, names: vec!["Part".into()], material: None, color: [0.8; 3], face });
+                    f.push(Surface { outer, holes: vec![], normal, names: ["Part".into()].into(), material: None, color: [0.8; 3], face });
                 }
             }
         };
