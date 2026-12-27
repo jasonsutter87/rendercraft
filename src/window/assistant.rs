@@ -93,6 +93,13 @@ fn answer(to: &Sender<Want>, ctx: &egui::Context, want: &str, args: Value) -> Re
     }
 }
 
+impl Assistant {
+    /// One is let in, or waited for.
+    pub(super) fn is_on(&self) -> bool {
+        self.on.is_some()
+    }
+}
+
 impl App {
     pub(super) fn ask_about_assistant(&mut self) {
         self.assistant.asking = true;

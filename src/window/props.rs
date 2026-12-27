@@ -1,18 +1,17 @@
 //! The page of props: people, plants, furniture and grass, to put in the picture beside the model. Pick one here, click where
 //! it goes, and drag it about in the picture after that.
 
-use crate::cover::{Cover, Mix, MOST_COVERS};
+use crate::cover::{Cover, Mix};
 use crate::land::{self, Form, Land, HEIGHTS, MOST_LANDS, WIDTHS};
 use crate::props::{Lawn, Prop, MOST_LAWNS, MOST_PROPS, MOST_STEPS, PACES, SIZES};
-use crate::rows::{self, Row, ASIDE, MOST_PLACES, MOST_ROWS, SPACINGS};
-use crate::shapes::{self, Group};
+use crate::rows::{self, Row, ASIDE, MOST_PLACES, SPACINGS};
+use crate::shapes;
 use crate::style::{self, button, hint, strong, WIDE};
 use crate::trace::placed::{self, Copy};
 use crate::trace::Scene;
 use eframe::egui::{self, RichText, Stroke};
 use glam::Vec3;
 use super::lens::Lens;
-use super::stage::stage_id;
 use super::widgets::slider;
 use super::scene_list::Held;
 use super::App;
@@ -214,25 +213,6 @@ impl App {
         self.touch(false);
     }
 
-    /// Surfaces of the model with something growing on them.
-    fn cover_list(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(12.0);
-        ui.label(RichText::new("Cover a surface").font(strong(15.0)));
-        let room = self.coats.props.covers.len() < MOST_COVERS;
-        ui.horizontal_wrapped(|ui| {
-            for mix in Mix::ALL {
-                let on = self.prop_click == PropClick::Cover(mix);
-                let r = ui.add_enabled(room, egui::Button::selectable(on, mix.name()));
-                if style::says(r, "Then click a surface of the model. It's covered to its edges, up and down slopes.").clicked() {
-                    (self.prop_click, self.prop, self.cover_trouble) = (if on { PropClick::Pick } else { PropClick::Cover(mix) }, None, None);
-                }
-            }
-        });
-        if let Some(t) = self.cover_trouble {
-            super::widgets::trouble(ui, &self.art, t);
-        }
-    }
-
     /// How a covered surface is set.
     pub(super) fn cover_settings(&mut self, ui: &mut egui::Ui, i: usize) {
         let mut moving = false;
@@ -286,15 +266,6 @@ impl App {
         ui.add_space(12.0);
         ui.label(RichText::new("Hills and mountains").font(strong(15.0)));
         let room = self.coats.props.lands.len() < MOST_LANDS;
-        ui.horizontal_wrapped(|ui| {
-            for form in Form::MADE {
-                let on = self.prop_click == PropClick::Land(form.clone());
-                let r = ui.add_enabled(room, egui::Button::selectable(on, form.name()));
-                if style::says(r, "Then click the ground where the middle of it goes").clicked() {
-                    (self.prop_click, self.prop, self.land_trouble) = (if on { PropClick::Pick } else { PropClick::Land(form) }, None, None);
-                }
-            }
-        });
         if room && style::says(button(ui, None, "Your own height map…", false, Some(WIDE)), "A grayscale picture: black is low, white is high, and north is at its top").clicked() {
             if let Some(p) = rfd::FileDialog::new().add_filter("Height maps", &["png", "jpg", "jpeg"]).pick_file() {
                 let form = Form::Map(p);
@@ -342,21 +313,6 @@ impl App {
         }
         if moving {
             self.lands_changed(&was, true);
-        }
-    }
-
-    /// Trees and hedges along paths.
-    fn row_list(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(12.0);
-        ui.label(RichText::new("Plant along a path").font(strong(15.0)));
-        let room = self.coats.props.rows.len() < MOST_ROWS;
-        for (name, says, row) in [
-            ("A row of trees", "Pines to begin with; choose others here. Click the places it goes past, and Esc when done.", Row::new(&["tree-pine", "tree-pine-young"])),
-            ("A hedge", "Click the corners it goes round, and Esc when done.", Row::new(&["hedge"])),
-        ] {
-            if room && style::says(button(ui, None, name, false, Some(WIDE)), says).clicked() {
-                self.new_row(row);
-            }
         }
     }
 
@@ -453,37 +409,30 @@ impl App {
             PropClick::Land(_) | PropClick::MoveLand(_) => hint(ui, "Click the ground where the middle of it goes: far off for a mountain. Esc stops."),
             PropClick::Cover(_) => hint(ui, "Click a surface of the model to cover it. Esc stops."),
             PropClick::New(_) | PropClick::Move(_) => hint(ui, "Click in the picture where it goes. Esc stops."),
-            _ => hint(ui, "Pick something, then click where it goes. Drag it in the picture to move it."),
+            _ => hint(ui, "Pick something in the library, then click where it goes. Drag it in the picture to move it."),
         }
         self.scene_list(ui);
         let room = self.coats.props.set.len() < MOST_PROPS;
-        for (group, title) in [(Group::People, "People"), (Group::Plants, "Plants"), (Group::Furniture, "Furniture")] {
-            ui.add_space(8.0);
-            ui.label(RichText::new(title).font(strong(15.0)));
-            ui.horizontal_wrapped(|ui| {
-                for e in shapes::LIBRARY.iter().filter(|e| e.group == group) {
-                    let on = self.prop_click == PropClick::New(e.id.into());
-                    let r = ui.add_enabled(room, egui::Button::selectable(on, e.name));
-                    if r.clicked() {
-                        if r.has_focus() {
-                            ui.memory_mut(|m| m.request_focus(stage_id()));
-                        }
-                        (self.prop_click, self.prop) = (if on { PropClick::Pick } else { PropClick::New(e.id.into()) }, None);
-                    }
-                }
-            });
-        }
         self.own_list(ui, room);
-        self.row_list(ui);
-        self.cover_list(ui);
+        if let Some(t) = self.cover_trouble {
+            super::widgets::trouble(ui, &self.art, t);
+        }
         self.lawn_list(ui);
         self.land_list(ui);
-        if !self.coats.props.covers.is_empty() || !self.coats.props.rows.is_empty() || !self.coats.props.lawns.is_empty() || self.coats.props.set.iter().any(Prop::grows) {
-            ui.add_space(12.0);
-            if slider(ui, "Breeze in the video", &mut self.coats.props.breeze, 0.0..=1.0, 0.05, |v| if v == 0.0 { "None".into() } else { format!("{:.0}%", v * 100.0) }) {
-                self.touch(true);
-            }
+        ui.add_space(12.0);
+        self.breeze(ui);
+    }
+
+    /// How much the plants move in a video. False if there are none.
+    pub(super) fn breeze(&mut self, ui: &mut egui::Ui) -> bool {
+        let p = &self.coats.props;
+        if p.covers.is_empty() && p.rows.is_empty() && p.lawns.is_empty() && !p.set.iter().any(Prop::grows) {
+            return false;
         }
+        if slider(ui, "Breeze", &mut self.coats.props.breeze, 0.0..=1.0, 0.05, |v| if v == 0.0 { "None".into() } else { format!("{:.0}%", v * 100.0) }) {
+            self.touch(true);
+        }
+        true
     }
 
     /// How one that was put down is set.
@@ -578,7 +527,7 @@ impl App {
             PropClick::Land(_) | PropClick::MoveLand(_) => "Click the ground where the middle of it goes",
             PropClick::Cover(_) => "Click a surface to cover it",
             PropClick::New(_) | PropClick::Move(_) => "Click where it goes",
-            _ if self.coats.props.set.is_empty() => "Pick something on the right to put in the picture",
+            _ if self.coats.props.set.is_empty() => "Pick something in the library to put in the picture",
             _ => "Drag a thing to move it, click it to change it",
         }
     }

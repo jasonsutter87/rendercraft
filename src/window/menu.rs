@@ -5,7 +5,6 @@
 
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers};
 use std::sync::mpsc::Receiver;
-use super::desk::Desk;
 use super::App;
 
 use super::about::WEBSITE;
@@ -260,7 +259,7 @@ impl App {
             Act::Assistant => self.ask_about_assistant(),
             Act::Sketchcraft => self.edit_in_sketchcraft(),
             Act::Library => self.open_library(),
-            Act::PanelsBack => (self.desk.panels, self.opened) = (Desk::default().panels, [None; 2]),
+            Act::PanelsBack => self.panels_back(),
             Act::Bigger => egui::gui_zoom::zoom_in(ctx),
             Act::Smaller => egui::gui_zoom::zoom_out(ctx),
             Act::ActualSize => ctx.set_zoom_factor(1.0),

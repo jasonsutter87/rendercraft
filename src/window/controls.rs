@@ -38,32 +38,40 @@ pub(super) fn plain_row<R>(ui: &mut egui::Ui, name: &str, end: impl FnOnce(&mut 
 const TIMES: [(&str, f32); 3] = [("Day", 0.0), ("Dusk", sun::DUSK), ("Night", sun::NIGHT)];
 
 impl App {
-    /// Everything beside the picture.
+    /// The settings.
     pub(super) fn side(&mut self, ui: &mut egui::Ui) {
-        let c = colours(ui);
-        egui::Panel::bottom("finish").resizable(false).frame(egui::Frame::NONE.fill(c.panel).inner_margin(pad(EDGE, 16.0))).show(ui, |ui| self.finish(ui));
-        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(c.panel)).show(ui, |ui| {
-            egui::Frame::NONE.inner_margin(egui::Margin { left: EDGE as i8, right: EDGE as i8, top: 14, bottom: 0 }).show(ui, |ui| {
-                let mut film = usize::from(self.reel.on);
-                if self.when_idle(ui, |ui| style::choose(ui, &mut film, &["Picture", "Video"])).inner {
-                    self.turn_film(film == 1);
-                }
-                ui.horizontal(|ui| {
-                    style::tabs(ui, &mut self.tab, &["Scene", "Lights", "Materials", "Props"], WIDE - 26.0 - 10.0);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.panel_menu(ui, CONTROLS));
-                });
-            });
-            ui.add(egui::Separator::default().spacing(0.0));
-            let tab = self.tab;
-            egui::ScrollArea::vertical().id_salt(("page", tab)).auto_shrink(false).show(ui, |ui| {
-                egui::Frame::NONE.inner_margin(pad(EDGE, 4.0)).show(ui, |ui| match tab {
-                    1 => self.lights_page(ui),
-                    2 => self.materials_page(ui),
-                    3 => self.props_page(ui),
-                    _ => self.controls(ui),
-                });
+        egui::Frame::NONE.inner_margin(egui::Margin { left: EDGE as i8, right: EDGE as i8, top: 6, bottom: 0 }).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                style::tabs(ui, &mut self.tab, &[if self.reel.on { "Video" } else { "Picture" }, "Lights", "Materials", "Props"], WIDE - 26.0 - 10.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.panel_menu(ui, CONTROLS));
             });
         });
+        ui.add(egui::Separator::default().spacing(0.0));
+        let tab = self.tab;
+        egui::ScrollArea::vertical().id_salt(("page", tab)).auto_shrink(false).show(ui, |ui| {
+            egui::Frame::NONE.inner_margin(pad(EDGE, 4.0)).show(ui, |ui| match tab {
+                1 => self.lights_page(ui),
+                2 => self.materials_page(ui),
+                3 => self.props_page(ui),
+                _ => self.controls(ui),
+            });
+        });
+    }
+
+    /// A part of the settings that folds, and stays as it was left.
+    fn part(&mut self, ui: &mut egui::Ui, name: &str, add: impl FnOnce(&mut App, &mut egui::Ui)) {
+        let folded = self.desk.folded.iter().position(|f| f == name);
+        if style::fold(ui, name, folded.is_none()) {
+            match folded {
+                Some(i) => _ = self.desk.folded.remove(i),
+                None => self.desk.folded.push(name.into()),
+            }
+        }
+        if folded.is_none() {
+            ui.push_id(name, |ui| add(self, ui));
+            ui.add_space(8.0);
+        }
+        ui.add(egui::Separator::default().spacing(2.0));
     }
 
     /// Which of `TIMES` it is.
@@ -77,16 +85,36 @@ impl App {
 
     fn controls(&mut self, ui: &mut egui::Ui) {
         ui.set_width(WIDE);
-        self.views_and_lens(ui);
-        self.section_controls(ui);
-        self.time_of_day(ui);
-        self.weather_controls(ui);
-        self.look_controls(ui);
-        self.backdrop_controls(ui);
-        self.live_controls(ui);
-        self.gpu_choice(ui);
-        self.output(ui);
-        self.passes_switch(ui);
+        if self.reel.on {
+            self.part(ui, "Camera move", App::moves);
+            self.part(ui, "Timing", App::timing);
+            self.part(ui, "Through the video", App::through_the_film);
+            self.part(ui, "File", App::output);
+        }
+        self.part(ui, "Camera", |app, ui| {
+            app.views_and_lens(ui);
+            app.section_controls(ui);
+        });
+        self.part(ui, "Daylight", |app, ui| {
+            app.time_of_day(ui);
+            app.weather_controls(ui);
+        });
+        self.part(ui, "Look", |app, ui| {
+            app.look_controls(ui);
+            app.backdrop_controls(ui);
+        });
+        if !self.reel.on {
+            self.part(ui, "File", |app, ui| {
+                app.output(ui);
+                app.passes_switch(ui);
+                app.other_saves(ui);
+            });
+        }
+        self.part(ui, "Live picture", |app, ui| {
+            app.live_controls(ui);
+            app.gpu_choice(ui);
+        });
+        ui.add_space(12.0);
     }
 
     /// A cut through the model, to see inside: from above (a plan) or from the front (what's between the camera and the plane
@@ -177,8 +205,6 @@ impl App {
 
     /// Finishing touches over the picture, changing nothing in the scene: warmth, contrast, a gentle bloom.
     fn look_controls(&mut self, ui: &mut egui::Ui) {
-        heading(ui, "Look");
-        ui.add_space(2.0);
         let mut moved = false;
         moved |= slider(ui, "Warmth", &mut self.post.warmth, -1.0..=1.0, 0.02, |v| if v.abs() < 0.03 { "Neutral".into() } else if v > 0.0 { format!("Warm {:.0}%", v * 100.0) } else { format!("Cool {:.0}%", -v * 100.0) });
         moved |= slider(ui, "Contrast", &mut self.post.contrast, -1.0..=1.0, 0.02, signed);
@@ -245,8 +271,6 @@ impl App {
 
     /// How long the picture on the screen is left to get better, and whether it follows the model's file. Not for saved pictures.
     fn live_controls(&mut self, ui: &mut egui::Ui) {
-        heading(ui, "Live picture");
-        ui.add_space(2.0);
         let mut changed = false;
         let mut samples = self.desk.live_samples;
         plain_row(ui, "Stop at", |ui| {

@@ -52,7 +52,7 @@ fn everything_that_can_be_used_has_a_name() {
     app.coats.props.covers.push(crate::cover::Cover::new(Vec3::ZERO, crate::cover::Mix::Lawn));
     app.coats.props.rows.push(crate::rows::Row::new(&["hedge"]));
     app.coats.props.lands.push(crate::land::Land::new(crate::land::Form::Hill, Vec3::X * 90.0));
-    for page in ["welcome", "top", "scene", "lights", "props", "film", "timeline", "picture", "saving"] {
+    for page in ["welcome", "top", "scene", "lights", "props", "film", "timeline", "picture", "saving", "library", "whole"] {
         app.tab = match page { "lights" => 1, "props" => 3, _ => 0 };
         app.reel.on = page == "film" || page == "timeline";
         app.note = match page {
@@ -67,6 +67,9 @@ fn everything_that_can_be_used_has_a_name() {
                 "top" => app.top(ui),
                 "timeline" => app.timeline(ui),
                 "picture" => app.stage(ui),
+                "saving" => app.finish(ui),
+                "library" => app.library(ui),
+                "whole" => _ = app.whole(ui),
                 _ => app.side(ui),
             });
             check(page, nodes);
@@ -215,10 +218,12 @@ fn anything_in_the_library_is_found_and_put_down_from_the_keyboard() {
     app.camera.target = from + way * 1.5 - Vec3::Z * from.z.max(0.5);
     let both = |app: &mut App, e| show(&ctx, e, |ui| {
         app.stage(ui);
-        app.library_window(ui.ctx());
+        app.shelf_keys(ui.ctx());
+        let at = egui::Rect::from_min_max(egui::pos2(0.0, 700.0), SCREEN.max);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(at), |ui| app.library(ui));
     });
     both(&mut app, vec![]);
-    let mut pick = |app: &mut App, words: &str| {
+    let pick = |app: &mut App, words: &str| {
         app.open_library();
         both(app, vec![]);
         let nodes = both(app, vec![]);
@@ -239,15 +244,56 @@ fn anything_in_the_library_is_found_and_put_down_from_the_keyboard() {
     assert!(app.coats.props.lands.len() == 1);
     pick(&mut app, "walnut");
     assert!(app.tab == 2 && app.mat_put.is_none() && app.coats.set.len() == 1, "{:?}", app.coats.set);
-    // nothing by that name: it stays open, and Esc puts it away
+    // nothing by that name: nothing is taken, and Esc goes back to the picture
+    let before = app.prop_click.clone();
     app.open_library();
     both(&mut app, vec![]);
     both(&mut app, vec![Event::Text("zzz".into())]);
-    both(&mut app, press(Key::Enter, Modifiers::NONE));
-    assert!(app.shelf.open);
     both(&mut app, press(Key::Escape, Modifiers::NONE));
-    both(&mut app, vec![]);
-    assert!(!app.shelf.open);
+    for _ in 0..3 {
+        both(&mut app, vec![]);
+    }
+    assert!(app.prop_click == before && ctx.memory(|m| m.has_focus(stage::stage_id())));
+}
+
+/// The whole window: the keys for the panels, which aren't for when something is typed; and what floats keeps clicks to itself.
+#[test]
+fn panels_are_hidden_by_key_and_what_floats_is_not_the_picture() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    let whole = |app: &mut App, e: Vec<Event>| _ = show(&ctx, e, |ui| {
+        app.panel_keys(ui.ctx());
+        app.whole(ui);
+    });
+    let at = |app: &App| (app.desk.strip, app.desk.side);
+    whole(&mut app, vec![]);
+    assert_eq!(at(&app), (true, true));
+    for (key, then) in [(Key::L, (false, true)), (Key::S, (false, false)), (Key::H, (true, true)), (Key::H, (false, false)), (Key::L, (true, false)), (Key::S, (true, true))] {
+        whole(&mut app, press(key, Modifiers::NONE));
+        assert_eq!(at(&app), then, "{key:?}");
+        whole(&mut app, press(key, Modifiers::COMMAND));
+        assert_eq!(at(&app), then, "with ⌘ it's something else");
+    }
+    // typed in the library, they are letters
+    whole(&mut app, press(Key::Slash, Modifiers::NONE));
+    whole(&mut app, vec![]);
+    whole(&mut app, press(Key::S, Modifiers::NONE));
+    assert_eq!(at(&app), (true, true));
+    whole(&mut app, press(Key::Escape, Modifiers::NONE));
+    // a drag over the settings or the strip doesn't turn the camera, and one over the picture does
+    let spots = app.spots(SCREEN);
+    let button = |pos, pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    for (r, turns) in [(spots.side.unwrap(), false), (spots.strip.unwrap(), false), (spots.top, false), (spots.free, true)] {
+        let (camera, from) = (app.camera.clone(), if turns { r.center() } else { r.left_center() + egui::vec2(6.0, 0.0) });
+        whole(&mut app, vec![Event::PointerMoved(from)]);
+        whole(&mut app, vec![button(from, true)]);
+        for i in 1..5 {
+            whole(&mut app, vec![Event::PointerMoved(from + egui::vec2(0.0, 9.0 * i as f32))]);
+        }
+        whole(&mut app, vec![button(from + egui::vec2(0.0, 36.0), false)]);
+        whole(&mut app, vec![]);
+        assert_eq!(app.camera != camera, turns, "{r:?}");
+    }
 }
 
 /// Something too wide moves the whole panel over, and its margin is gone (as "Save this view" did).
@@ -449,8 +495,21 @@ fn pages_to_look_at() {
     let ctx = egui::Context::default();
     let mut app = self::app(&ctx);
     ctx.set_theme(egui::Theme::Light);
-    app.open_library();
-    paint::painted(&ctx, egui::vec2(1100.0, 800.0), 1.0, |ui| app.library_window(ui.ctx())).save(dir.join("library.png")).unwrap();
+    paint::painted(&ctx, egui::vec2(1256.0, 170.0), 1.0, |ui| app.library(ui)).save(dir.join("library.png")).unwrap();
+    for (name, size, theme, film) in [("whole", [1280.0, 800.0], egui::Theme::Dark, false), ("whole light", [1280.0, 800.0], egui::Theme::Light, false), ("video", [1280.0, 800.0], egui::Theme::Dark, true), ("small", [760.0, 480.0], egui::Theme::Dark, false), ("small video", [760.0, 480.0], egui::Theme::Light, true), ("hidden", [1000.0, 640.0], egui::Theme::Dark, false)] {
+        let ctx = egui::Context::default();
+        let mut app = self::app(&ctx);
+        ctx.set_theme(theme);
+        app.coats.props.set.push(crate::props::Prop::new("tree-pine", Vec3::X * 9.0));
+        app.coats.props.lands.push(crate::land::Land::new(crate::land::Form::Mountain, Vec3::Y * 900.0));
+        app.turn_film(film);
+        app.prop_click = props::PropClick::New("tree-birch".into());
+        (app.desk.side, app.desk.strip) = (name != "hidden", name != "hidden");
+        if name == "whole light" {
+            app.note = Some(Note::Saved("house.png".into()));
+        }
+        paint::painted(&ctx, size.into(), 1.0, |ui| _ = app.whole(ui)).save(dir.join(format!("{name}.png"))).unwrap();
+    }
     let ctx = egui::Context::default();
     let mut app = self::app(&ctx);
     ctx.set_theme(egui::Theme::Light);

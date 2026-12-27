@@ -100,18 +100,28 @@ impl App {
         if !self.pen.works() || self.saving() {
             return;
         }
-        let at = egui::Rect::from_min_size(space.min + egui::vec2(14.0, 14.0), egui::vec2(170.0, 34.0));
+        let at = egui::Rect::from_min_size(self.clear(space).min, egui::vec2(170.0, 34.0));
         ui.scope_builder(egui::UiBuilder::new().max_rect(at), |ui| {
             let mut which = usize::from(self.sketch);
             if style::choose_in(ui, &mut which, &["Realistic", "Sketch"], 170.0) {
-                self.sketch = which == 1;
-                if self.sketch {
-                    let _ = self.ask.send(Ask::Stop);
-                    (self.asked, self.refining) = (None, None);
-                }
-                self.touch(false);
+                self.look_at(which == 1);
             }
         });
+    }
+
+    /// The sketch, or the real picture.
+    pub(super) fn look_at(&mut self, sketch: bool) {
+        self.sketch = sketch;
+        if sketch {
+            let _ = self.ask.send(Ask::Stop);
+            (self.asked, self.refining) = (None, None);
+        }
+        self.touch(false);
+    }
+
+    /// The part of the picture that nothing floats over.
+    fn clear(&self, space: egui::Rect) -> egui::Rect {
+        self.free.filter(|f| space.contains_rect(*f)).unwrap_or(space.shrink(14.0))
     }
 
     /// How many times taller than what will be saved the picture on the screen is.
@@ -215,8 +225,10 @@ impl App {
             };
             let shown = ui.ctx().animate_bool_with_time(egui::Id::unique("how to look round"), !self.knows || keys || self.click != Click::Look || materials || props, 0.4);
             if shown > 0.0 {
+                // (over the switch between the timeline and the library, where there's no room beside it)
+                let low = if self.reel.on && self.clear(space).width() < 800.0 { 62.0 } else { 20.0 };
                 let words = ui.painter().layout_no_wrap(say.into(), egui::FontId::proportional(14.0), Color32::WHITE.gamma_multiply(shown));
-                let at = egui::Rect::from_center_size(egui::pos2(space.center().x, space.bottom() - 34.0), words.size() + egui::vec2(28.0, 16.0));
+                let at = egui::Rect::from_center_size(egui::pos2(self.clear(space).center().x, self.clear(space).bottom() - low), words.size() + egui::vec2(28.0, 16.0));
                 ui.painter().rect_filled(at, 4.0, style::NIGHT.gamma_multiply(0.92 * shown));
                 ui.painter().galley(at.min + egui::vec2(14.0, 8.0), words, Color32::WHITE);
             }
@@ -237,7 +249,7 @@ impl App {
         let words = if hover { format!("Stop at {:.0}%", done * 100.0) } else { format!("Rendering {:.0}%", done * 100.0) };
         let text = ui.painter().layout_no_wrap(words.clone(), egui::FontId::proportional(14.0), Color32::WHITE.gamma_multiply(shown));
         let size = egui::vec2(text.size().x + 50.0, 34.0);
-        let at = egui::Rect::from_min_size(egui::pos2(space.max.x - 14.0 - size.x, space.min.y + 14.0), size);
+        let at = egui::Rect::from_min_size(self.clear(space).right_top() - egui::vec2(size.x, 0.0), size);
         self.rendering_at = Some(at);
         ui.painter().rect_filled(at, 17.0, style::NIGHT.gamma_multiply(if hover { shown } else { 0.85 * shown }));
         let spin = egui::Rect::from_center_size(egui::pos2(at.min.x + 20.0, at.center().y), egui::vec2(16.0, 16.0));
@@ -269,7 +281,7 @@ impl App {
         let words = "Your changes show properly when it's saved";
         let text = ui.painter().layout_no_wrap(words.into(), egui::FontId::proportional(14.0), Color32::WHITE.gamma_multiply(shown));
         let size = egui::vec2(text.size().x + 32.0, 34.0);
-        let at = egui::Rect::from_min_size(egui::pos2(space.max.x - 14.0 - size.x, space.min.y + 14.0), size);
+        let at = egui::Rect::from_min_size(self.clear(space).right_top() - egui::vec2(size.x, 0.0), size);
         ui.painter().rect_filled(at, 17.0, style::NIGHT.gamma_multiply(0.85 * shown));
         ui.painter().galley(egui::pos2(at.min.x + 16.0, at.center().y - text.size().y * 0.5), text, Color32::WHITE);
         let r = ui.interact(at, egui::Id::unique("changed while saving words"), Sense::hover());
