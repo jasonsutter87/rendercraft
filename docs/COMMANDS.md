@@ -115,7 +115,7 @@ takes commands as they're typed or piped in, one JSON object a line (blank lines
 
 ### In the open window
 
-`rendercraft mcp` has three more tools, for the scene that's open in the window: `window_scene` says what's in it, `change_window` changes it (it takes what `render_picture` does to the camera, light, materials and props, and `remove_props`, `remove_lights` and `restore_materials`), and `see_window` gives the picture. They work only while **Edit › Work with an assistant** is switched on. It's off to begin with, and off again when RenderCraft closes. Each change shows straight away and is one step in **Edit › Undo**. They can't save files or open models.
+`rendercraft mcp` has three more tools, for the scene that's open in the window: `window_scene` says what's in it, `change_window` changes it (it takes what `render_picture` does to the camera, light, materials and props, and `remove_props`, `remove_lights` and `restore_materials`), and `see_window` gives the picture. They work only while **Edit › Work with an assistant** is switched on. It's off to begin with, and off again when RenderCraft closes. Each change shows straight away and is one step in **Edit › Undo**. They can't save files, open models or name a file to read.
 
 While it's on, the window listens on 127.0.0.1 only, for one assistant at a time. The port and a secret, new each time, are in a file only you can read (`assistant.json`, in RenderCraft's own folder), and both ends have to prove they know it.
 

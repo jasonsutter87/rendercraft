@@ -576,10 +576,13 @@ impl LightArg {
 }
 
 /// A light's shape by its name, or read from an IES file.
-fn profile(said: &str) -> Result<crate::trace::Profile> {
-    use crate::trace::Profile;
+fn built_in(said: &str) -> Option<crate::trace::Profile> {
     let plain = said.to_ascii_lowercase().replace([' ', '-'], "_");
-    if let Some(p) = Profile::BUILT_IN.into_iter().find(|p| serde_json::to_value(p).ok().and_then(|v| v.as_str().map(str::to_string)) == Some(plain.clone())) {
+    crate::trace::Profile::BUILT_IN.into_iter().find(|p| serde_json::to_value(p).ok().and_then(|v| v.as_str().map(str::to_string)) == Some(plain.clone()))
+}
+
+fn profile(said: &str) -> Result<crate::trace::Profile> {
+    if let Some(p) = built_in(said) {
         return Ok(p);
     }
     let text = safe::read_text(Path::new(said), 1 << 20).with_context(|| format!("\"{said}\" is neither downlight, spot nor wall_wash, nor an IES file that can be read"))?;
@@ -788,6 +791,19 @@ pub fn window_scene(h: &Here) -> Value {
     })
 }
 
+/// The window's assistant works with the scene, and not with the person's files: nothing it says may name one. (An own model
+/// or a picture that's in the scene already stays.)
+fn names_no_file(a: &LightArgs) -> Result<()> {
+    let shape = |p: &Option<String>| p.as_deref().is_none_or(|p| p.eq_ignore_ascii_case("none") || built_in(p).is_some());
+    ensure!(a.props.iter().all(|p| p.file.is_none()), "a prop can't come from a file here: the person can add it with \"Add your own…\", and then it has a name");
+    ensure!(a.terrain.iter().all(|t| t.file.is_none()), "terrain can't come from a file here: the person can add it");
+    ensure!(a.decals.is_empty(), "a decal can't be put up from here, since its picture is a file: the person can do it");
+    ensure!(a.lights.iter().map(|l| &l.profile).chain(a.add_lights.iter().map(|l| &l.profile)).all(shape), "a light's shape is downlight, spot, wall_wash or none here, and not a file");
+    ensure!(a.sky.as_deref().is_none_or(|s| crate::skies::said(s).ready().is_some()), "the sky is one of the ready-made ones here, and not a file: {}", crate::skies::READY.map(|r| r.id).join(", "));
+    ensure!(a.backdrop.as_deref().is_none_or(|b| ["sky", "clear"].contains(&b.trim()) || b.trim().starts_with('#')), "what's behind the model is \"sky\", \"clear\" or a color as #rrggbb here, and not a file");
+    Ok(())
+}
+
 /// How the scene in the window is with what's asked for on top.
 pub fn window_change(h: &Here, args: Value) -> Result<(Setup, Camera)> {
     let known = window_tools();
@@ -799,6 +815,7 @@ pub fn window_change(h: &Here, args: Value) -> Result<(Setup, Camera)> {
         bail!("change_window has no \"{odd}\"; it has: {}", names(known.keys().map(String::as_str)));
     }
     let a: ChangeArgs = serde_json::from_value(args)?;
+    names_no_file(&a.light)?;
     let camera = camera_in(&h.views, &h.mine, Some(&h.camera), &a.camera)?;
     let mut kept = h.setup.clone();
     for r in &a.remove_props {
@@ -837,7 +854,7 @@ pub fn window_tools() -> Value {
     let all = catalog();
     let picture = all.as_array().into_iter().flatten().find(|t| t["name"] == "render_picture").map(|t| t["inputSchema"]["properties"].clone()).unwrap_or_default();
     let mut takes = picture.as_object().cloned().unwrap_or_default();
-    takes.retain(|k, _| !["model", "ceiling", "size", "print", "landscape", "dpi", "samples", "quality", "replace", "image", "save_to", "passes"].contains(&k.as_str()));
+    takes.retain(|k, _| !["model", "ceiling", "size", "print", "landscape", "dpi", "samples", "quality", "replace", "image", "save_to", "passes", "decals"].contains(&k.as_str()));
     let text = |what: &str| json!({ "type": "array", "items": { "type": "string" }, "description": what });
     takes.insert("remove_props".into(), json!({ "type": "array", "description": "props to take away, each by its kind and where it stands, as window_scene says", "items": { "type": "object", "required": ["kind", "at"], "properties": { "kind": { "type": "string" }, "at": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 } } } }));
     takes.insert("remove_lights".into(), text("lights that were added here, by name, to take away"));
@@ -845,7 +862,7 @@ pub fn window_tools() -> Value {
     let tool = |name: &str, what: &str, takes: Value, reads: bool| json!({ "name": name, "description": what, "inputSchema": { "type": "object", "properties": takes }, "annotations": { "readOnlyHint": reads, "openWorldHint": false } });
     json!([
         tool("window_scene", "What's open in RenderCraft's window right now, which the person is looking at: the camera, the sun, lights, materials and props. Works only while the person has switched on \"Work with an assistant\" in the Edit menu.", json!({}), true),
-        tool("change_window", "Changes the scene in the open window; the person sees it straight away, and can undo it. What's said goes on top of what's there: props and lights are added, materials and the sun are changed, and the rest stays.", Value::Object(takes), false),
+        tool("change_window", "Changes the scene in the open window; the person sees it straight away, and can undo it. What's said goes on top of what's there: props and lights are added, materials and the sun are changed, and the rest stays. No files can be named here: only what's ready-made or in the scene already.", Value::Object(takes), false),
         tool("see_window", "The picture in the open window, as the person sees it, once it's drawn.", json!({}), true),
     ])
 }

@@ -235,7 +235,7 @@ impl App {
                 ui.label("Let an assistant work here");
             });
             ui.add_space(6.0);
-            hint(ui, "Off until you switch it on, and off again when RenderCraft closes. Only programs you run on this computer can connect. What the assistant sees goes to whoever makes it. It can't save files or open models from here.");
+            hint(ui, "Off until you switch it on, and off again when RenderCraft closes. Only programs you run on this computer can connect. What the assistant sees goes to whoever makes it. It can't reach your files or open models from here.");
             if let Some(t) = &self.assistant.trouble {
                 trouble(ui, &self.art, t);
             }
@@ -283,7 +283,7 @@ mod tests {
                 let mut said = vec![answer(&to, &ctx, "window_scene", json!({}))];
                 said.push(answer(&to, &ctx, "change_window", json!({ "time": "dusk", "materials": [{ "name": "oak floor", "ready": "Red brick" }], "props": [{ "kind": "sofa", "at": [2, 2, 0] }] })));
                 said.push(answer(&to, &ctx, "change_window", json!({ "remove_props": [{ "kind": "sofa", "at": [2.1, 2, 0] }] })));
-                for bad in [json!({ "time": "noonish" }), json!({ "save_to": "/tmp/a.png" }), json!({ "remove_props": [{ "kind": "bed", "at": [0, 0, 0] }] }), json!({})] {
+                for bad in [json!({ "time": "noonish" }), json!({ "save_to": "/tmp/a.png" }), json!({ "decals": [{ "picture": "/tmp/a.png", "at": [0, 0, 0], "width": 1 }] }), json!({ "props": [{ "file": "/tmp/a.obj", "at": [2, 2, 0] }] }), json!({ "sky": "/tmp/a.hdr" }), json!({ "terrain": [{ "form": "hills", "file": "/tmp/a.tif", "at": [0, 0, 0] }] }), json!({ "backdrop": "/tmp/a.png" }), json!({ "add_lights": [{ "kind": "spotlight", "at": [2, 2, 2], "profile": "/tmp/a.ies" }] }), json!({ "remove_props": [{ "kind": "bed", "at": [0, 0, 0] }] }), json!({})] {
                     said.push(answer(&to, &ctx, "change_window", bad));
                 }
                 said.push(answer(&to, &ctx, "open_model", json!({ "model": "scene/room.sketchcraft" })));
@@ -303,6 +303,8 @@ mod tests {
         assert!(first.contains("oak floor") && first.contains("\"camera\""), "{first}");
         assert!(said[1].is_ok() && said[2].is_ok(), "{:?} {:?}", said[1], said[2]);
         assert!(said[3..].iter().all(|s| s.is_err()), "{:?}", &said[3..]);
+        // (each file is refused for being one, and not only for not being there; decals aren't known here at all)
+        assert_eq!(said.iter().filter(|s| s.as_ref().is_err_and(|e| e.contains("file"))).count(), 5);
         assert!(app.sun[1] == crate::sun::DUSK && app.coats.set.contains_key("oak floor") && app.coats.props.set.is_empty());
         // each change is one step back
         app.step_back(false);
