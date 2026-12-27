@@ -1,7 +1,7 @@
 //! Saving everything that was added to a model as one file, and opening such a file (#93). What's in it is in `scene_file`.
 
 use crate::scene_file::{self, Opened, Saved, Scene, KIND};
-use crate::setup::{self, Setup};
+use crate::setup::Setup;
 use crate::style::{self, button, hint, strong};
 use eframe::egui::{self, RichText};
 use std::path::PathBuf;
@@ -235,6 +235,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::setup;
     use crate::studio::{Ask, Tell};
     use std::sync::mpsc::{Receiver, Sender};
 

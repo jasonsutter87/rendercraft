@@ -338,6 +338,13 @@ impl App {
                 let base_glass = base.kind == Kind::Glass;
                 self.change_coat(&id, |c| c.glass = (see_through != base_glass).then_some(see_through));
             }
+            if see_through {
+                let shape = self.seen().is_some_and(|s| s.paint.iter().zip(&s.mats).any(|(p, m)| p.as_deref() == Some(&*id) && m.solid));
+                let mut solid = coat.solid.unwrap_or(shape);
+                if labelled(ui, "Solid glass", |ui| style::says(style::switch(ui, &mut solid, "Solid glass"), "Light bends in it, and the color deepens with how thick it is: a vase, a bottle. Off is a thin pane, like a window.")).changed() {
+                    self.change_coat(&id, |c| c.solid = (solid != shape).then_some(solid));
+                }
+            }
         }
         ui.add_space(2.0);
         let mut shine = glow;

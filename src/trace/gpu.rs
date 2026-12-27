@@ -172,6 +172,9 @@ fn places(s: &Scene) -> usize {
     s.mats.len() + MOST_OWN
 }
 
+/// How much slower light is in glass.
+const BENDS: f32 = 1.5;
+
 /// A material as the shader reads it, in a table that starts with `of` of them.
 fn mat_rows(m: &Mat, of: usize) -> [[f32; 4]; 4] {
     mat_rows_from(m, of as u32 * 4)
@@ -185,7 +188,13 @@ fn mat_rows_from(m: &Mat, pictures: u32) -> [[f32; 4]; 4] {
         Kind::Glass => 1,
         Kind::Light => 2,
     };
-    [v4(m.color, m.rough), [m.metal, bits(kind), pic(m.picture), m.bumps], [pic(m.rough_map), pic(m.metal_map), pic(m.normal_map), m.through], [m.sheen, m.glow, m.ripple, m.caustics]]
+    // (glass has no sheen: how much it bends light is there, 0 for a pane)
+    let sheen = match m.kind {
+        Kind::Glass if m.solid && m.ripple == 0.0 => BENDS,
+        Kind::Glass => 0.0,
+        _ => m.sheen,
+    };
+    [v4(m.color, m.rough), [m.metal, bits(kind), pic(m.picture), m.bumps], [pic(m.rough_map), pic(m.metal_map), pic(m.normal_map), m.through], [sheen, m.glow, m.ripple, m.caustics]]
 }
 
 /// The lamps that shine, as the shader reads them, and how many. `at`: where in the table they go; a lamp's profile comes
@@ -739,6 +748,45 @@ mod tests {
         // a pattern, with about as much light in all
         assert!(lines > flat * 3.0 && lines > 0.25, "{flat} {lines}");
         assert!((lit / plain - 1.0).abs() < 0.3, "{plain} {lit}");
+    }
+
+    /// A block of glass this thick in the middle of a room that shines alike all over (brightness 1), looked at from the front.
+    fn through_glass(card: &Card, thick: f32, glass: Mat, lamps: Vec<Lamp>, room: f32) -> Vec3 {
+        let (mut tris, mut corners) = (vec![], vec![]);
+        crate::solid::tests::boxed(Vec3::splat(-4.0), Vec3::splat(4.0), &mut tris, &mut corners);
+        let from = tris.len();
+        crate::solid::tests::boxed(Vec3::new(-0.5, -thick * 0.5, -0.5), Vec3::new(0.5, thick * 0.5, 0.5), &mut tris, &mut corners);
+        tris[from..].iter_mut().for_each(|t| t.mat = 1);
+        crate::solid::find(&mut tris, &mut corners, &(from..from + 12).collect::<Vec<_>>(), 1.0);
+        let mats = vec![Mat { kind: Kind::Light, color: Vec3::ONE, glow: room, ..Default::default() }, glass];
+        let up = card.upload(&Scene { bvh: Bvh::build(tris), lamps, things: vec![], lamp_of: vec![], sketch: Default::default(), fixtures: vec![], part_of: vec![], corners, mats, paint: vec![], pictures: vec![] }, &card.environment(None).unwrap()).unwrap();
+        let camera = Camera { eye: Vec3::new(0.0, -2.0, 0.0), target: Vec3::ZERO, fov: 14.0, lens: 0.0, focus: None, shape: Default::default(), cut: None };
+        let mut job = card.start(&up, &camera, &Light { sun_strength: Vec3::ZERO, sky: 0.0, air: 0.0, ..Default::default() }, &Shot { width: 32, height: 32, bounces: 20, cap: f32::MAX, seed: 1, time: 0.0, pano: false }).unwrap();
+        job.add(256).unwrap();
+        let s = job.sums().unwrap();
+        s.light.iter().sum::<Vec3>() / (s.light.len() as f32 * s.samples as f32)
+    }
+
+    #[test]
+    fn solid_glass_loses_no_light_and_is_darker_the_thicker_it_is() {
+        let Ok(card) = Card::open() else { return println!("no graphics card here: not tested") };
+        let glass = |color: Vec3, rough| Mat { kind: Kind::Glass, solid: true, color, rough, ..Default::default() };
+        // where all is as bright, so is what's seen through clear glass, frosted or not
+        for (rough, thick) in [(0.0, 0.2), (0.0, 0.8), (0.45, 0.2)] {
+            let l = through_glass(&card, thick, glass(Vec3::ONE, rough), vec![], 1.0);
+            eprintln!("clear, rough {rough}, {thick} m: {l}");
+            assert!((l.x - 1.0).abs() < 0.04, "{rough} {thick}: {l}");
+        }
+        let green = Vec3::new(0.5, 0.9, 0.5);
+        let [thin, thick] = [0.1, 0.4].map(|m| through_glass(&card, m, glass(green, 0.0), vec![], 1.0));
+        eprintln!("green: {thin} {thick}");
+        assert!((thin.x - 0.52).abs() < 0.05 && (thick.x - 0.10).abs() < 0.04 && thick.y > 0.6, "{thin} {thick}");
+        // a lamp right behind frosted glass lights all of it up; through clear glass there's only the lamp to see
+        let lamp = || vec![Lamp::Ball { at: Vec3::new(0.0, 1.5, 0.0), radius: 0.03, light: Vec3::splat(5.0) }];
+        let pane = |rough, solid| through_glass(&card, 0.1, Mat { solid, ..glass(Vec3::ONE, rough) }, lamp(), 0.0).x;
+        let (frosted, solid, clear) = (pane(0.6, false), pane(0.6, true), pane(0.0, false));
+        eprintln!("a lamp behind: frosted {frosted}, solid {solid}, clear {clear}");
+        assert!(frosted > 0.02 && solid > 0.01 && clear < 0.01, "{frosted} {solid} {clear}");
     }
 
     /// A floor, with `built` things made part of it, and `placed` ones placed on it: its light, colours and normals.
