@@ -13,7 +13,8 @@ const REPORT: &str = "https://github.com/jasonsutter87/rendercraft/issues/new";
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Act {
     Open,
-    Example,
+    House,
+    Room,
     OpenScene,
     SaveScene,
     Save,
@@ -34,7 +35,7 @@ pub(super) enum Act {
     Quit,
 }
 
-const ALL: [Act; 20] = [Act::Open, Act::Example, Act::OpenScene, Act::SaveScene, Act::Save, Act::Pano, Act::Undo, Act::Redo, Act::Assistant, Act::Sketchcraft, Act::Library, Act::PanelsBack, Act::Bigger, Act::Smaller, Act::ActualSize, Act::Website, Act::Updates, Act::Report, Act::About, Act::Quit];
+const ALL: [Act; 21] = [Act::Open, Act::House, Act::Room, Act::OpenScene, Act::SaveScene, Act::Save, Act::Pano, Act::Undo, Act::Redo, Act::Assistant, Act::Sketchcraft, Act::Library, Act::PanelsBack, Act::Bigger, Act::Smaller, Act::ActualSize, Act::Website, Act::Updates, Act::Report, Act::About, Act::Quit];
 
 impl Act {
     fn id(self) -> String {
@@ -48,7 +49,8 @@ impl Act {
     fn name(self) -> &'static str {
         match self {
             Act::Open => "Open a model…",
-            Act::Example => "Open the example room",
+            Act::House => "Open the example house",
+            Act::Room => "Open the example room",
             Act::OpenScene => "Open scene…",
             Act::SaveScene => "Save scene as…",
             Act::Save => "Save picture…",
@@ -94,7 +96,7 @@ impl Act {
 }
 
 /// The menus all have, in order: `None` is a line between.
-const FILE: &[Option<Act>] = &[Some(Act::Open), Some(Act::Example), None, Some(Act::OpenScene), Some(Act::SaveScene), None, Some(Act::Save), Some(Act::Pano)];
+const FILE: &[Option<Act>] = &[Some(Act::Open), Some(Act::House), Some(Act::Room), None, Some(Act::OpenScene), Some(Act::SaveScene), None, Some(Act::Save), Some(Act::Pano)];
 const EDIT: &[Option<Act>] = &[Some(Act::Undo), Some(Act::Redo), None, Some(Act::Sketchcraft), Some(Act::Assistant)];
 const VIEW: &[Option<Act>] = &[Some(Act::Library), None, Some(Act::PanelsBack), None, Some(Act::Bigger), Some(Act::Smaller), Some(Act::ActualSize)];
 const HELP: &[Option<Act>] = &[Some(Act::Website), Some(Act::Report)];
@@ -146,7 +148,8 @@ impl App {
         let open = self.name.is_some();
         let writing = self.ctx.text_edit_focused();
         match a {
-            Act::Open | Act::Example => idle,
+            Act::Open | Act::Room => idle,
+            Act::House => idle && !self.scene_busy(),
             Act::OpenScene => idle && !self.scene_busy(),
             Act::SaveScene => open && idle && !self.waiting && !self.opening && !self.scene_busy(),
             // (more can be saved while one is: they wait their turn)
@@ -244,7 +247,8 @@ impl App {
     fn act(&mut self, ctx: &egui::Context, a: Act) {
         match a {
             Act::Open => self.pick(),
-            Act::Example => self.example(),
+            Act::House => self.example(super::HOUSE),
+            Act::Room => self.example(super::ROOM),
             Act::OpenScene => self.pick_scene(),
             Act::SaveScene => self.ask_to_save_scene(),
             Act::Save if self.reel.on => self.save_film(),
