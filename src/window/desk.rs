@@ -299,7 +299,8 @@ impl App {
         });
     }
 
-    /// Keys for the panels and the view, when nothing is being typed: L, S, H and R, and / to search the library.
+    /// Keys for the panels and the view, when nothing is being typed: L, S, H and R, / to search the library, and Delete
+    /// or Backspace to take away what's picked.
     pub(super) fn panel_keys(&mut self, ctx: &egui::Context) {
         if ctx.text_edit_focused() || ctx.memory(|m| m.top_modal_layer().is_some()) || egui::Popup::is_any_open(ctx) {
             return;
@@ -314,6 +315,12 @@ impl App {
         if pressed(egui::Key::H) {
             let to = !(self.desk.strip || self.desk.side);
             (self.desk.strip, self.desk.side) = (to, to);
+        }
+        // (only on the page where one sees what's picked)
+        if (pressed(egui::Key::Delete) || pressed(egui::Key::Backspace)) && self.tab == 3 && !self.saving() {
+            if let Some(h) = self.prop {
+                self.remove_held(h);
+            }
         }
         if pressed(egui::Key::R) && self.pen.works() && !self.saving() {
             self.look_at(!self.sketch);

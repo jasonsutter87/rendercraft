@@ -8,6 +8,7 @@
 - **The library is a strip along the bottom.** It stays open while you work, with search, kinds and a picture of each thing. **In the scene** beside it lists what you've added.
 - **Settings are on the right** (or the left, or in a window of their own), in parts that fold and stay folded: **Camera**, **Daylight**, **Look**, **File** and **Live picture**.
 - Hide what you don't need: **L** for the library, **S** for the settings, **H** for both. **R** goes between the realistic picture and the sketch, and **/** searches the library.
+- **Delete** or **Backspace** takes away what's picked in the scene.
 - **Undo**, **Redo**, **Picture | Video** and **Save** are at the top. How saving goes shows in a corner of the picture.
 - **Video** has its settings in one place: camera moves, timing, sunrise to night, breeze and the file. The strip is the timeline, one click from the library.
 - **Open a model** and the example room are in the **File** menu.

@@ -223,7 +223,7 @@ impl App {
             if !matches!(h, Held::Cover(_)) && style::says(button(ui, None, "Duplicate", false, None), "Another of the same, beside it").clicked() {
                 self.duplicate(h);
             }
-            if button(ui, None, "Remove", false, None).clicked() {
+            if style::says(button(ui, None, "Remove", false, None), "Or press Delete").clicked() {
                 self.remove_held(h);
             }
         });

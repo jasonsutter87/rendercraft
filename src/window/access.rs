@@ -256,6 +256,45 @@ fn anything_in_the_library_is_found_and_put_down_from_the_keyboard() {
     assert!(app.prop_click == before && ctx.memory(|m| m.has_focus(stage::stage_id())));
 }
 
+/// What's picked goes with Delete or Backspace, but not while something is typed, and not when one doesn't see that it's picked.
+#[test]
+fn what_is_picked_is_taken_away_by_key() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    let whole = |app: &mut App, e: Vec<Event>| _ = show(&ctx, e, |ui| {
+        app.panel_keys(ui.ctx());
+        app.whole(ui);
+    });
+    for x in 0..3 {
+        app.coats.props.set.push(crate::props::Prop::new("shrub", Vec3::X * x as f32));
+    }
+    let left = |app: &App| app.coats.props.set.iter().map(|p| p.at.x).collect::<Vec<_>>();
+    whole(&mut app, vec![]);
+    // nothing picked
+    app.tab = 3;
+    whole(&mut app, press(Key::Backspace, Modifiers::NONE));
+    assert_eq!(left(&app), [0.0, 1.0, 2.0]);
+    app.prop = Some(scene_list::Held::Prop(1));
+    // on another page
+    app.tab = 0;
+    whole(&mut app, press(Key::Backspace, Modifiers::NONE));
+    assert_eq!(left(&app), [0.0, 1.0, 2.0]);
+    app.tab = 3;
+    // typing in the library
+    app.open_library();
+    whole(&mut app, vec![]);
+    whole(&mut app, vec![Event::Text("ab".into())]);
+    whole(&mut app, press(Key::Backspace, Modifiers::NONE));
+    assert_eq!(left(&app), [0.0, 1.0, 2.0]);
+    ctx.memory_mut(|m| m.request_focus(stage::stage_id()));
+    whole(&mut app, vec![]);
+    whole(&mut app, press(Key::Backspace, Modifiers::NONE));
+    assert_eq!((left(&app), app.prop), (vec![0.0, 2.0], None));
+    app.prop = Some(scene_list::Held::Prop(0));
+    whole(&mut app, press(Key::Delete, Modifiers::NONE));
+    assert_eq!(left(&app), [2.0]);
+}
+
 /// The whole window: the keys for the panels, which aren't for when something is typed; and what floats keeps clicks to itself.
 #[test]
 fn panels_are_hidden_by_key_and_what_floats_is_not_the_picture() {
