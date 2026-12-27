@@ -176,7 +176,7 @@ mod tests {
         if roof {
             slab("Roof", [-0.2, -0.2, 2.6], [4.2, 5.2, 2.8]);
         }
-        model::Scene { surfaces: f, materials: Default::default(), soft: vec![] }
+        model::Scene { surfaces: f, materials: Default::default(), soft: vec![], scenery: Default::default() }
     }
 
     #[test]

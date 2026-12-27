@@ -1027,6 +1027,7 @@ impl Session {
                 "good_sun": sun::where_is(place.sun),
                 "location": stage.location.map(|l| json!({ "lat": l.lat, "lon": l.lon, "north": l.north })),
                 "triangles": scene.bvh.tris.len(),
+                "not_drawn": stage.unknown,
             }))
         })
     }

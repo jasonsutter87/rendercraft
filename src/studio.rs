@@ -35,6 +35,8 @@ pub struct Stage {
     pub views: Vec<(String, Camera)>,
     /// where the model says it is on Earth, if it does (#841)
     pub location: Option<crate::place::Spot>,
+    /// what's in the file that isn't drawn
+    pub unknown: Vec<String>,
 }
 
 impl From<CameraSpec> for Camera {
@@ -90,14 +92,14 @@ impl Stage {
             closed = Some((Arc::new(whole), up, rooms.iter().map(|r| r.top).fold(f64::NEG_INFINITY, f64::max) as f32));
         }
         let up = card.upload(&scene, &environment)?;
-        Ok(Stage { scene: Arc::new(scene), up, closed, views, location })
+        Ok(Stage { scene: Arc::new(scene), up, closed, views, location, unknown: from.scenery.unknown })
     }
 }
 
 impl Stage {
     /// The same for the window, which wants to know what is under the pointer.
     pub fn plain(&self) -> Plain {
-        Plain { scene: self.scene.clone(), closed: self.closed.as_ref().map(|c| (c.0.clone(), c.2)) }
+        Plain { unknown: self.unknown.clone(), scene: self.scene.clone(), closed: self.closed.as_ref().map(|c| (c.0.clone(), c.2)) }
     }
 
     /// What there is to see from a place: from over the walls, one looks into a room through its missing ceiling.
@@ -111,6 +113,7 @@ impl Stage {
 
 /// A model, without the graphics card.
 pub struct Plain {
+    pub unknown: Vec<String>,
     scene: Arc<Scene>,
     closed: Option<(Arc<Scene>, f32)>,
 }
@@ -118,7 +121,7 @@ pub struct Plain {
 impl Plain {
     #[cfg(test)]
     pub fn of(scene: Scene) -> Plain {
-        Plain { scene: Arc::new(scene), closed: None }
+        Plain { unknown: vec![], scene: Arc::new(scene), closed: None }
     }
 
     pub fn seen(&self, camera: &Camera, ceiling: bool) -> &Scene {

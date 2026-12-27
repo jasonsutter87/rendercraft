@@ -113,7 +113,11 @@ impl App {
             match t {
                 Tell::Opened { name, views, roofless, plain, sky, location } => {
                     self.located = location;
+                    let unknown = crate::scenery::Scenery::say(&plain.unknown);
                     self.opened(ctx, name, views, roofless, plain, sky);
+                    if let Some(what) = unknown {
+                        self.note = Some(Note::Said(what));
+                    }
                 }
                 Tell::Sun(to) => self.sun_found(ctx, to),
                 Tell::Small(i, p) => {

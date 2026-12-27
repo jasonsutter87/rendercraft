@@ -33,6 +33,8 @@ pub struct Scene {
     pub materials: HashMap<String, Material>,
     /// the ends of edges that are only there to make a curve
     pub soft: Vec<DVec3>,
+    /// what stands round it that isn't geometry
+    pub scenery: crate::scenery::Scenery,
 }
 
 /// The biggest file that's opened, the most triangles in one, and how long it may take. Real models are well below them; a
@@ -141,7 +143,7 @@ pub fn read(model: &Model, eye: DVec3) -> Scene {
         Surface { outer: face.outer.clone(), holes: face.holes.clone(), normal: face.normal, names, material, color, face }
     });
     let soft = model.world_edges().iter().filter(|e| e.soft).flat_map(|e| [e.a, e.b]).collect();
-    Scene { surfaces: surfaces.collect(), materials, soft }
+    Scene { surfaces: surfaces.collect(), materials, soft, scenery: crate::scenery::Scenery::of(model) }
 }
 
 /// The engine lays faces out in the world, but doesn't say which group inside a component each came from. So each face

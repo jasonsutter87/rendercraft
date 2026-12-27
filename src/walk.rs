@@ -224,7 +224,7 @@ mod tests {
         if wall {
             slab([-10.0, 2.0, 0.0], [10.0, 2.1, 3.0]);
         }
-        crate::build::scene(&model::Scene { surfaces: f, materials: Default::default(), soft: vec![] })
+        crate::build::scene(&model::Scene { surfaces: f, materials: Default::default(), soft: vec![], scenery: Default::default() })
     }
 
     fn open_air() -> Scene {
