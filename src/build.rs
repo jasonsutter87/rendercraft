@@ -100,6 +100,14 @@ fn own_picture(out: &mut Mat, name: &str, m: &Material, depth: f32, pics: &mut P
     }
 }
 
+/// How many candelas a square metre a brightness of 1 is, when a lamp of 800 lumens is as bright as `BULB`.
+const NITS: f64 = 1970.0;
+
+fn area(s: &model::Surface) -> f64 {
+    let one = |l: &[DVec3]| (1..l.len().max(2) - 1).map(|i| (l[i] - l[0]).cross(l[i + 1] - l[0])).sum::<DVec3>().length() * 0.5;
+    (one(&s.outer) - s.holes.iter().map(|h| one(h)).sum::<f64>()).max(0.0)
+}
+
 /// How rough glass is that one sees clearly through, and frosted glass at the least.
 const CLEAR: f32 = 0.1;
 const FROSTED: f32 = 0.45;
@@ -135,6 +143,13 @@ fn mat(s: &model::Surface, kind: surfaces::Kind, thin: bool, floor: bool, from: 
         own_picture(&mut out, name, m, look.depth, pics);
     }
     // what the file says of it wins
+    if let Some(l) = m.and_then(|m| m.lamp).filter(|l| l.lumens > 0.0) {
+        // its light, shared by all that's painted with it
+        let area: f64 = from.surfaces.iter().filter(|o| o.material == s.material).map(area).sum();
+        let white = trace::white(f32::from(l.kelvin));
+        out.color = white / white.max_element();
+        out.glow = ((f64::from(l.lumens) / (std::f64::consts::PI * area.max(1e-6) * NITS)) as f32 / crate::look::luminance(out.color)).min(1e4);
+    }
     out.rough = m.and_then(|m| m.roughness).unwrap_or(out.rough);
     out.metal = m.and_then(|m| m.metalness).unwrap_or(out.metal);
     if out.kind == Kind::Glass {
@@ -402,8 +417,8 @@ fn soft_boxes<'a>(from: &'a model::Scene, kinds: &[(surfaces::Kind, bool, bool)]
 
 /// What the scene is made of, as the surfaces are taken in one by one.
 #[derive(Default)]
-struct Triangles {
-    tris: Vec<Tri>,
+pub struct Triangles {
+    pub tris: Vec<Tri>,
     corners: Vec<Corners>,
     /// which piece each is part of
     things: Vec<u32>,
@@ -412,7 +427,7 @@ struct Triangles {
 }
 
 impl Triangles {
-    fn push(&mut self, [a, b, c]: [Vec3; 3], mat: u32, corners: Corners, thing: u32, part: u32) {
+    pub fn push(&mut self, [a, b, c]: [Vec3; 3], mat: u32, corners: Corners, thing: u32, part: u32) {
         self.tris.push(Tri { a, e1: b - a, e2: c - a, mat, id: self.corners.len() as u32 });
         self.corners.push(corners);
         self.things.push(thing);
@@ -432,14 +447,17 @@ pub fn coat_id(material: &str, color: [f32; 3]) -> String {
 }
 
 /// Something to stand on: grass round a building, a plain floor under anything smaller. `lo` and `hi`: what it's all in.
-fn add_ground(lo: DVec3, hi: DVec3, pics: &mut Pictures, mats: &mut Vec<Mat>, paint: &mut Vec<Option<String>>, out: &mut Triangles) {
-    let grass = (hi - lo).truncate().max_element() > 6.0;
+fn add_ground(lo: DVec3, hi: DVec3, land: Option<&sketchcraft::scenery::Landscape>, pics: &mut Pictures, mats: &mut Vec<Mat>, paint: &mut Vec<Option<String>>, out: &mut Triangles) {
+    let grass = land.is_some() || (hi - lo).truncate().max_element() > 6.0;
     let g = materials::ground(grass);
     let picture = pics.make("ground".into(), |_| g.grain.as_ref().and_then(|g| g.load()));
     let size = g.grain.as_ref().map_or([1.0; 2], |g| g.size);
     let normal_map = picture.filter(|_| g.depth > 0.0).and_then(|p| pics.make("ground (bumps)".into(), |all| Some(materials::bumps(&all[p as usize], size, g.depth))));
     mats.push(Mat { color: materials::ground_color(grass) * if picture.is_some() { materials::GRAIN_TOP } else { 1.0 }, rough: g.rough, picture, normal_map, ..Default::default() });
     paint.push(None);
+    if let Some(land) = land {
+        return crate::scenery::lay(land, (mats.len() as u32 - 1, size), mats, paint, out);
+    }
     // (just under the model, whose own floor may be as low)
     let m = ((lo + hi) * 0.5).with_z(lo.z - 0.002);
     let at = |x: f64, y: f64| m + DVec3::new(x, y, 0.0) * GROUND;
@@ -511,9 +529,10 @@ fn scene_with(from: &model::Scene, ground: bool, scale: f32) -> Scene {
             out.push(corners, i, Corners { normals, uv }, thing, *part);
         }
     }
+    crate::scenery::grow(&from.scenery.plants, pieces.len() as u32, &mut mats, &mut paint, &mut out);
     let (lo, hi) = span(from.surfaces.iter().flat_map(|s| &s.outer));
     if lo.is_finite() && ground {
-        add_ground(lo, hi, &mut pics, &mut mats, &mut paint, &mut out);
+        add_ground(lo, hi, from.scenery.land.as_ref(), &mut pics, &mut mats, &mut paint, &mut out);
     }
     let glass: Vec<usize> = (0..out.tris.len()).filter(|i| mats[out.tris[*i].mat as usize].kind == Kind::Glass).collect();
     let mut thick: HashMap<u32, u32> = HashMap::new();

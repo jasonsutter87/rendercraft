@@ -147,7 +147,7 @@ pub fn kind_of(material: &str, props: Option<&Material>, color: [f32; 3], names:
         if m.glass == Some(true) {
             return Glass;
         }
-        if m.emission.is_some_and(|e| e > 0.0) {
+        if m.emission.is_some_and(|e| e > 0.0) || m.lamp.is_some_and(|l| l.lumens > 0.0) {
             return Glow;
         }
     }

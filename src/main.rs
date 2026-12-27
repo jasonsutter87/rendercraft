@@ -26,6 +26,7 @@ mod rooms;
 mod rows;
 mod safe;
 mod scene_file;
+mod scenery;
 mod setup;
 mod skies;
 mod shapes;
@@ -333,6 +334,9 @@ fn walk_through(mut a: Args) -> Result<()> {
     get_sky(&a)?;
     let card = Card::open()?;
     let stage = Stage::open(&card, &a.model, None)?;
+    if let Some(what) = scenery::Scenery::say(&stage.unknown) {
+        eprintln!("{what}");
+    }
     println!("{} triangles on {}, ready in {:.1} s", stage.scene.bvh.tris.len(), card.name, t.elapsed().as_secs_f32());
     a.sun = a.sun.or(real_sun(&a, stage.location)?);
     let stands: Vec<_> = a.stand.iter().map(|e| walkthrough::Stand { name: None, eye: glam::Vec3::from(*e) }).collect();
@@ -364,6 +368,9 @@ fn draw_scene(mut a: Args) -> Result<()> {
     let model = o.model.with_context(|| format!("this scene's model, {}, isn't in it: put it beside the scene", o.called))?;
     let (kept, card) = (o.scene, Card::open()?);
     let stage = Stage::open(&card, &model, None)?;
+    if let Some(what) = scenery::Scenery::say(&stage.unknown) {
+        eprintln!("{what}");
+    }
     let mut camera = match &a.view {
         Some(v) => views::find(&stage.views, &kept.mine, v).with_context(|| format!("there is no view called \"{v}\""))?.clone(),
         None => kept.camera.unwrap_or_else(|| stage.views[0].1.clone()),
@@ -418,6 +425,9 @@ fn draw(mut a: Args) -> Result<()> {
     get_sky(&a)?;
     let card = Card::open()?;
     let stage = Stage::open(&card, &a.model, a.eye)?;
+    if let Some(what) = scenery::Scenery::say(&stage.unknown) {
+        eprintln!("{what}");
+    }
     println!("{} triangles on {}, ready in {:.1} s", stage.scene.bvh.tris.len(), card.name, t.elapsed().as_secs_f32());
     a.sun = a.sun.or(real_sun(&a, stage.location)?);
     if every {
