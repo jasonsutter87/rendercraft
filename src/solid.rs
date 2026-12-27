@@ -53,7 +53,11 @@ pub fn find(tris: &mut [Tri], corners: &mut [Corners], glass: &[usize], metre: f
             let e = ends[n];
             for (a, b) in [(e[0], e[1]), (e[1], e[2]), (e[2], e[0])] {
                 let both = &edges[&(a.min(b), a.max(b))];
-                closed &= both.len() == 2 && a != b;
+                // (not gone past: a file can hang any number of them on one edge, and it isn't solid anyway)
+                if both.len() != 2 || a == b {
+                    closed = false;
+                    continue;
+                }
                 for &(o, up) in both.iter().filter(|o| o.0 as usize != n) {
                     let o = o as usize;
                     // (two that go the same way along the edge they share face opposite ways)
@@ -115,6 +119,16 @@ pub(crate) mod tests {
                 corners.push(Corners { normals: [e1.cross(e2).normalize(); 3], uv: Default::default() });
             }
         }
+    }
+
+    #[test]
+    fn a_hundred_thousand_on_one_edge_are_soon_done_with() {
+        let mut t: Vec<Tri> = (0..100_000).map(|i| Tri { a: Vec3::ZERO, e1: Vec3::Z, e2: Vec3::new(1.0 + i as f32 * 0.01, 1.0, 0.0), mat: 0, id: i }).collect();
+        let mut c: Vec<Corners> = t.iter().map(|_| Corners { normals: [Vec3::X; 3], uv: Default::default() }).collect();
+        let glass: Vec<usize> = (0..t.len()).collect();
+        let since = std::time::Instant::now();
+        assert!(find(&mut t, &mut c, &glass, 1.0).is_empty() && since.elapsed().as_secs() < 10, "{:?}", since.elapsed());
+        println!("the fan took {:?}", since.elapsed());
     }
 
     #[test]

@@ -112,7 +112,7 @@ fn area(s: &model::Surface) -> f64 {
 const CLEAR: f32 = 0.1;
 const FROSTED: f32 = 0.45;
 
-fn mat(s: &model::Surface, kind: surfaces::Kind, thin: bool, floor: bool, from: &model::Scene, pics: &mut Pictures) -> (Mat, Option<Lay>) {
+fn mat(s: &model::Surface, kind: surfaces::Kind, thin: bool, floor: bool, from: &model::Scene, areas: &HashMap<&str, f64>, pics: &mut Pictures) -> (Mat, Option<Lay>) {
     let name = s.material.as_deref().unwrap_or_default();
     let m = from.materials.get(name);
     // nothing real is whiter than this
@@ -145,7 +145,7 @@ fn mat(s: &model::Surface, kind: surfaces::Kind, thin: bool, floor: bool, from: 
     // what the file says of it wins
     if let Some(l) = m.and_then(|m| m.lamp).filter(|l| l.lumens > 0.0) {
         // its light, shared by all that's painted with it
-        let area: f64 = from.surfaces.iter().filter(|o| o.material == s.material).map(area).sum();
+        let area = areas.get(name).copied().unwrap_or_default();
         let white = trace::white(f32::from(l.kelvin));
         out.color = white / white.max_element();
         out.glow = ((f64::from(l.lumens) / (std::f64::consts::PI * area.max(1e-6) * NITS)) as f32 / crate::look::luminance(out.color)).min(1e4);
@@ -482,6 +482,13 @@ fn scene_with(from: &model::Scene, ground: bool, scale: f32) -> Scene {
     let mut mats = Vec::new();
     let mut paint: Vec<Option<String>> = Vec::new();
     let mut by_look = HashMap::new();
+    // how much there is of each lamp's material: added up once, since a file can give every face a color of its own
+    let mut areas: HashMap<&str, f64> = HashMap::new();
+    for s in &from.surfaces {
+        if let Some(n) = s.material.as_deref().filter(|n| from.materials.get(*n).is_some_and(|m| m.lamp.is_some())) {
+            *areas.entry(n).or_default() += area(s);
+        }
+    }
     let mut out = Triangles::default();
 
     let mouths = mouths(from);
@@ -504,7 +511,7 @@ fn scene_with(from: &model::Scene, ground: bool, scale: f32) -> Scene {
         // (each light has a glow of its own, to be changed by itself)
         let shines = (kind == surfaces::Kind::Glow && *part != u32::MAX).then_some(*part);
         let (i, ours) = *by_look.entry((name, s.color.map(f32::to_bits), kind, thin, floor, shines)).or_insert_with(|| {
-            let (m, lay) = mat(s, kind, thin, floor, from, &mut pics);
+            let (m, lay) = mat(s, kind, thin, floor, from, &areas, &mut pics);
             mats.push(Mat { fixture: shines, ..m });
             // a light is changed in the lights, not here; everything else a person can paint
             paint.push(shines.is_none().then(|| coat_id(name, s.color)));
@@ -568,6 +575,26 @@ mod tests {
         assert_eq!(coat_id("", [1.0, 0.0, 0.0]), "#ff0000");
         assert_eq!(coat_id("   ", [0.0, 0.5, 0.0]), "#008000");
     }
+
+    /// (All the faces were gone through again for each of them once: a file made for it could keep the window busy for good.)
+    #[test]
+    fn a_lamp_with_a_color_for_every_face_opens_in_time() {
+        let m = model::open(Path::new("scene/room.sketchcraft")).unwrap();
+        let mut from = model::read(&m, DVec3::ZERO);
+        let name = from.surfaces.iter().find_map(|s| s.material.clone()).unwrap();
+        from.materials.get_mut(&name).unwrap().lamp = Some(sketchcraft::model::Lamp { lumens: 800.0, kelvin: 2700 });
+        while from.surfaces.len() < MANY {
+            from.surfaces.extend(model::read(&m, DVec3::ZERO).surfaces);
+        }
+        for (i, s) in from.surfaces.iter_mut().enumerate() {
+            (s.material, s.color) = (Some(name.clone()), [i as f32 / MANY as f32 * 0.5, 0.5, 0.5]);
+        }
+        let since = std::time::Instant::now();
+        let s = scene(&from);
+        println!("{MANY} faces took {:?}", since.elapsed());
+        assert!(s.mats.len() >= MANY && since.elapsed().as_secs() < 30);
+    }
+    const MANY: usize = 40_000;
 
     #[test]
     fn a_person_can_paint_what_the_model_is_made_of() {

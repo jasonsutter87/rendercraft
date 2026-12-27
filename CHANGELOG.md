@@ -24,6 +24,7 @@
 - **Frosted glass** is frosted: glass with **Finish** turned down (or a material called frosted) blurs what's behind it. (#95)
 
 ### Fixed
+- A model file made to do harm could keep RenderCraft busy for good when it was opened. Scenes with a camera that no lens could have aren't opened.
 - A prop, material or sky you changed while making a film with light points is still there when you go back to the picture. It used to go back to how it was before you started the film.
 - The panel beside the picture keeps its margin on both sides. With **My views** open (or **Location**, or **Save several views**) everything in it was pushed against the left edge, and the button ran up to the right one.
 - The **Props** tab no longer lies partly under the panel's ••• button.
