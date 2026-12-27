@@ -123,7 +123,7 @@ fn own_picture(out: &mut Mat, name: &str, m: &Material, depth: f32, pics: &mut P
     }
     if let (None, Some(p), true) = (out.normal_map, out.picture, depth > 0.0) {
         let size = [t.width as f32, t.height as f32];
-        out.normal_map = pics.make(format!("bumps {p} {size:?} {depth}"), |all| Some(materials::bumps(&all[p as usize], size, depth)));
+        out.normal_map = pics.make(format!("{name} (bumps)"), |all| Some(materials::bumps(&all[p as usize], size, depth)));
     }
 }
 
@@ -621,6 +621,15 @@ mod tests {
         assert_eq!(coat_id("walnut", [0.1, 0.2, 0.3]), "walnut");
         assert_eq!(coat_id("", [1.0, 0.0, 0.0]), "#ff0000");
         assert_eq!(coat_id("   ", [0.0, 0.5, 0.0]), "#008000");
+    }
+
+    /// (A small graphics card takes 128 MB in one piece, at 8 bytes a pixel here, and it has to open there.)
+    #[test]
+    fn the_example_room_has_room_to_spare_on_a_small_card() {
+        let s = scene(&model::read(&model::open(Path::new("scene/room.sketchcraft")).unwrap(), DVec3::ZERO));
+        let px: usize = s.pictures.iter().map(|p| p.px.len()).sum();
+        println!("{} pictures, {} MB", s.pictures.len(), (px * 8) >> 20);
+        assert!(px * 8 < 126 << 20, "{} MB", (px * 8) >> 20);
     }
 
     /// (All the faces were gone through again for each of them once: a file made for it could keep the window busy for good.)
