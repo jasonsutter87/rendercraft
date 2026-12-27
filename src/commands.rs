@@ -1766,7 +1766,7 @@ mod tests {
             s.run_json(c).unwrap();
             image::open(at.join(to)).unwrap().to_rgb8()
         };
-        let put = json!({ "model": "scene/room.sketchcraft", "sun": [200, 20], "add_lights": [{ "kind": "bulb", "at": [3, 2, 2], "name": "Mine", "color": "#ff2000", "brightness": 3 }], "props": [{ "kind": "armchair", "at": [3, 2, 0] }] });
+        let put = json!({ "model": "scene/room.sketchcraft", "sun": [200, 20], "add_lights": [{ "kind": "bulb", "at": [3, 2, 2], "name": "Mine", "color": "#ff2000", "brightness": 3 }], "props": [{ "kind": "shrub", "at": [3, 2, 0] }] });
         let first = draw(put.clone(), "a.png");
         let mut save = put;
         (save["cmd"], save["save_to"]) = ("save_scene".into(), json!(scene));
