@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Faster pictures**: light that would hardly show is given up sooner. A house among trees is as clean in about three quarters of the time.
+- Rooms lit by lamps at night are as bright as they should be. They were about a tenth too dark.
+
 ## 0.3.3
 
 ### A new window

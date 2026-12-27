@@ -725,6 +725,7 @@ fn trace(o0: vec3f, d0: vec3f) -> Path {
   var d = d0;
   var out = Path(vec3f(0.0), vec3f(0.0), vec3f(0.0), 0.0, 1e4, 0.0);
   var beta = vec3f(1.0);
+  var luck = 1.0; // how many paths that were given up this one stands in for
   var bounce_pdf = 0.0;
   var sees_lights = true; // false: the sun and the lamps were asked for directly, so finding one by luck doesn't count
   var first = true; // nothing but glass so far: the denoiser is told what is behind a window, not the pane
@@ -739,12 +740,12 @@ fn trace(o0: vec3f, d0: vec3f) -> Path {
     var t = own.t;
     if (first && P.air.y > 0.0) {
       let far = min(t, SMOKE);
-      out.light += capped(beta * smoke(o, d, far));
+      out.light += luck * capped(beta * smoke(o, d, far));
       beta *= exp(-P.air.y * far);
     }
     if (own.t < hit.t) {
       if (first) { out.albedo = vec3f(1.0); out.normal = own.n; out.far = dot(o + d * t - o0, d0); }
-      if (sees_lights) { out.light += capped(beta * own.light); }
+      if (sees_lights) { out.light += luck * capped(beta * own.light); }
       break;
     }
     if (hit.tri != NONE) {
@@ -769,7 +770,7 @@ fn trace(o0: vec3f, d0: vec3f) -> Path {
       if (P.air.x > 0.0 && t > 30.0) {
         // the air between
         let haze = 1.0 - exp(-(t - 30.0) / P.air.x);
-        out.light += capped(beta * haze * far_air(d));
+        out.light += luck * capped(beta * haze * far_air(d));
         beta *= 1.0 - haze;
       }
     } else {
@@ -786,7 +787,7 @@ fn trace(o0: vec3f, d0: vec3f) -> Path {
         l *= bounce_pdf / (bounce_pdf + sky_pdf(sky_cell(d)));
       }
       if (sees_lights && dot(d, P.sun.xyz) > P.sun.w) { l += P.sun_e.xyz * 2000.0 * (1.0 - P.lens.z); }
-      out.light += capped(beta * l);
+      out.light += luck * capped(beta * l);
       break;
     }
     let p = o + d * t;
@@ -811,7 +812,7 @@ fn trace(o0: vec3f, d0: vec3f) -> Path {
             let spread = a2 * nh / max(PI * k * k * 4.0 * max(-dot(h, d), 1e-3), 1e-12);
             let light = l.light * (spread * select(1.0, 2.0, lamp_too && sun_too));
             // (from this side of it: the glass itself takes its part)
-            out.light += capped(beta * light * visible(p + s.n * 1e-3, l.to, l.far));
+            out.light += luck * capped(beta * light * visible(p + s.n * 1e-3, l.to, l.far));
           }
         }
         sees_lights = false;
@@ -891,7 +892,7 @@ fn trace(o0: vec3f, d0: vec3f) -> Path {
       first = false;
     }
     if (s.kind == LIGHT) {
-      if (sees_lights || P.lamps.x == 0u) { out.light += capped(beta * s.albedo * s.glow); }
+      if (sees_lights || P.lamps.x == 0u) { out.light += luck * capped(beta * s.albedo * s.glow); }
       break;
     }
     let wo = -d;
@@ -912,7 +913,7 @@ fn trace(o0: vec3f, d0: vec3f) -> Path {
       if (pdf > 0.0 && ci > 0.0 && (side > 0.0 || s.through > 0.0)) {
         let response = bsdf(s, wo, to, p_spec);
         let light = environment[i].xyz * P.skies.x * response.xyz * (ci / (pdf + response.w));
-        out.light += capped(beta * light * visible(p + s.n * (1e-3 * side), to, FAR));
+        out.light += luck * capped(beta * light * visible(p + s.n * (1e-3 * side), to, FAR));
       }
     } else {
       // straight from the sun, somewhere on its disk
@@ -927,7 +928,7 @@ fn trace(o0: vec3f, d0: vec3f) -> Path {
           let light = P.sun_e.xyz * bsdf(dull, wo, to, p_spec).xyz * ci;
           let open = vec3f(visible(p + s.n * (1e-3 * side), to, FAR));
           if (bounce == 0u) { out.sunlit = max(open.x, max(open.y, open.z)); }
-          out.light += capped(beta * light * open);
+          out.light += luck * capped(beta * light * open);
         }
       }
     }
@@ -939,7 +940,7 @@ fn trace(o0: vec3f, d0: vec3f) -> Path {
         let light = l.light * bsdf(dull, wo, l.to, p_spec).xyz * ci;
         // (too faint to see isn't worth a look)
         if (max(light.x, max(light.y, light.z)) * max(beta.x, max(beta.y, beta.z)) > 1e-7) {
-          out.light += capped(beta * light * visible(p + s.n * (1e-3 * side), l.to, l.far));
+          out.light += luck * capped(beta * light * visible(p + s.n * (1e-3 * side), l.to, l.far));
         }
       }
     }
@@ -965,11 +966,13 @@ fn trace(o0: vec3f, d0: vec3f) -> Path {
     if (r.w < 1e-8) { break; }
     bounce_pdf = r.w;
     beta *= r.xyz * (ci / r.w);
-    // most paths with little left to bring stop here; the rest stand in for them
-    if (bounce >= 3u) {
-      let q = min(max(beta.x, max(beta.y, beta.z)), 0.95);
+    // most paths with little left to bring stop here; the rest stand in for them (which counts after `capped`: a path isn't
+    // too bright for standing in for others, and what's cut off it would make a room lit by lamps darker)
+    // (the root of it: giving up more of them is quicker still, but leaves more grain in a room)
+    if (bounce >= 1u) {
+      let q = clamp(sqrt(max(beta.x, max(beta.y, beta.z)) * luck), 0.1, 0.95);
       if (rnd() > q) { break; }
-      beta /= q;
+      luck /= q;
     }
     o = p + s.n * (1e-3 * goes);
     d = wi;
