@@ -224,6 +224,7 @@ pub struct Wish {
 }
 
 /// One picture, all at once.
+#[cfg(test)]
 pub fn still(card: &Card, stage: &Stage, camera: &Camera, setup: &Setup, ceiling: bool, size: [u32; 2], samples: u32) -> Result<RgbImage> {
     still_kept(card, stage, camera, setup, ceiling, size, samples, None)
 }
@@ -248,6 +249,7 @@ pub fn still_kept(card: &Card, stage: &Stage, camera: &Camera, setup: &Setup, ce
 }
 
 /// A 360 panorama from where the camera stands: a 2:1 equirectangular picture of all around, so many pixels tall.
+#[cfg(test)]
 pub fn panorama(card: &Card, stage: &Stage, camera: &Camera, setup: &Setup, height: u32, samples: u32) -> Result<RgbImage> {
     let size = [height * 2, height];
     let (scene, up) = stage.seen(camera, true);
