@@ -499,10 +499,15 @@ fn seen<'a>(stage: &'a Stage, c: &Camera, ceiling: bool) -> &'a Scene {
 }
 
 fn camera(stage: &Stage, mine: &[(String, Camera)], scene: Option<&Kept>, a: &CameraArgs) -> Result<Camera> {
+    camera_in(&stage.views, mine, scene.and_then(|s| s.camera.as_ref()), a)
+}
+
+/// `from`: where it's looked at from if no view is said.
+fn camera_in(views: &[(String, Camera)], mine: &[(String, Camera)], from: Option<&Camera>, a: &CameraArgs) -> Result<Camera> {
     let mut c = match &a.view {
-        Some(v) => views::find(&stage.views, mine, v).with_context(|| format!("there is no view called \"{v}\"; there is: {}", names(stage.views.iter().chain(mine).map(|v| v.0.as_str()))))?.clone(),
+        Some(v) => views::find(views, mine, v).with_context(|| format!("there is no view called \"{v}\"; there is: {}", names(views.iter().chain(mine).map(|v| v.0.as_str()))))?.clone(),
         // (a scene is looked at from where it was saved)
-        None => scene.and_then(|s| s.camera.clone()).unwrap_or_else(|| stage.views[0].1.clone()),
+        None => from.unwrap_or_else(|| &views[0].1).clone(),
     };
     ensure!(a.eye.iter().chain(&a.target).flatten().all(|v| v.is_finite()), "a place has to be three numbers");
     c.eye = a.eye.map_or(c.eye, Vec3::from);
@@ -571,10 +576,13 @@ impl LightArg {
 }
 
 /// A light's shape by its name, or read from an IES file.
-fn profile(said: &str) -> Result<crate::trace::Profile> {
-    use crate::trace::Profile;
+fn built_in(said: &str) -> Option<crate::trace::Profile> {
     let plain = said.to_ascii_lowercase().replace([' ', '-'], "_");
-    if let Some(p) = Profile::BUILT_IN.into_iter().find(|p| serde_json::to_value(p).ok().and_then(|v| v.as_str().map(str::to_string)) == Some(plain.clone())) {
+    crate::trace::Profile::BUILT_IN.into_iter().find(|p| serde_json::to_value(p).ok().and_then(|v| v.as_str().map(str::to_string)) == Some(plain.clone()))
+}
+
+fn profile(said: &str) -> Result<crate::trace::Profile> {
+    if let Some(p) = built_in(said) {
         return Ok(p);
     }
     let text = safe::read_text(Path::new(said), 1 << 20).with_context(|| format!("\"{said}\" is neither downlight, spot nor wall_wash, nor an IES file that can be read"))?;
@@ -584,12 +592,16 @@ fn profile(said: &str) -> Result<crate::trace::Profile> {
 /// The sun for a date and a time of day at the model's place; nothing if neither was asked for, and a plain refusal if there's
 /// no place to have a real sun at.
 fn real_sun(stage: &Stage, date: &Option<String>, clock: &Option<String>) -> Result<Option<[f32; 2]>> {
+    real_sun_at(stage.location, date, clock)
+}
+
+fn real_sun_at(location: Option<place::Spot>, date: &Option<String>, clock: &Option<String>) -> Result<Option<[f32; 2]>> {
     if date.is_none() && clock.is_none() {
         return Ok(None);
     }
     let day = date.as_deref().map(place::Date::parse).transpose().map_err(anyhow::Error::msg)?;
     let hours = clock.as_deref().map(place::parse_time).transpose().map_err(anyhow::Error::msg)?;
-    let Some(spot) = stage.location else {
+    let Some(spot) = location else {
         bail!("this model doesn't say where it is, so there is no real sun for a date and clock time: give sun, or time (day, dusk or night), or set a location in SketchCraft and save it again")
     };
     Ok(place::Place { file: Some(spot), ..Default::default() }.sun_on(day, hours, place::local_offset()))
@@ -597,7 +609,10 @@ fn real_sun(stage: &Stage, date: &Option<String>, clock: &Option<String>) -> Res
 
 /// How it's lit and what's in it, as asked for; `kept`: on top of how a scene has it, where lists are added to, and the rest is replaced by what's said.
 fn setup(stage: &Stage, camera: &Camera, ceiling: bool, kept: Option<&Setup>, a: &LightArgs, real: Option<[f32; 2]>) -> Result<Setup> {
-    let scene = seen(stage, camera, ceiling);
+    setup_in(seen(stage, camera, ceiling), camera, kept, a, real)
+}
+
+fn setup_in(scene: &Scene, camera: &Camera, kept: Option<&Setup>, a: &LightArgs, real: Option<[f32; 2]>) -> Result<Setup> {
     let mut at = sun::where_is(sun::place(scene, camera, studio::ASPECT).sun);
     at[1] = match a.time {
         Some(Time::Dusk) => sun::DUSK,
@@ -704,6 +719,152 @@ fn setup(stage: &Stage, camera: &Camera, ceiling: bool, kept: Option<&Setup>, a:
     post.passes = a.passes;
     let of = |said: Option<f32>, kept: Option<f32>| said.or(kept).unwrap_or(0.0);
     Ok(Setup { sun: [at[0].rem_euclid(360.0), at[1].clamp(sun::NIGHT, 90.0)], brighter: of(a.brighter, kept.map(|k| k.brighter)).clamp(-8.0, 8.0), haze: of(a.haze, kept.map(|k| k.haze)).clamp(0.0, 100.0), lamps: a.lamps.unwrap_or(kept.is_none_or(|k| k.lamps)), dials, post, coats, sky, ..kept.cloned().unwrap_or_default() })
+}
+
+/// What the scene is made of, as it looks with the person's changes on it (`coats`).
+fn materials_in(scene: &Scene, coats: Option<&crate::trace::Coats>) -> Vec<Value> {
+    scene.paints().into_iter().map(|(name, m)| {
+        let mut m = m.clone();
+        if let Some(c) = coats.and_then(|c| c.get(name)) {
+            c.apply(&mut m);
+        }
+            // (a grain's picture is kept dark, and its colour multiplied back in)
+            let c = if m.picture.is_some() { m.color / crate::trace::GRAIN_TOP } else { m.color };
+            json!({ "name": name, "color": hex(c), "colour": hex(c), "kind": match m.kind { crate::trace::Kind::Solid => "solid", crate::trace::Kind::Glass => "glass", crate::trace::Kind::Light => "light" }, "rough": m.rough, "metal": m.metal, "solid_glass": m.solid, "glow": m.glow, "ripple": m.ripple, "picture": m.picture.is_some() })
+        }).collect()
+}
+
+/// The scene that's open in the window, for an assistant that works in it (see `window::assistant`).
+pub struct Here {
+    pub name: String,
+    pub scene: Arc<Scene>,
+    pub views: Vec<(String, Camera)>,
+    pub mine: Vec<(String, Camera)>,
+    pub location: Option<place::Spot>,
+    pub setup: Setup,
+    pub camera: Camera,
+}
+
+/// A prop, by what it is and about where it stands.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct There {
+    kind: String,
+    at: [f32; 3],
+}
+
+#[derive(Deserialize)]
+struct ChangeArgs {
+    #[serde(flatten)]
+    camera: CameraArgs,
+    #[serde(flatten)]
+    light: LightArgs,
+    date: Option<String>,
+    clock: Option<String>,
+    #[serde(default)]
+    remove_props: Vec<There>,
+    #[serde(default)]
+    remove_lights: Vec<String>,
+    #[serde(default)]
+    restore_materials: Vec<String>,
+}
+
+/// What's in the window: what `change_window` can change, and how it is now.
+pub fn window_scene(h: &Here) -> Value {
+    let (lo, hi) = h.scene.extent();
+    let (s, p) = (&h.setup, &h.setup.coats.props);
+    let dial = |d: &Dial| json!({ "on": d.on, "brightness": d.stops, "kelvin": d.kelvin, "aim": d.aim });
+    let sky = s.sky.as_ref().map(|k| k.from.name());
+    json!({
+        "model": h.name,
+        "from": lo, "to": hi,
+        "camera": { "eye": h.camera.eye, "target": h.camera.target, "fov": h.camera.fov },
+        "views": h.views.iter().chain(&h.mine).map(|v| v.0.as_str()).collect::<Vec<_>>(),
+        "sun": s.sun, "sky": sky, "brighter": s.brighter, "haze": s.haze, "lamps": s.lamps,
+        "lights": h.scene.fixtures.iter().map(|f| json!({ "name": f.name, "middle": (f.lo + f.hi) * 0.5, "now": dial(&s.dials.set.get(&f.key).copied().unwrap_or_default()) }))
+            .chain(s.dials.own.iter().map(|o| json!({ "name": o.name, "middle": o.at, "added": true, "now": dial(&o.dial) }))).collect::<Vec<_>>(),
+        "materials": materials_in(&h.scene, Some(&s.coats)),
+        "ready_materials": READY.iter().map(|r| r.name).collect::<Vec<_>>(),
+        "props": p.set.iter().map(|p| json!({ "kind": crate::own::name(&p.kind).unwrap_or_else(|| p.kind.clone()), "at": p.at, "turn": p.turn, "scale": p.scale })).collect::<Vec<_>>(),
+        "prop_kinds": crate::shapes::LIBRARY.iter().map(|e| e.id.to_string()).chain(crate::own::list().into_iter().map(|e| e.name)).collect::<Vec<_>>(),
+        "location": h.location.map(|l| json!({ "lat": l.lat, "lon": l.lon, "north": l.north })),
+    })
+}
+
+/// The window's assistant works with the scene, and not with the person's files: nothing it says may name one. (An own model
+/// or a picture that's in the scene already stays.)
+fn names_no_file(a: &LightArgs) -> Result<()> {
+    let shape = |p: &Option<String>| p.as_deref().is_none_or(|p| p.eq_ignore_ascii_case("none") || built_in(p).is_some());
+    ensure!(a.props.iter().all(|p| p.file.is_none()), "a prop can't come from a file here: the person can add it with \"Add your own…\", and then it has a name");
+    ensure!(a.terrain.iter().all(|t| t.file.is_none()), "terrain can't come from a file here: the person can add it");
+    ensure!(a.decals.is_empty(), "a decal can't be put up from here, since its picture is a file: the person can do it");
+    ensure!(a.lights.iter().map(|l| &l.profile).chain(a.add_lights.iter().map(|l| &l.profile)).all(shape), "a light's shape is downlight, spot, wall_wash or none here, and not a file");
+    ensure!(a.sky.as_deref().is_none_or(|s| crate::skies::said(s).ready().is_some()), "the sky is one of the ready-made ones here, and not a file: {}", crate::skies::READY.map(|r| r.id).join(", "));
+    ensure!(a.backdrop.as_deref().is_none_or(|b| ["sky", "clear"].contains(&b.trim()) || b.trim().starts_with('#')), "what's behind the model is \"sky\", \"clear\" or a color as #rrggbb here, and not a file");
+    Ok(())
+}
+
+/// How the scene in the window is with what's asked for on top.
+pub fn window_change(h: &Here, args: Value) -> Result<(Setup, Camera)> {
+    let known = window_tools();
+    let known = known[1]["inputSchema"]["properties"].as_object().context("there are no arguments")?;
+    let said = args.as_object().context("the arguments are an object")?;
+    ensure!(!said.is_empty(), "say what to change: {}", names(known.keys().map(String::as_str)));
+    // (a word that isn't known would do nothing, and nobody would know)
+    if let Some(odd) = said.keys().find(|k| !known.contains_key(*k)) {
+        bail!("change_window has no \"{odd}\"; it has: {}", names(known.keys().map(String::as_str)));
+    }
+    let a: ChangeArgs = serde_json::from_value(args)?;
+    names_no_file(&a.light)?;
+    let camera = camera_in(&h.views, &h.mine, Some(&h.camera), &a.camera)?;
+    let mut kept = h.setup.clone();
+    for r in &a.remove_props {
+        ensure!(r.at.iter().all(|v| v.is_finite()), "a place has to be three numbers");
+        let set = &mut kept.coats.props.set;
+        let called = |k: &str| k.eq_ignore_ascii_case(&r.kind) || crate::own::name(k).is_some_and(|n| n.eq_ignore_ascii_case(&r.kind));
+        let far = |i: &usize| set[*i].at.distance(Vec3::from(r.at));
+        let i = (0..set.len()).filter(|i| called(&set[*i].kind) && far(i) < 0.5).min_by(|a, b| far(a).total_cmp(&far(b))).with_context(|| format!("there is no {} within half a meter of {:?} (window_scene lists the props)", r.kind, r.at))?;
+        set.remove(i);
+    }
+    for name in &a.remove_lights {
+        let had = kept.dials.own.len();
+        kept.dials.own.retain(|o| o.name.is_empty() || !o.name.eq_ignore_ascii_case(name));
+        ensure!(kept.dials.own.len() < had, "no light called \"{name}\" was added here (the model's own can be put out with lights: on false)");
+    }
+    for name in &a.restore_materials {
+        let id = kept.coats.set.keys().find(|k| k.eq_ignore_ascii_case(name.trim())).cloned().with_context(|| format!("\"{name}\" is as the model has it"))?;
+        kept.coats.set.remove(&id);
+    }
+    let real = real_sun_at(h.location, &a.date, &a.clock)?;
+    let mut new = setup_in(&h.scene, &camera, Some(&kept), &a.light, real)?;
+    // (that's asked for when a picture is saved, which isn't done from here)
+    new.post.passes = kept.post.passes;
+    if new.sun != kept.sun {
+        // (the sun is where it was put now, and not where it really is)
+        new.place.real = false;
+        // (nor behind a sky the model brought)
+        new.drawn_sky = true;
+    }
+    ensure!(crate::setup::Sane::sane(&new), "that's more than a scene can have in it");
+    Ok((new, camera))
+}
+
+/// The tools that work in the open window. What they take is what `render_picture` does.
+pub fn window_tools() -> Value {
+    let all = catalog();
+    let picture = all.as_array().into_iter().flatten().find(|t| t["name"] == "render_picture").map(|t| t["inputSchema"]["properties"].clone()).unwrap_or_default();
+    let mut takes = picture.as_object().cloned().unwrap_or_default();
+    takes.retain(|k, _| !["model", "ceiling", "size", "print", "landscape", "dpi", "samples", "quality", "replace", "image", "save_to", "passes", "decals"].contains(&k.as_str()));
+    let text = |what: &str| json!({ "type": "array", "items": { "type": "string" }, "description": what });
+    takes.insert("remove_props".into(), json!({ "type": "array", "description": "props to take away, each by its kind and where it stands, as window_scene says", "items": { "type": "object", "required": ["kind", "at"], "properties": { "kind": { "type": "string" }, "at": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 } } } }));
+    takes.insert("remove_lights".into(), text("lights that were added here, by name, to take away"));
+    takes.insert("restore_materials".into(), text("materials to put back as the model has them, by name"));
+    let tool = |name: &str, what: &str, takes: Value, reads: bool| json!({ "name": name, "description": what, "inputSchema": { "type": "object", "properties": takes }, "annotations": { "readOnlyHint": reads, "openWorldHint": false } });
+    json!([
+        tool("window_scene", "What's open in RenderCraft's window right now, which the person is looking at: the camera, the sun, lights, materials and props. Works only while the person has switched on \"Work with an assistant\" in the Edit menu.", json!({}), true),
+        tool("change_window", "Changes the scene in the open window; the person sees it straight away, and can undo it. What's said goes on top of what's there: props and lights are added, materials and the sun are changed, and the rest stays. No files can be named here: only what's ready-made or in the scene already.", Value::Object(takes), false),
+        tool("see_window", "The picture in the open window, as the person sees it, once it's drawn.", json!({}), true),
+    ])
 }
 
 /// A path that's the same however it's written.
@@ -1040,11 +1201,7 @@ impl Session {
             let scene = seen(stage, &stage.views[0].1, true);
             let (lo, hi) = scene.extent();
             let things: HashSet<u32> = scene.things.iter().copied().filter(|t| *t != crate::trace::GROUND).collect();
-            let materials: Vec<Value> = scene.paints().into_iter().map(|(name, m)| {
-                // (a grain's picture is kept dark, and its colour multiplied back in)
-                let c = if m.picture.is_some() { m.color / crate::trace::GRAIN_TOP } else { m.color };
-                json!({ "name": name, "color": hex(c), "colour": hex(c), "kind": match m.kind { crate::trace::Kind::Solid => "solid", crate::trace::Kind::Glass => "glass", crate::trace::Kind::Light => "light" }, "rough": m.rough, "metal": m.metal, "solid_glass": m.solid, "glow": m.glow, "ripple": m.ripple, "picture": m.picture.is_some() })
-            }).collect();
+            let materials = materials_in(scene, None);
             Ok(json!({
                 "model": s.open.as_ref().map(|o| o.0.clone()),
                 "size": if lo.is_finite() { json!(hi - lo) } else { Value::Null },

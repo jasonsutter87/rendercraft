@@ -42,7 +42,7 @@ rendercraft mcp                   # for an assistant
 rendercraft plugin every-view --input model=scene/room.sketchcraft
 ```
 
-`serve` and `mcp` talk over standard input and output and open no network port. [Plugins](PLUGINS.md) are JavaScript that runs sandboxed (QuickJS, from the `rquickjs` crate; `src/plugin/`) and can only ask for commands: no files, network, processes or environment, and limits on its time, memory, recursion and the commands it asks for. The two that come with RenderCraft are in `plugins/`.
+`serve` and `mcp` talk over standard input and output and open no network port. The window opens one, on 127.0.0.1 only, while **Edit › Work with an assistant** is on (`src/link.rs`). [Plugins](PLUGINS.md) are JavaScript that runs sandboxed (QuickJS, from the `rquickjs` crate; `src/plugin/`) and can only ask for commands: no files, network, processes or environment, and limits on its time, memory, recursion and the commands it asks for. The two that come with RenderCraft are in `plugins/`.
 
 ## Build it
 

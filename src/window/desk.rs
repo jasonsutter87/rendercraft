@@ -185,6 +185,7 @@ impl App {
                     });
                 }
                 self.newer(ui);
+                self.assistant_sign(ui);
             });
         });
     }

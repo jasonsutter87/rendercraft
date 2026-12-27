@@ -456,4 +456,9 @@ fn pages_to_look_at() {
     ctx.set_theme(egui::Theme::Light);
     app.ask_to_save_scene();
     paint::painted(&ctx, egui::vec2(700.0, 460.0), 1.0, |ui| app.scene_windows(ui.ctx())).save(dir.join("scene.png")).unwrap();
+    let ctx = egui::Context::default();
+    let mut app = self::app(&ctx);
+    ctx.set_theme(egui::Theme::Light);
+    app.ask_about_assistant();
+    paint::painted(&ctx, egui::vec2(700.0, 560.0), 1.0, |ui| app.assistant_window(ui.ctx())).save(dir.join("assistant.png")).unwrap();
 }
