@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Watercolor, your way.** Four sliders under **Look** when the picture is painted: **Lines**, **Wash**, **Color** and **Texture**. Commands have the same as `paint`.
+
 ## 0.3.3
 
 ### A new window
