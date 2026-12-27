@@ -443,6 +443,19 @@ mod tests {
     }
 
     #[test]
+    fn the_example_house_opens_with_its_garden_and_has_what_its_views_show() {
+        let there = folder();
+        let o = open_in(Path::new("scene/house.rendercraft"), &there).unwrap();
+        assert!(o.missing.is_empty() && o.scene.camera.is_some());
+        let p = &o.scene.setup.coats.props;
+        assert!(p.set.len() > 50 && !p.rows.is_empty() && !p.covers.is_empty());
+        let opened = model::open(o.model.as_deref().unwrap()).unwrap();
+        let views: Vec<&str> = opened.views.iter().map(|v| v.name.as_str()).collect();
+        assert_eq!(views, ["Front walk", "From the street", "Front door", "Down the block"]);
+        std::fs::remove_dir_all(&there).unwrap();
+    }
+
+    #[test]
     fn a_scene_comes_back_on_another_computer_with_all_it_needs() {
         let (here, there) = (folder(), folder());
         let model = here.join("Café.sketchcraft");
