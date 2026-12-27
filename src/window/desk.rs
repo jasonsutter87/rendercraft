@@ -4,6 +4,7 @@ use crate::setup::{self, usual, Sane};
 use crate::style::{self, colours, strong, Sign, WIDE};
 use eframe::egui::{self, Align, Color32, Layout, Rect, RichText, Sense, Stroke};
 use serde::{Deserialize, Serialize};
+use super::stage::VIEWS;
 use super::{icon, App, EDGE};
 use super::widgets::image_of;
 
@@ -322,8 +323,8 @@ impl App {
                 self.remove_held(h);
             }
         }
-        if pressed(egui::Key::R) && self.pen.works() && !self.saving() {
-            self.look_at(!self.sketch);
+        if pressed(egui::Key::R) && !self.saving() {
+            self.look_at((self.looks_at() + 1) % VIEWS.len());
         }
         if pressed(egui::Key::Slash) && !self.saving() {
             self.open_library();

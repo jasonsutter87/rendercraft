@@ -313,6 +313,13 @@ fn panels_are_hidden_by_key_and_what_floats_is_not_the_picture() {
         whole(&mut app, press(key, Modifiers::COMMAND));
         assert_eq!(at(&app), then, "with ⌘ it's something else");
     }
+    // R goes round what one can look at, and what's saved is painted or not
+    let mut seen = vec![(app.looks_at(), app.post.watercolor)];
+    for _ in 0..3 {
+        whole(&mut app, press(Key::R, Modifiers::NONE));
+        seen.push((app.looks_at(), app.post.watercolor));
+    }
+    assert_eq!(seen, [(0, false), (1, true), (2, true), (0, false)]);
     // typed in the library, they are letters
     whole(&mut app, press(Key::Slash, Modifiers::NONE));
     whole(&mut app, vec![]);

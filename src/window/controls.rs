@@ -214,7 +214,7 @@ impl App {
         }
         if !self.post.neutral() && style::says(button(ui, None, "Reset the look", false, Some(WIDE)), "Warmth, contrast and bloom back to the middle").clicked() {
             // (what's behind the model isn't part of the look)
-            self.post = Post { backdrop: self.post.backdrop.clone(), passes: self.post.passes, ..Default::default() };
+            self.post = Post { backdrop: self.post.backdrop.clone(), passes: self.post.passes, watercolor: self.post.watercolor, ..Default::default() };
             self.touch(false);
         }
     }

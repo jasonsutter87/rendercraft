@@ -30,6 +30,10 @@ pub(super) fn stage_id() -> egui::Id {
     egui::Id::unique("the picture")
 }
 
+/// What one can look at.
+pub(super) const VIEWS: [&str; 3] = ["Realistic", "Watercolor", "Sketch"];
+const SKETCH: usize = 2;
+
 impl App {
     /// The camera as the picture on the screen is drawn: it shows a little more than will be saved.
     fn screen_camera(&self, space: egui::Rect) -> Camera {
@@ -97,24 +101,34 @@ impl App {
 
     /// Over the picture: what one looks at.
     pub(super) fn look_switch(&mut self, ui: &mut egui::Ui, space: egui::Rect) {
-        if !self.pen.works() || self.saving() {
+        if self.saving() {
             return;
         }
-        let at = egui::Rect::from_min_size(self.clear(space).min, egui::vec2(170.0, 34.0));
+        // (without the sketch, on a computer that can't draw it)
+        let views = if self.pen.works() { &VIEWS[..] } else { &VIEWS[..SKETCH] };
+        let wide = 90.0 * views.len() as f32;
+        let at = egui::Rect::from_min_size(self.clear(space).min, egui::vec2(wide, 34.0));
         ui.scope_builder(egui::UiBuilder::new().max_rect(at), |ui| {
-            let mut which = usize::from(self.sketch);
-            if style::choose_in(ui, &mut which, &["Realistic", "Sketch"], 170.0) {
-                self.look_at(which == 1);
+            let mut which = self.looks_at();
+            if style::choose_in(ui, &mut which, views, wide) {
+                self.look_at(which);
             }
         });
     }
 
-    /// The sketch, or the real picture.
-    pub(super) fn look_at(&mut self, sketch: bool) {
-        self.sketch = sketch;
-        if sketch {
+    /// Which of `VIEWS` it is.
+    pub(super) fn looks_at(&self) -> usize {
+        if self.sketch && self.pen.works() { SKETCH } else { usize::from(self.post.watercolor) }
+    }
+
+    /// The real picture, that picture painted, or the sketch (what's saved is then as it was before it).
+    pub(super) fn look_at(&mut self, which: usize) {
+        self.sketch = which == SKETCH && self.pen.works();
+        if self.sketch {
             let _ = self.ask.send(Ask::Stop);
             (self.asked, self.refining) = (None, None);
+        } else {
+            self.post.watercolor = which == 1;
         }
         self.touch(false);
     }

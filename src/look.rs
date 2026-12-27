@@ -25,6 +25,8 @@ pub struct Post {
     pub backdrop: Backdrop,
     /// a saved picture has its passes saved beside it (`passes`)
     pub passes: bool,
+    /// as if it were painted (`watercolor`)
+    pub watercolor: bool,
 }
 
 /// What shows where the camera sees open sky. Anything but the sky only changes that: the sky still lights the scene, and is
@@ -77,9 +79,9 @@ pub fn photo(path: &Path) -> Result<Arc<RgbImage>, String> {
 }
 
 impl Post {
-    /// Does it change nothing over the picture itself (what's behind it aside)? Then there's no work to do.
+    /// Does it change nothing over the picture itself (what's behind it, and whether it's painted, aside)? Then there's no work to do.
     pub fn neutral(&self) -> bool {
-        Post { backdrop: Backdrop::Sky, passes: false, ..self.clone() } == Post::default()
+        Post { backdrop: Backdrop::Sky, passes: false, watercolor: false, ..self.clone() } == Post::default()
     }
 
     /// Could a person have meant it? A kept file can be damaged or changed by hand.
