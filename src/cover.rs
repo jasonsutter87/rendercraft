@@ -228,11 +228,10 @@ impl Cover {
             let (z, slope) = f.height(p)?;
             s.bvh.hit(p.extend(z + 0.03), Vec3::Z).is_none_or(|(t, _)| t > OVERHEAD).then_some((z, slope))
         };
+        let thin = crate::shapes::thinned(self.thick);
         let mut out = vec![];
         for (j, i) in (0..n.y as i32).flat_map(|j| (0..n.x as i32).map(move |i| (j, i))) {
             let middle = f.lo + (Vec2::new(i as f32, j as f32) + 0.5) * across;
-            let sparse = (1.0 - self.thick) * 3.0 + roll(i, j, 10) - 0.5;
-            let level = sparse.round().clamp(0.0, 2.0) as u32;
             let turn = Quat::from_rotation_z((roll(i, j, 1) * 4.0).floor() * std::f32::consts::FRAC_PI_2);
             let tint = Vec3::ONE - Vec3::new(0.16, 0.10, 0.18) * roll(i, j, 2);
             // lying along the ground that's `z` high and slopes so at `p`; what grows still grows straight up
@@ -247,7 +246,7 @@ impl Cover {
                 (k, p, open(p))
             }).collect();
             let (all, some) = self.mix.tiles(self.tall);
-            for which in std::iter::once(all).chain(some.filter(|_| roll(i, j, 3) < 0.4)).filter(|_| sparse < 2.5).map(|k| k + 6 * level) {
+            for which in std::iter::once(all).chain(some.filter(|_| roll(i, j, 3) < 0.4)).map(|k| k + 6 * thin) {
                 let whole = f.height(middle).filter(|(z, slope)| parts.iter().all(|(_, p, g)| g.is_some_and(|g| (g.0 - z - slope.dot(*p - middle)).abs() < FLAT)));
                 if let Some(g) = whole {
                     out.extend(tile(which, None).map(|shape| Copy { shape, at: lie(middle, g), tint }));
@@ -300,6 +299,19 @@ mod tests {
         quad([20.0, 0.0, 0.0], [24.0, 0.0, 0.0], [24.0, 6.0, 0.0], [20.0, 6.0, 0.0], 0);
         let n = tris.len();
         Scene { bvh: Bvh::build(tris), lamps: vec![], things: vec![0; n], lamp_of: vec![], sketch: Default::default(), fixtures: vec![], part_of: vec![u32::MAX; n], corners: vec![], mats: vec![Mat::default(), Mat::default()], paint: vec![], pictures: vec![] }
+    }
+
+    #[test]
+    fn a_thinner_lawn_is_as_thin_all_over() {
+        let s = hill();
+        for thick in [0.0, 0.3, 0.5, 0.8, 1.0] {
+            let c = Cover { thick, ..Cover::new(Vec3::new(2.0, 2.0, 1.0), Mix::Lawn) };
+            let all = c.copies(&s, &[]);
+            let thin = crate::shapes::thinned(thick);
+            // (whole tiles, and parts of them at the edges, all of the one density)
+            let own: Vec<_> = std::iter::once(None).chain((0..TILE_PARTS * TILE_PARTS).map(Some)).filter_map(|k| tile(6 * thin, k)).collect();
+            assert!(!all.is_empty() && all.iter().all(|c| own.iter().any(|o| std::sync::Arc::ptr_eq(o, &c.shape))), "{thick}");
+        }
     }
 
     #[test]

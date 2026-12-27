@@ -23,7 +23,7 @@ mod tests;
 use crate::trace::{Mat, Picture};
 use glam::{Vec2, Vec3};
 
-pub use grass::{grass_part, grass_tile, groundcover_part, litter_part, TILE_PARTS};
+pub use grass::{thinned, DENSITIES, grass_part, grass_tile, groundcover_part, litter_part, TILE_PARTS};
 pub use land::{land, Form, Heights, ROCKY};
 pub use people::{walking, STRIDE};
 pub use textures::noise;

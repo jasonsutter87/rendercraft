@@ -161,6 +161,26 @@ fn cluster_at(tris: &[[Vec3; 3]], colours: &[Vec3], lo: Vec3, cell: f32) -> Vec<
     out.into_iter().map(|(k, c)| (k.map(|i| sums[i].0 / sums[i].1), c)).collect()
 }
 
+/// A trunk or a limb for a stand-in: a tube along these points, in at most `parts` straight pieces.
+pub fn stick(into: &mut Vec<([Vec3; 3], Vec3)>, pts: &[Vec3], radii: &[f32], colour: Vec3, sides: usize, parts: usize) {
+    if pts.len() < 2 {
+        return;
+    }
+    let parts = parts.min(pts.len() - 1);
+    let way = (pts[pts.len() - 1] - pts[0]).normalize_or(Vec3::Z);
+    let e1 = way.cross(if way.z.abs() < 0.9 { Vec3::Z } else { Vec3::X }).normalize_or(Vec3::Y);
+    let e2 = way.cross(e1);
+    let point = |i: usize, j: usize| {
+        let (k, a) = (i * (pts.len() - 1) / parts, j as f32 / sides as f32 * std::f32::consts::TAU);
+        let p = pts[k] + (e1 * a.cos() + e2 * a.sin()) * radii[k];
+        p.with_z(p.z.max(0.0))
+    };
+    for (i, j) in (0..parts).flat_map(|i| (0..sides).map(move |j| (i, j))) {
+        let (a, b, c, d) = (point(i, j), point(i, j + 1), point(i + 1, j + 1), point(i + 1, j));
+        into.extend([([a, b, c], colour), ([a, c, d], colour)]);
+    }
+}
+
 /// A rounded blob of triangles, for a stand-in: `rings` bands from pole to pole.
 pub fn blob(into: &mut Vec<([Vec3; 3], Vec3)>, at: Vec3, radii: Vec3, colour: Vec3, rings: usize) {
     let sides = rings * 2;

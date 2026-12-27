@@ -1,7 +1,7 @@
 //! Trees and shrubs: branches that fork and thin out, and separate leaves along the last of them.
 
 use super::leaf::{self, Kind};
-use super::mesh::{blob, cluster, seen_colour, Builder};
+use super::mesh::{blob, seen_colour, stick, Builder};
 use super::rng::Rng;
 use super::{textures, Shape, MOST_ROUGH};
 use crate::trace::{Mat, Picture};
@@ -196,13 +196,14 @@ const TALL_PINE: Pine = Pine { height: 13.2, radius: 0.21, from: 0.42, rings: 11
 const YOUNG_PINE: Pine = Pine { height: 4.7, radius: 0.065, from: 0.05, rings: 16, each: 5, long: |t| 0.06 + 1.3 * (1.0 - t).powf(0.85), rise: (0.12, 1.3), uneven: 0.22, needle: 0.7 };
 
 fn pine(of: &Pine, seed: u64) -> Shape {
-    let mut g = Grower { sp: &PINE, b: Builder::default(), rng: Rng::new(seed * 7919), leaves: vec![], wood: 0 };
+    let mut g = Grower { sp: &PINE, b: Builder::default(), rng: Rng::new(seed * 7919), leaves: vec![], limbs: vec![] };
     // the trunk, not quite straight
     let bend = g.rng.unit() * of.height * 0.018;
     let trunk = |t: f32| Vec3::new(bend.x, bend.y, 0.0) * (t * 5.0).sin() + Vec3::Z * (t * of.height);
     let pts: Vec<Vec3> = (0..=14).map(|i| trunk((i as f32 / 14.0).powf(1.2))).collect();
     let radii: Vec<f32> = pts.iter().map(|p| of.radius * (1.0 - 0.93 * p.z / of.height) * (1.0 + PINE.flare * (-p.z / 0.35).exp())).collect();
     g.b.tube(&pts, &radii, 10, 0, ((std::f32::consts::TAU * of.radius / 0.5).round().max(1.0), 1.0 / 0.9), true);
+    g.limbs.push((pts, radii));
     let mut golden = 0.0;
     for ring in 0..of.rings {
         for _ in 0..of.each {
@@ -225,11 +226,7 @@ fn limb(g: &mut Grower, from: Vec3, dir: Vec3, len: f32, thick: f32, depth: usiz
     let wander = g.rng.unit() * 0.12;
     let at = |s: f32| from + dir * (len * s) + (Vec3::Z * 0.2 + wander) * (len * s * s);
     let way: Vec<Vec3> = (0..=3).map(|i| at(i as f32 / 3.0)).collect();
-    let before = g.b.len();
     g.b.tube(&way, &[1.0, 0.75, 0.5, 0.25].map(|v| v * thick), if depth == 0 { 5 } else { 3 }, u32::from(depth > 0), (1.0, 1.1), false);
-    if depth == 0 {
-        g.wood += g.b.len() - before;
-    }
     let end = (at(1.0) - at(0.9)).normalize_or(dir);
     if depth == 2 || len < 0.22 {
         tuft(g, at(1.0), end, needle, 30);
@@ -261,7 +258,7 @@ fn tuft(g: &mut Grower, at: Vec3, dir: Vec3, size: f32, count: usize) {
 
 /// A metre of clipped hedge, east to west: set end to end, they make one.
 fn hedge() -> Shape {
-    let mut g = Grower { sp: &HEDGE, b: Builder::default(), rng: Rng::new(71 * 7919), leaves: vec![], wood: 0 };
+    let mut g = Grower { sp: &HEDGE, b: Builder::default(), rng: Rng::new(71 * 7919), leaves: vec![], limbs: vec![] };
     let half = Vec3::new(0.5, 0.29, 0.58);
     let middle = Vec3::Z * half.z;
     // (dark inside, so that one doesn't see through it)
@@ -275,7 +272,6 @@ fn hedge() -> Shape {
     ] {
         g.b.quad([p, q, r, s], [n; 4], [glam::Vec2::splat(0.3); 4], 2);
     }
-    g.wood = g.b.len();
     for (n, u, v, count) in [(-Vec3::Y, Vec3::X, Vec3::Z, 3600), (Vec3::Y, Vec3::X, Vec3::Z, 3600), (Vec3::Z, Vec3::X, Vec3::Y, 2000), (-Vec3::X, Vec3::Y, Vec3::Z, 1900), (Vec3::X, Vec3::Y, Vec3::Z, 1900)] {
         for _ in 0..count {
             let deep = g.rng.f() * g.rng.f() * 0.08;
@@ -287,7 +283,16 @@ fn hedge() -> Shape {
             g.leaves.push((p, m));
         }
     }
-    g.finish()
+    let mut s = g.finish();
+    // (in the sketch it's a plain block, as it's clipped)
+    let green = seen_colour(&s.mats[2 + LEAF_COLOURS as usize / 2], &s.pictures);
+    let p = |x: f32, y: f32, z: f32| Vec3::new(x * half.x, y * half.y, (z + 1.0) * half.z);
+    let sides = [[(-1.0, -1.0), (1.0, -1.0)], [(1.0, -1.0), (1.0, 1.0)], [(1.0, 1.0), (-1.0, 1.0)], [(-1.0, 1.0), (-1.0, -1.0)]];
+    s.rough = sides.iter().flat_map(|[a, b]| {
+        let q = [p(a.0, a.1, -1.0), p(b.0, b.1, -1.0), p(b.0, b.1, 1.0), p(a.0, a.1, 1.0)];
+        [([q[0], q[1], q[2]], green), ([q[0], q[2], q[3]], green)]
+    }).chain([([p(-1.0, -1.0, 1.0), p(1.0, -1.0, 1.0), p(1.0, 1.0, 1.0)], green * 1.25), ([p(-1.0, -1.0, 1.0), p(1.0, 1.0, 1.0), p(-1.0, 1.0, 1.0)], green * 1.25)]).collect();
+    s
 }
 
 struct Grower<'a> {
@@ -296,14 +301,14 @@ struct Grower<'a> {
     rng: Rng,
     /// where the leaves are, and which of their colours
     leaves: Vec<(Vec3, u32)>,
-    /// how many triangles the trunk and big limbs took
-    wood: usize,
+    /// the trunk and big limbs, for the stand-in: where each goes, and how thick it is there
+    limbs: Vec<(Vec<Vec3>, Vec<f32>)>,
 }
 
 const LEAF_COLOURS: u32 = 6;
 
 fn grow(sp: &'static Species, seed: u64) -> Shape {
-    let mut g = Grower { sp, b: Builder::default(), rng: Rng::new(seed * 7919 + sp.seed), leaves: vec![], wood: 0 };
+    let mut g = Grower { sp, b: Builder::default(), rng: Rng::new(seed * 7919 + sp.seed), leaves: vec![], limbs: vec![] };
     if sp.levels[0].radius < 0.02 {
         // a shrub: many stems from one root
         for i in 0..18 {
@@ -351,10 +356,10 @@ impl Grower<'_> {
         let radii: Vec<f32> = (0..=n).map(|i| r0 * taper(i as f32 / n as f32) * flare(pts[i])).collect();
         let (bark, twig) = (0u32, 1u32);
         let across = ((std::f32::consts::TAU * r0 / 0.5).round()).max(1.0);
-        let before = self.b.len();
         self.b.tube(&pts, &radii, lv.sides, if depth <= 1 { bark } else { twig }, (across, 1.0 / 0.9), depth < 4);
-        if depth <= 1 {
-            self.wood += self.b.len() - before;
+        // (of a shrub only its stems)
+        if depth == 0 || depth == 1 && self.sp.levels[0].radius >= 0.02 {
+            self.limbs.push((pts.clone(), radii.clone()));
         }
         let mut golden = self.rng.range(0.0, std::f32::consts::TAU);
         // children
@@ -436,10 +441,19 @@ impl Grower<'_> {
             mats.push(Mat { color: base * jitter / leaf_avg, rough: sp.gloss.0, through: sp.gloss.1, sheen: 0.08, picture: Some(1), ..Default::default() });
         }
         // the stand-in: trunk and big limbs, and the crown as a few soft lumps
-        let wood = &self.b.tris[..self.wood.min(self.b.tris.len())];
-        let mut rough = cluster(wood, &vec![sp.bark; wood.len()], 140);
+        let mut rough = vec![];
+        // (a shrub's are thin, and a few of them will do)
+        let most = if sp.levels.first().is_some_and(|l| l.radius < 0.02) { 6 } else { 14 };
+        for (i, (pts, radii)) in self.limbs.iter().enumerate().take(most) {
+            let (sides, parts) = if i == 0 { (6, 5) } else { (3, 2) };
+            stick(&mut rough, pts, radii, sp.bark, sides, parts);
+        }
         let seen: Vec<Vec3> = mats.iter().map(|m| seen_colour(m, &pictures)).collect();
-        crown(&mut rough, &self.leaves, &seen);
+        if sp.seed == PINE.seed {
+            cones(&mut rough, &self.limbs[0].0, &self.leaves, &seen);
+        } else {
+            crown(&mut rough, &self.leaves, &seen);
+        }
         // (a flared trunk's rings are tipped, and the lowest dips into the ground)
         for p in self.b.tris.iter_mut().flatten() {
             p.z = p.z.max(0.0);
@@ -448,33 +462,67 @@ impl Grower<'_> {
     }
 }
 
-/// The crown as ellipsoids: leaves are gathered into cells of a grid, each cell drawn as a lump the size of its leaves.
+/// The crown as ellipsoids: leaves are gathered into cells of a grid, each cell drawn as a lump the size of its leaves. The
+/// cells are made bigger until there's room for all of them, so that no part of the crown is left out.
 fn crown(into: &mut Vec<([Vec3; 3], Vec3)>, leaves: &[(Vec3, u32)], seen: &[Vec3]) {
     if leaves.is_empty() {
         return;
     }
     let (lo, hi) = leaves.iter().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(lo, hi), l| (lo.min(l.0), hi.max(l.0)));
-    let cell = ((hi - lo).max_element() / 4.0).max(0.2);
-    let mut cells: std::collections::BTreeMap<[i32; 3], (Vec3, Vec3, Vec3, f32, Vec3)> = Default::default();
-    for (p, m) in leaves {
-        let k = ((*p - lo) / cell).floor().to_array().map(|v| v as i32);
-        let c = cells.entry(k).or_insert((Vec3::ZERO, Vec3::ZERO, Vec3::ZERO, 0.0, Vec3::ZERO));
-        c.0 += *p;
-        c.1 += *p * *p;
-        c.3 += 1.0;
-        c.4 += seen[*m as usize];
-    }
-    let mut lumps: Vec<(Vec3, Vec3, Vec3, f32)> = cells.into_values().filter(|c| c.3 >= 6.0).map(|c| {
-        let mean = c.0 / c.3;
-        let var = (c.1 / c.3 - mean * mean).max(Vec3::ZERO);
-        let sd = Vec3::new(var.x.sqrt(), var.y.sqrt(), var.z.sqrt());
-        (mean, (sd * 1.9).max(Vec3::splat(cell * 0.25)), c.4 / c.3, c.3)
-    }).collect();
-    lumps.sort_by(|a, b| b.3.total_cmp(&a.3));
-    for (at, radii, colour, _) in lumps {
-        if into.len() + 100 > MOST_ROUGH {
-            break;
+    let mut cell = ((hi - lo).max_element() / 4.0).max(0.2);
+    // (a lump of 4 rings is 48 triangles)
+    let room = MOST_ROUGH.saturating_sub(into.len()) / 48;
+    let lumps = loop {
+        let mut cells: std::collections::BTreeMap<[i32; 3], (Vec3, Vec3, f32, Vec3)> = Default::default();
+        for (p, m) in leaves {
+            let c = cells.entry(((*p - lo) / cell).floor().to_array().map(|v| v as i32)).or_default();
+            *c = (c.0 + *p, c.1 + *p * *p, c.2 + 1.0, c.3 + seen[*m as usize]);
         }
-        blob(into, at, radii, colour, 5);
+        // (a few leaves at the edge of a cell aren't a lump)
+        let few = leaves.len() as f32 / cells.len() as f32 * 0.12;
+        cells.retain(|_, c| c.2 >= few);
+        if cells.len() <= room || cell > (hi - lo).max_element() * 2.0 {
+            break cells;
+        }
+        cell *= 1.1;
+    };
+    for (sum, squares, n, colour) in lumps.into_values().take(room) {
+        let mean = sum / n;
+        let sd = (squares / n - mean * mean).max(Vec3::ZERO).map(f32::sqrt);
+        blob(into, mean, (sd * 2.0).max(Vec3::splat(cell * 0.3)), colour / n, 4);
+    }
+}
+
+/// A pine's crown: cones one on another, each as wide as the branches are there.
+fn cones(into: &mut Vec<([Vec3; 3], Vec3)>, trunk: &[Vec3], leaves: &[(Vec3, u32)], seen: &[Vec3]) {
+    const CONES: usize = 5;
+    const SIDES: usize = 9;
+    let (lo, hi) = leaves.iter().fold((f32::MAX, f32::MIN), |(lo, hi), l| (lo.min(l.0.z), hi.max(l.0.z)));
+    let high = (hi - lo) / CONES as f32;
+    let middle = |z: f32| trunk.iter().min_by(|a, b| (a.z - z).abs().total_cmp(&(b.z - z).abs())).map_or(Vec3::ZERO, |p| p.with_z(z));
+    for k in 0..CONES {
+        let foot = lo + high * k as f32;
+        let mut here: Vec<f32> = vec![];
+        let mut colour = Vec3::ZERO;
+        for (p, m) in leaves.iter().filter(|l| l.0.z >= foot && l.0.z <= foot + high) {
+            here.push((*p - middle(p.z)).truncate().length());
+            colour += seen[*m as usize];
+        }
+        if here.is_empty() {
+            continue;
+        }
+        colour /= here.len() as f32;
+        here.sort_by(f32::total_cmp);
+        let wide = here[here.len() * 9 / 10];
+        // (each goes up into the one above it)
+        let (base, tip) = (middle(foot), middle((foot + high * 1.7).min(hi)));
+        let edge = |j: usize| {
+            let a = (j % SIDES) as f32 / SIDES as f32 * std::f32::consts::TAU + k as f32 * 0.35;
+            base + Vec3::new(a.cos(), a.sin(), 0.0) * wide
+        };
+        for j in 0..SIDES {
+            into.push(([edge(j), edge(j + 1), tip], colour));
+            into.push(([edge(j + 1), edge(j), base], colour * 0.7));
+        }
     }
 }

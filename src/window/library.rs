@@ -146,14 +146,6 @@ impl App {
         self.shelf.find.clear();
     }
 
-    /// The button that opens it, at the top of a page.
-    pub(super) fn browse(&mut self, ui: &mut egui::Ui) {
-        if style::says(button(ui, None, "Browse the library…", false, Some(style::WIDE)), "Everything you can put in a scene, with a picture of each").clicked() {
-            self.open_library();
-        }
-        ui.add_space(4.0);
-    }
-
     /// Over everything while it's open; Escape, a click outside or Close puts it away.
     pub(super) fn library_window(&mut self, ctx: &egui::Context) {
         if !self.shelf.open {
