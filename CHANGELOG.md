@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **Faster pictures**: light that would hardly show is given up sooner. A house among trees is as clean in about three quarters of the time.
+- **Quicker while you drag**: when you move a light, a thing or a slider, the picture keeps up better, in light that's nearly right. The real light comes in when you let go.
 - Rooms lit by lamps at night are as bright as they should be. They were about a tenth too dark.
 
 ## 0.3.3
