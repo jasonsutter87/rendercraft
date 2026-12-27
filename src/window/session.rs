@@ -8,7 +8,7 @@ use crate::trace::{Camera, Dials, Light};
 use eframe::egui::{self, TextureOptions};
 use glam::Vec3;
 use std::path::PathBuf;
-use super::{App, Note, EXAMPLE, EXAMPLE_NAME};
+use super::{App, Note};
 use super::lights::Click;
 use super::reel::Filming;
 use super::widgets::pixels;
@@ -83,11 +83,11 @@ impl App {
         }
     }
 
-    pub(super) fn example(&mut self) {
+    pub(super) fn example(&mut self, (name, bytes): (&str, &[u8])) {
         // (with what else is kept here, and not where everyone's temporary files are; always the same place, so that its
         // lights are remembered too)
-        let Some(to) = setup::place().map(|p| p.join(format!("{EXAMPLE_NAME}.sketchcraft"))) else { return };
-        match crate::safe::write(&to, EXAMPLE) {
+        let Some(to) = setup::place().map(|p| p.join(name)) else { return };
+        match crate::safe::write(&to, bytes) {
             Ok(()) => {
                 self.load(to);
                 // (nobody else writes to it)
