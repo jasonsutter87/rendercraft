@@ -4,25 +4,35 @@
 mod build;
 mod codec;
 mod commands;
+mod cover;
+mod land;
 mod contributors;
 #[allow(dead_code)]
 mod denoise;
 mod film;
+mod gltf;
+mod link;
 mod look;
 mod materials;
 mod mcp;
 mod model;
 mod output;
+mod own;
 mod pano;
 mod passes;
 mod place;
 mod plugin;
 mod props;
 mod rooms;
+mod rows;
 mod safe;
+mod scene_file;
+mod scenery;
 mod setup;
+mod skies;
 mod shapes;
 mod sketch;
+mod solid;
 mod steady;
 mod soften;
 mod studio;
@@ -35,6 +45,7 @@ mod views;
 mod video;
 mod walk;
 mod walkthrough;
+mod watercolor;
 mod weather;
 mod window;
 
@@ -56,20 +67,24 @@ rendercraft plugins [PATH...]       lists the plugins (JavaScript that runs sand
                                     plugins folder, and those you name
 rendercraft plugin NAME|PATH [--input key=value ...]    runs one, by its name there or by the path of its folder or .js file
 rendercraft gpus                    lists the graphics cards here, to choose one with --gpu
-rendercraft <model> [options]       draws a picture without one (.sketchcraft, .skp, .fbx, .obj)
+rendercraft --version               says which version this is
+rendercraft <model> [options]       draws a picture without one (.sketchcraft, .skp, .fbx, .obj, .glb, .gltf, .dxf)
+
+rendercraft NAME.rendercraft        the same for a scene that was saved in the window, as it was left; with -o film.mp4 (or .gif)
+                                    the film that's in it. --view, --sun and the like go on top
 
   -o picture.png        where to put it (beside the model if you don't say)
   --replace             write over a file that's there
   --view NAME           a view saved in the model (the first one if you don't say)
   --view all            a picture of every view, into the folder -o names (a folder beside the model if
                         you don't say), each called after its view
-  --eye X,Y,Z --target X,Y,Z --fov DEGREES    or your own (metres)
+  --eye X,Y,Z --target X,Y,Z --fov DEGREES    or your own (meters)
   --walkthrough         makes a walkthrough instead: one web page of 360 panoramas from several places, with
                         rings to go from one to the next, for a computer, a phone or a headset's browser
                         (-o walk.html). The places are every view, or each --view NAME you give (--view can be
-                        said again and again), and each --stand X,Y,Z (the eye, in metres; again and again)
+                        said again and again), and each --stand X,Y,Z (the eye, in meters; again and again)
   --pano-height 1024    how tall each panorama is: 512, 1024 or 2048 (a walkthrough has up to 12 places, or 8 at 2048)
-  --cut-above 1.5       a section: everything above that height (metres) is cut away, to look in from above
+  --cut-above 1.5       a section: everything above that height (meters) is cut away, to look in from above
   --shape upright       walls stay upright however the camera tips; flat: no perspective (plans,
                         elevations); usual is as the eye sees
   --size 1280x720       or square, portrait, landscape, 4:3, 3:2, 16:9, 21:9, 4:5 or 9:16 (up to 8192 across and
@@ -87,12 +102,16 @@ rendercraft <model> [options]       draws a picture without one (.sketchcraft, .
   --date 2026-06-21     the real sun, for the place the model says it's at, on that day (today if you only
   --time 15:30          give a time); the time is 13:00 if you only give a date. A model without a place has
                         no real sun: it says so. --sun, if given, is used instead
+  --sky NAME            a photographed sky to light it with, in place of the sun: clear, clouds, overcast, golden, dusk
+                        or night (by Poly Haven; fetched from polyhaven.com the first time), or your own .hdr file
+  --sky-turn 90         turns that sky, in degrees, anticlockwise from above
   --exposure 1          2 is twice as bright as it would be, 0.5 half
   --passes              also save the picture's passes beside it: an OpenEXR of the light before the film
-                        curve with depth (Z), normals, colour and material and object ids; and pictures of
+                        curve with depth (Z), normals, color and material and object ids; and pictures of
                         the depth, the normals and the ids
+  --watercolor          as if it were painted: flat washes of color, and dark lines round the model
   --backdrop clear      what's behind the model where the sky would be: clear (see-through, a .png),
-                        a colour like '#ffffff', or a picture's file (the sky still lights it)
+                        a color like '#ffffff', or a picture's file (the sky still lights it)
   --move NAME           makes a film instead (-o film.mp4 or .gif): pan-left, pan-right, tilt-up, tilt-down,
                         track-left, track-right, push-in, pull-back or go-round
   --day                 a film of a day going by, which may have a move in it too
@@ -117,6 +136,7 @@ struct Args {
     fov: Option<f32>,
     backdrop: look::Backdrop,
     passes: bool,
+    watercolor: bool,
     shape: Option<trace::Shape>,
     cut_above: Option<f32>,
     size: [u32; 2],
@@ -129,6 +149,8 @@ struct Args {
     /// the day and the time of day (hours) for the real sun at the model's place
     date: Option<place::Date>,
     time: Option<f32>,
+    sky: Option<skies::Sky>,
+    sky_turn: f32,
     exposure: f32,
     how: Option<film::Move>,
     day: bool,
@@ -152,7 +174,7 @@ fn numbers<T: std::str::FromStr + Copy + Default, const N: usize>(flag: &str, te
 }
 
 fn args() -> Result<Args> {
-    let mut a = Args { model: PathBuf::new(), out: None, view: None, views: vec![], walkthrough: false, stand: vec![], pano_height: walk::USUAL_HEIGHT, eye: None, target: None, fov: None, backdrop: Default::default(), passes: false, shape: None, cut_above: None, size: studio::DEFAULT_SIZE, print: None, landscape: None, dpi: None, samples: 32, sun: None, date: None, time: None, exposure: 1.0, how: None, day: false, seconds: 5.0, ease: 1.0, fps: film::FRAME_RATES[0], dark: false, bare: false, window: false, follow: false, replace: false, codec: codec::Codec::H264 };
+    let mut a = Args { model: PathBuf::new(), out: None, view: None, views: vec![], walkthrough: false, stand: vec![], pano_height: walk::USUAL_HEIGHT, eye: None, target: None, fov: None, backdrop: Default::default(), passes: false, watercolor: false, shape: None, cut_above: None, size: studio::DEFAULT_SIZE, print: None, landscape: None, dpi: None, samples: 32, sun: None, date: None, time: None, sky: None, sky_turn: 0.0, exposure: 1.0, how: None, day: false, seconds: 5.0, ease: 1.0, fps: film::FRAME_RATES[0], dark: false, bare: false, window: false, follow: false, replace: false, codec: codec::Codec::H264 };
     let mut given = std::env::args().skip(1);
     while let Some(arg) = given.next() {
         let mut value = || given.next().with_context(|| format!("{arg} needs a value"));
@@ -181,6 +203,8 @@ fn args() -> Result<Args> {
             "--sun" => a.sun = Some(numbers(&arg, &value()?)?),
             "--date" => a.date = Some(place::Date::parse(&value()?).map_err(anyhow::Error::msg)?),
             "--time" => a.time = Some(place::parse_time(&value()?).map_err(anyhow::Error::msg)?),
+            "--sky" => a.sky = Some(skies::Sky::new(skies::said(&value()?))),
+            "--sky-turn" => a.sky_turn = numbers::<_, 1>(&arg, &value()?)?[0],
             "--exposure" => a.exposure = numbers::<_, 1>(&arg, &value()?)?[0],
             "--move" => {
                 let name = value()?;
@@ -203,11 +227,16 @@ fn args() -> Result<Args> {
             "--follow" => a.follow = true,
             "--replace" => a.replace = true,
             "--passes" => a.passes = true,
+            "--watercolor" => a.watercolor = true,
             "--cut-above" => a.cut_above = Some(numbers::<_, 1>(&arg, &value()?)?[0]),
             "-h" | "--help" => bail!("{HELP}"),
             _ if arg.starts_with('-') => bail!("there is no {arg}\n\n{HELP}"),
             _ => a.model = arg.into(),
         }
+    }
+    if let Some(s) = &mut a.sky {
+        s.turn = a.sky_turn;
+        ensure!(s.sane(), "--sky-turn is a number of degrees, and --sky a file on this computer");
     }
     Ok(a)
 }
@@ -246,6 +275,11 @@ fn real_sun(a: &Args, location: Option<place::Spot>) -> Result<Option<[f32; 2]>>
     Ok(Some(at))
 }
 
+/// Makes sure the sky that was asked for is here, before the work.
+fn get_sky(a: &Args) -> Result<()> {
+    a.sky.as_ref().map_or(Ok(()), |s| s.from.get())
+}
+
 /// Where the sun goes: as said, or somewhere good for this view.
 fn sun_for(a: &Args, scene: &trace::Scene, camera: &trace::Camera) -> [f32; 2] {
     a.sun.unwrap_or_else(|| {
@@ -259,12 +293,15 @@ fn sun_for(a: &Args, scene: &trace::Scene, camera: &trace::Camera) -> [f32; 2] {
 /// One picture, from `camera`, to `out`, with the sun where it's put.
 fn still(card: &Card, stage: &Stage, a: &Args, camera: &trace::Camera, [direction, height]: [f32; 2], out: &Path) -> Result<()> {
     let up = stage.seen(camera, !a.bare).1;
-    let light = Light { lamps: !a.dark, behind: !a.backdrop.is_sky(), ..sun::light(direction, height) };
+    let mut light = Light { lamps: !a.dark, behind: !a.backdrop.is_sky(), ..sun::light(direction, height) };
+    if let Some(s) = &a.sky {
+        s.over(&mut light);
+    }
     let t = Instant::now();
     let by = studio::meter(card, up, camera, &light, a.size)?;
     let mut job = card.start(up, camera, &light, &studio::shot(a.size, by.exposure))?;
     job.add(a.samples.max(1))?;
-    let (sums, post) = (job.sums()?, look::Post { backdrop: a.backdrop.clone(), passes: a.passes, ..Default::default() });
+    let (sums, post) = (job.sums()?, look::Post { backdrop: a.backdrop.clone(), passes: a.passes, watercolor: a.watercolor, ..Default::default() });
     let scene = stage.seen(camera, !a.bare).0;
     studio::keep(&sums, a.exposure, light.dark, None, &post, &studio::develop(&sums, a.exposure, light.dark, None, &post), out, (a.replace, a.replace), (scene, &Default::default(), camera), a.dpi)?;
     println!("{} in {:.0} s", out.display(), t.elapsed().as_secs_f32());
@@ -299,25 +336,85 @@ fn walk_through(mut a: Args) -> Result<()> {
     let out = a.out.clone().unwrap_or_else(|| a.model.with_file_name(format!("{}-walkthrough.html", a.model.file_stem().unwrap_or_default().to_string_lossy())));
     may_write(&out, &["html"], a.replace)?;
     let t = Instant::now();
+    get_sky(&a)?;
     let card = Card::open()?;
     let stage = Stage::open(&card, &a.model, None)?;
+    if let Some(what) = scenery::Scenery::say(&stage.unknown) {
+        eprintln!("{what}");
+    }
     println!("{} triangles on {}, ready in {:.1} s", stage.scene.bvh.tris.len(), card.name, t.elapsed().as_secs_f32());
     a.sun = a.sun.or(real_sun(&a, stage.location)?);
     let stands: Vec<_> = a.stand.iter().map(|e| walkthrough::Stand { name: None, eye: glam::Vec3::from(*e) }).collect();
     let places = walkthrough::choose(&stage.views, &views::load(&a.model), &a.views, &stands)?;
     let first = places.first().map(|p| p.1.clone()).context("a walkthrough needs places")?;
     let [direction, height] = sun_for(&a, stage.seen(&first, !a.bare).0, &first);
-    let setup = setup::Setup { sun: [direction, height], brighter: a.exposure.log2(), lamps: !a.dark, ..Default::default() };
+    let setup = setup::Setup { sun: [direction, height], brighter: a.exposure.log2(), lamps: !a.dark, sky: a.sky.clone(), post: look::Post { watercolor: a.watercolor, ..Default::default() }, ..Default::default() };
     let walk = walkthrough::Walk { name: a.model.file_stem().unwrap_or_default().to_string_lossy().into_owned(), places, setup, ceiling: !a.bare, height: a.pano_height, samples: a.samples.max(1), to: out, replace: a.replace };
     walk.check()?;
-    println!("{} places: {}", walk.places.len(), walk.places.iter().map(|p| p.0.as_str()).collect::<Vec<_>>().join(", "));
+    println!("{} places: {}", walk.places.len(), walk.places.iter().map(|p| safe::plain(&p.0)).collect::<Vec<_>>().join(", "));
     let t = Instant::now();
     walkthrough::make(&card, &stage, &walk, |_| true)?;
     println!("{}: {:.1} MB, in {:.0} s", walk.to.display(), std::fs::metadata(&walk.to).map_or(0, |m| m.len()) as f64 / 1e6, t.elapsed().as_secs_f32());
     Ok(())
 }
 
+/// A scene that was saved: a picture of it as it was left (or its film, if -o says .mp4 or .gif), with what's asked for on top.
+fn draw_scene(mut a: Args) -> Result<()> {
+    ensure!(!a.walkthrough && a.view.as_deref() != Some("all") && a.how.is_none() && !a.day, "a scene is drawn as a picture, or as the film that's in it: for a walkthrough, every view or a camera move, use the window or the commands");
+    let out = a.out.clone().unwrap_or_else(|| a.model.with_extension("png"));
+    let filmed = studio::is_kind(&out, &["mp4", "gif"]);
+    may_write(&out, if filmed { &["mp4", "gif"] } else { &["png", "jpg", "jpeg"] }, a.replace)?;
+    sized(&mut a, filmed)?;
+    get_sky(&a)?;
+    let o = scene_file::open(&a.model)?;
+    if let Some(m) = scene_file::lacks(&o.missing) {
+        eprintln!("{m}");
+    }
+    let model = o.model.with_context(|| format!("this scene's model, {}, isn't in it: put it beside the scene", o.called))?;
+    let (kept, card) = (o.scene, Card::open()?);
+    let stage = Stage::open(&card, &model, None)?;
+    if let Some(what) = scenery::Scenery::say(&stage.unknown) {
+        eprintln!("{what}");
+    }
+    let mut camera = match &a.view {
+        Some(v) => views::find(&stage.views, &kept.mine, v).with_context(|| format!("there is no view called \"{v}\""))?.clone(),
+        None => kept.camera.unwrap_or_else(|| stage.views[0].1.clone()),
+    };
+    camera.eye = a.eye.map_or(camera.eye, |p| DVec3::from(p).as_vec3());
+    camera.target = a.target.map_or(camera.target, |p| DVec3::from(p).as_vec3());
+    camera.fov = a.fov.unwrap_or(camera.fov);
+    camera.shape = a.shape.unwrap_or(camera.shape);
+    camera.cut = a.cut_above.map(|at| trace::Cut { toward: glam::Vec3::Z, at }).or(camera.cut);
+    let sun = a.sun.or(real_sun(&a, stage.location)?);
+    let mut setup = kept.setup;
+    if let Some(s) = sun {
+        (setup.sun, setup.sky) = (s, None);
+    }
+    setup.sky = a.sky.clone().or(setup.sky);
+    setup.lamps &= !a.dark;
+    setup.brighter += a.exposure.log2();
+    setup.post.passes = a.passes;
+    setup.post.watercolor |= a.watercolor;
+    if !a.backdrop.is_sky() {
+        setup.post.backdrop = a.backdrop.clone();
+    }
+    let (ceiling, samples, t) = (kept.ceiling && !a.bare, a.samples.max(1), Instant::now());
+    if filmed {
+        ensure!(!(kept.film.camera.is_empty() && kept.film.light.is_empty()), "there is no film in this scene");
+        let take = studio::Take { film: kept.film, camera, setup, ceiling, size: a.size.map(|s| s & !1), samples, to: out, replace: a.replace, codec: a.codec };
+        studio::shoot(&card, &stage, &take, |_, _, _| true)?;
+        println!("{}: {} pictures in {:.0} s", take.to.display(), take.frames(), t.elapsed().as_secs_f32());
+        return Ok(());
+    }
+    studio::still_kept(&card, &stage, &camera, &setup, ceiling, a.size, samples, Some((&out, a.replace, a.dpi)))?;
+    println!("{} in {:.0} s", out.display(), t.elapsed().as_secs_f32());
+    Ok(())
+}
+
 fn draw(mut a: Args) -> Result<()> {
+    if scene_file::is_scene(&a.model) {
+        return draw_scene(a);
+    }
     if a.walkthrough {
         return walk_through(a);
     }
@@ -331,8 +428,12 @@ fn draw(mut a: Args) -> Result<()> {
         may_write(&out, if filmed { &["mp4", "gif"] } else { &["png", "jpg", "jpeg"] }, a.replace)?;
     }
     let t = Instant::now();
+    get_sky(&a)?;
     let card = Card::open()?;
     let stage = Stage::open(&card, &a.model, a.eye)?;
+    if let Some(what) = scenery::Scenery::say(&stage.unknown) {
+        eprintln!("{what}");
+    }
     println!("{} triangles on {}, ready in {:.1} s", stage.scene.bvh.tris.len(), card.name, t.elapsed().as_secs_f32());
     a.sun = a.sun.or(real_sun(&a, stage.location)?);
     if every {
@@ -354,7 +455,7 @@ fn draw(mut a: Args) -> Result<()> {
     let scene = stage.seen(&camera, !a.bare).0;
     let [direction, height] = sun_for(&a, scene, &camera);
     if filmed {
-        let setup = setup::Setup { sun: [direction, height], brighter: a.exposure.log2(), lamps: !a.dark, ..Default::default() };
+        let setup = setup::Setup { sun: [direction, height], brighter: a.exposure.log2(), lamps: !a.dark, sky: a.sky.clone(), post: look::Post { watercolor: a.watercolor, ..Default::default() }, ..Default::default() };
         let mut film = film::Film { length: a.seconds.clamp(film::SHORTEST, film::LONGEST), ease: a.ease, fps: a.fps, ..Default::default() };
         if let Some(how) = a.how {
             film.go(camera.clone(), how, |p, d| scene.bvh.hit(p, d).map_or(f32::MAX, |h| h.0));
@@ -385,23 +486,23 @@ fn list_plugins(named: &[String]) -> Result<()> {
     let (found, trouble) = plugin::all(&named.iter().map(PathBuf::from).collect::<Vec<_>>());
     println!("plugins are kept in {}", plugin::folder().map_or("(nowhere here)".into(), |f| f.display().to_string()));
     for p in &found {
-        println!("\n{} {}: {}", p.manifest.name, p.manifest.version, p.manifest.description);
+        println!("\n{} {}: {}", p.manifest.name, safe::plain(&p.manifest.version), safe::plain(&p.manifest.description));
         for i in &p.manifest.inputs {
             let kind = match i.kind {
-                plugin::Kind::Choice => i.choices.join(" | "),
+                plugin::Kind::Choice => safe::plain(&i.choices.join(" | ")),
                 plugin::Kind::YesNo => "yes | no".into(),
                 plugin::Kind::Number => "a number".into(),
                 plugin::Kind::Text => "text".into(),
             };
-            let (needed, usual) = (if i.required && i.default.is_none() { ", needed" } else { "" }, i.default.as_ref().map_or(String::new(), |d| format!(", usually {d}")));
-            println!("    --input {}=...  ({kind}{needed}{usual}){}", i.name, if i.help.is_empty() { String::new() } else { format!(": {}", i.help) });
+            let (needed, usual) = (if i.required && i.default.is_none() { ", needed" } else { "" }, i.default.as_ref().map_or(String::new(), |d| format!(", usually {}", safe::plain(&d.to_string()))));
+            println!("    --input {}=...  ({kind}{needed}{usual}){}", i.name, if i.help.is_empty() { String::new() } else { format!(": {}", safe::plain(&i.help)) });
         }
     }
     if found.is_empty() {
         println!("\nthere are none: put a folder (with plugin.json and main.js) or a .js file there, or name one: rendercraft plugins PATH");
     }
     for t in &trouble {
-        eprintln!("\nnot usable: {t}");
+        eprintln!("\nnot usable: {}", safe::plain(t));
     }
     Ok(())
 }
@@ -420,7 +521,7 @@ fn run_plugin(what: &str, words: &[String]) -> Result<()> {
     session.finish(said.is_ok());
     let said = said?;
     for line in said["log"].as_array().into_iter().flatten().filter_map(|l| l.as_str()) {
-        eprintln!("{line}");
+        eprintln!("{}", safe::plain(line));
     }
     println!("{said}");
     Ok(())
@@ -456,6 +557,10 @@ fn run() -> Result<()> {
             println!("{}", if all.is_empty() { "no graphics card was found".to_string() } else { all.join("\n") });
             return Ok(());
         }
+        (Some("-V" | "--version"), _) => {
+            println!("RenderCraft {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
         (Some("serve"), _) => return serve(),
         (Some("plugins"), _) => return list_plugins(&std::env::args().skip(2).collect::<Vec<_>>()),
         (Some("plugin"), Some(what)) => return run_plugin(&what, &std::env::args().skip(3).collect::<Vec<_>>()),
@@ -487,7 +592,7 @@ fn main() {
     #[cfg(windows)]
     console();
     if let Err(e) = run() {
-        eprintln!("{e:#}");
+        eprintln!("{}", safe::plain(&format!("{e:#}")));
         // opened by a double click, there is nowhere to read that
         if std::env::args().len() == 1 {
             rfd::MessageDialog::new().set_level(rfd::MessageLevel::Error).set_title("RenderCraft couldn't start").set_description(format!("{e:#}")).show();

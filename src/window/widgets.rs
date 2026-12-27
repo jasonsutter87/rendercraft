@@ -11,7 +11,7 @@ pub(super) fn pad(x: f32, y: f32) -> egui::Margin {
 
 /// A one-line box for text, as wide as the controls are.
 pub(super) fn line_edit(text: &mut String) -> egui::TextEdit<'_> {
-    egui::TextEdit::singleline(text).desired_width(WIDE - 12.0).margin(egui::Margin::symmetric(8, 7))
+    egui::TextEdit::singleline(text).desired_width(WIDE).margin(egui::Margin::symmetric(8, 7))
 }
 
 /// A little picture, `size` points square, and what it is for who can't see it.

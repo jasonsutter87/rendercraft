@@ -1,6 +1,6 @@
 //! Help › About RenderCraft: the name, the promise, the links, and a thank-you to the people who wrote the code.
 //!
-//! The thank-you isn't kept by hand: it's read from git history when the app is built (`build.rs`, `src/contributors.rs`).
+//! The thank-you is read from git history when the app is built, with a few named by hand (`build.rs`, `src/contributors.rs`).
 
 use crate::style::{button, strong};
 use eframe::egui::{self, Align, Layout, RichText};
@@ -138,6 +138,7 @@ mod tests {
         if !shallow {
             assert_eq!(CONTRIBUTORS.first(), Some(&"Jason Sutter"));
             assert!(CONTRIBUTORS.iter().all(|n| !n.to_lowercase().contains("[bot]")));
+            assert_eq!(CONTRIBUTORS.iter().filter(|n| **n == "Praveenduddu").count(), 1);
         }
     }
 }

@@ -4,11 +4,12 @@
 use super::lights::{self, Dials, Own, MOST_OWN};
 use super::placed::{self, Copy, Shape};
 use super::{Bvh, Camera, Coats, Corners, Decal, Kind, Lamp, Light, Mat, Picture, Scene, Shot, Sums, MOST_DECALS};
+use crate::skies;
 use anyhow::{bail, ensure, Context, Result};
 use glam::{Vec3, Vec4};
 use std::cell::{Cell, RefCell};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// How long one piece of work should keep the card.
 const PIECE: Duration = Duration::from_millis(60);
@@ -25,6 +26,8 @@ pub struct Card {
     /// the first thing that went wrong
     trouble: Arc<Mutex<Option<String>>>,
     pub name: String,
+    /// the sky a person picked last, as it was when it was read
+    picked: Mutex<Option<(skies::From, Option<SystemTime>, Environment)>>,
 }
 
 /// A scene in the card's memory.
@@ -55,10 +58,23 @@ pub struct Uploaded {
     decals: RefCell<(Vec<Decal>, wgpu::Buffer)>,
     /// the shapes that are on the card, and where the boxes of each start
     shapes: RefCell<Vec<(Arc<Shape>, u32)>>,
+    /// the middle of the model
+    middle: Vec3,
+    /// how much of each table is the model's own (bytes)
+    own: [u64; 5],
     /// the placed things as the shader has them, and how many rows of that are their tree
     placed: RefCell<(Vec<[u32; 4]>, u32)>,
     /// the lawns they were placed with last, and what grew in them here
     grown: RefCell<crate::props::Grown>,
+}
+
+impl Uploaded {
+    /// How far one sees through the air. Usually it hides where the ground ends; with mountains round the model it's clearer,
+    /// so that they're seen too.
+    fn air(&self, usual: f32) -> f32 {
+        let far = self.coats.borrow().props.lands.iter().filter(|l| !l.hidden).map(|l| l.at.distance(self.middle) + l.wide * 0.5).fold(0.0, f32::max);
+        if usual > 0.0 { (far * 1.5).clamp(usual, usual.max(2500.0)) } else { usual }
+    }
 }
 
 /// A picture being drawn.
@@ -156,6 +172,9 @@ fn places(s: &Scene) -> usize {
     s.mats.len() + MOST_OWN
 }
 
+/// How much slower light is in glass.
+const BENDS: f32 = 1.5;
+
 /// A material as the shader reads it, in a table that starts with `of` of them.
 fn mat_rows(m: &Mat, of: usize) -> [[f32; 4]; 4] {
     mat_rows_from(m, of as u32 * 4)
@@ -169,7 +188,13 @@ fn mat_rows_from(m: &Mat, pictures: u32) -> [[f32; 4]; 4] {
         Kind::Glass => 1,
         Kind::Light => 2,
     };
-    [v4(m.color, m.rough), [m.metal, bits(kind), pic(m.picture), m.bumps], [pic(m.rough_map), pic(m.metal_map), pic(m.normal_map), m.through], [m.sheen, m.glow, m.ripple, m.caustics]]
+    // (glass has no sheen: how much it bends light is there, 0 for a pane)
+    let sheen = match m.kind {
+        Kind::Glass if m.solid && m.ripple == 0.0 => BENDS,
+        Kind::Glass => 0.0,
+        _ => m.sheen,
+    };
+    [v4(m.color, m.rough), [m.metal, bits(kind), pic(m.picture), m.bumps], [pic(m.rough_map), pic(m.metal_map), pic(m.normal_map), m.through], [sheen, m.glow, m.ripple, m.caustics]]
 }
 
 /// The lamps that shine, as the shader reads them, and how many. `at`: where in the table they go; a lamp's profile comes
@@ -305,7 +330,7 @@ impl Card {
         // its loops end. The checks this leaves out cost a good part of the time.
         let module = unsafe { device.create_shader_module_trusted(source, wgpu::ShaderRuntimeChecks::unchecked()) };
         let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("trace"), layout: None, module: &module, entry_point: Some("main"), compilation_options: Default::default(), cache: None });
-        let card = Card { device, queue, pipeline, trouble, name: adapter.get_info().name };
+        let card = Card { device, queue, pipeline, trouble, name: adapter.get_info().name, picked: Mutex::default() };
         card.fine()?;
         Ok(card)
     }
@@ -341,6 +366,26 @@ impl Card {
         Ok(Environment { pixels: self.buffer(&bytes(&pixels), wgpu::BufferUsages::STORAGE)?, params })
     }
 
+    /// The sky a person picked, read again only if it's another one, or its file has changed.
+    fn picked(&self, from: &skies::From) -> Result<Environment> {
+        let changed = match from {
+            skies::From::File(p) => p.metadata().and_then(|m| m.modified()).ok(),
+            skies::From::Ready(_) => None,
+        };
+        let mut last = self.picked.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, _, e)) = last.as_ref().filter(|l| l.0 == *from && l.1 == changed) {
+            return Ok(e.clone());
+        }
+        // (the last one goes first: two may be more than fits)
+        *last = None;
+        let hdr = from.read()?;
+        let params = [hdr.w as f32, hdr.h as f32, 0.0, 0.0];
+        let e = Environment { pixels: self.buffer(&bytes(&sky_pixels(hdr, 1.0)), wgpu::BufferUsages::STORAGE)?, params };
+        self.fine()?;
+        *last = Some((from.clone(), changed, e.clone()));
+        Ok(e)
+    }
+
     pub fn upload(&self, s: &Scene, environment: &Environment) -> Result<Uploaded> {
         ensure!(s.bvh.depth() <= STACK, "this model is nested too deep to draw");
         let [nodes, tris, corners] = tree_rows(&s.bvh, &s.corners, 0, 0, 0);
@@ -359,15 +404,23 @@ impl Card {
         let st = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC;
         let tables = [self.buffer(&bytes(&nodes), st)?, self.buffer(&bytes(&tris), st)?, self.buffer(&bytes(&corners), st)?, self.buffer(&bytes(&mats), st)?, self.buffer(&texels, st)?];
         self.fine()?;
-        Ok(Uploaded { environment: environment.clone(), tables: RefCell::new(tables), shapes: Default::default(), placed: Default::default(), grown: Default::default(), triangles: s.bvh.tris.len() as u32, lamps: [Cell::new(lamps), Cell::new(lamps_at)], bare: Cell::new(0), dials: Default::default(), coats: Default::default(), shades: Default::default(), decals: RefCell::new((vec![], self.buffer(&[0; 16], st)?)) })
+        // (the ground goes as far each way from the model)
+        let middle = s.bvh.nodes.first().map_or(Vec3::ZERO, |n| (n.b.lo + n.b.hi) * 0.5);
+        Ok(Uploaded { environment: environment.clone(), middle, own: std::array::from_fn(|i| tables[i].size()), tables: RefCell::new(tables), shapes: Default::default(), placed: Default::default(), grown: Default::default(), triangles: s.bvh.tris.len() as u32, lamps: [Cell::new(lamps), Cell::new(lamps_at)], bare: Cell::new(0), dials: Default::default(), coats: Default::default(), shades: Default::default(), decals: RefCell::new((vec![], self.buffer(&[0; 16], st)?)) })
     }
 
     /// Places things in a scene that's already there: `all` of them, instead of those that were. A shape is sent the first time
-    /// it's used, and stays; after that, moving things about is quick.
+    /// it's used, and stays; after that, moving things about is quick. (One that nothing else has any more, such as a hill that
+    /// has since been changed, goes when the next new one comes.)
     pub fn place(&self, up: &Uploaded, all: &[Copy]) -> Result<()> {
         let mut shapes = up.shapes.borrow_mut();
         let there = |shapes: &[(Arc<Shape>, u32)], s: &Arc<Shape>| shapes.iter().find(|x| Arc::ptr_eq(&x.0, s)).map(|x| x.1);
         let mut new: Vec<&Arc<Shape>> = vec![];
+        let fresh = all.iter().any(|c| c.sound() && there(&shapes, &c.shape).is_none());
+        let begin_anew = fresh && shapes.iter().any(|s| Arc::strong_count(&s.0) == 1);
+        if begin_anew {
+            shapes.clear();
+        }
         for c in all.iter().filter(|c| c.sound()) {
             if there(&shapes, &c.shape).is_none() && !new.iter().any(|n| Arc::ptr_eq(n, &c.shape)) {
                 ensure!(c.shape.bvh.depth() <= STACK, "one of the things placed here is nested too deep to draw");
@@ -378,7 +431,7 @@ impl Card {
             let mut tables = up.tables.borrow_mut();
             let mut more: [Vec<u8>; 5] = Default::default();
             // (every table is a whole number of rows: how many are there, with those to come)
-            let had: [u64; 5] = std::array::from_fn(|i| tables[i].size());
+            let had: [u64; 5] = std::array::from_fn(|i| if begin_anew { up.own[i] } else { tables[i].size() });
             let rows = |more: &[Vec<u8>; 5], i: usize| (had[i] + more[i].len() as u64) / 16;
             let mut roots = vec![];
             for s in new {
@@ -508,16 +561,23 @@ impl Card {
         let make = |usage| self.device.create_buffer(&wgpu::BufferDescriptor { label: None, size, usage, mapped_at_creation: false });
         let sums = make(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
         let back = make(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
-        let params = self.buffer(&[0; 208], wgpu::BufferUsages::UNIFORM)?;
+        let params = self.buffer(&[0; 224], wgpu::BufferUsages::UNIFORM)?;
+        let picked = light.picked.as_ref().map(|s| Ok::<_, anyhow::Error>((s, self.picked(&s.from)?))).transpose()?;
+        let environment = picked.as_ref().map_or(&up.environment, |p| &p.1);
         let (decals, tables) = (up.decals.borrow(), up.tables.borrow());
-        let parts: Vec<&wgpu::Buffer> = std::iter::once(&params).chain(tables.iter()).chain([&sums, &up.environment.pixels, &decals.1]).collect();
+        let parts: Vec<&wgpu::Buffer> = std::iter::once(&params).chain(tables.iter()).chain([&sums, &environment.pixels, &decals.1]).collect();
         let entries: Vec<_> = parts.iter().enumerate().map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32, resource: b.as_entire_binding() }).collect();
         let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &self.pipeline.get_bind_group_layout(0), entries: &entries });
 
         (camera.target - camera.eye).try_normalize().context("the camera is where it's looking")?;
         let f = camera.frame(w as f32 / h as f32);
         // (a zero width is the sky drawn here)
-        let mut sky = if light.map { up.environment.params } else { [0.0; 4] };
+        let mut sky = if light.map || picked.is_some() { environment.params } else { [0.0; 4] };
+        let mut skies = [1.0, 1.0, 0.0, 0.0];
+        if let Some((s, _)) = &picked {
+            sky[2] = s.turn.to_radians();
+            [skies[0], skies[1]] = s.levels();
+        }
         sky[3] = if light.behind { 1.0 } else { 0.0 };
         let fixed = vec![
             // (a panorama only needs which way is forward)
@@ -527,12 +587,12 @@ impl Card {
             v4(f.up, light.sky),
             v4(light.sun.normalize(), (light.sun_size.to_radians() * 0.5).cos()),
             v4(if sky[0] > 0.0 { Vec3::ZERO } else { light.sun_strength }, shot.cap),
-            [light.air, light.haze, shot.time, light.clouds],
+            [up.air(light.air), light.haze, shot.time, light.clouds],
         ];
         let lens = [camera.lens, camera.focus.unwrap_or(camera.eye.distance(camera.target)).max(0.01), light.grey, bits(up.triangles)];
         // (a plane no point is past, when there's no cut)
         let cut = camera.cut.map_or([0.0, 0.0, 0.0, 1.0], |c| v4(c.toward, c.at));
-        let fixed = [fixed, vec![lens, [bits(if light.lamps { up.lamps[0].get() } else { 0 }), bits(up.lamps[1].get()), light.dark, bits(if light.lamps { up.bare.get() } else { 0 })], sky, cut]].concat();
+        let fixed = [fixed, vec![lens, [bits(if light.lamps { up.lamps[0].get() } else { 0 }), bits(up.lamps[1].get()), light.dark, bits(if light.lamps { up.bare.get() } else { 0 })], sky, cut, skies]].concat();
         self.fine()?;
         Ok(Job { card: self, group, params, sums, back, fixed, shot: shot.clone(), samples: 0, pace: 20_000.0 })
     }
@@ -690,6 +750,45 @@ mod tests {
         assert!((lit / plain - 1.0).abs() < 0.3, "{plain} {lit}");
     }
 
+    /// A block of glass this thick in the middle of a room that shines alike all over (brightness 1), looked at from the front.
+    fn through_glass(card: &Card, thick: f32, glass: Mat, lamps: Vec<Lamp>, room: f32) -> Vec3 {
+        let (mut tris, mut corners) = (vec![], vec![]);
+        crate::solid::tests::boxed(Vec3::splat(-4.0), Vec3::splat(4.0), &mut tris, &mut corners);
+        let from = tris.len();
+        crate::solid::tests::boxed(Vec3::new(-0.5, -thick * 0.5, -0.5), Vec3::new(0.5, thick * 0.5, 0.5), &mut tris, &mut corners);
+        tris[from..].iter_mut().for_each(|t| t.mat = 1);
+        crate::solid::find(&mut tris, &mut corners, &(from..from + 12).collect::<Vec<_>>(), 1.0);
+        let mats = vec![Mat { kind: Kind::Light, color: Vec3::ONE, glow: room, ..Default::default() }, glass];
+        let up = card.upload(&Scene { bvh: Bvh::build(tris), lamps, things: vec![], lamp_of: vec![], sketch: Default::default(), fixtures: vec![], part_of: vec![], corners, mats, paint: vec![], pictures: vec![] }, &card.environment(None).unwrap()).unwrap();
+        let camera = Camera { eye: Vec3::new(0.0, -2.0, 0.0), target: Vec3::ZERO, fov: 14.0, lens: 0.0, focus: None, shape: Default::default(), cut: None };
+        let mut job = card.start(&up, &camera, &Light { sun_strength: Vec3::ZERO, sky: 0.0, air: 0.0, ..Default::default() }, &Shot { width: 32, height: 32, bounces: 20, cap: f32::MAX, seed: 1, time: 0.0, pano: false }).unwrap();
+        job.add(256).unwrap();
+        let s = job.sums().unwrap();
+        s.light.iter().sum::<Vec3>() / (s.light.len() as f32 * s.samples as f32)
+    }
+
+    #[test]
+    fn solid_glass_loses_no_light_and_is_darker_the_thicker_it_is() {
+        let Ok(card) = Card::open() else { return println!("no graphics card here: not tested") };
+        let glass = |color: Vec3, rough| Mat { kind: Kind::Glass, solid: true, color, rough, ..Default::default() };
+        // where all is as bright, so is what's seen through clear glass, frosted or not
+        for (rough, thick) in [(0.0, 0.2), (0.0, 0.8), (0.45, 0.2)] {
+            let l = through_glass(&card, thick, glass(Vec3::ONE, rough), vec![], 1.0);
+            eprintln!("clear, rough {rough}, {thick} m: {l}");
+            assert!((l.x - 1.0).abs() < 0.04, "{rough} {thick}: {l}");
+        }
+        let green = Vec3::new(0.5, 0.9, 0.5);
+        let [thin, thick] = [0.1, 0.4].map(|m| through_glass(&card, m, glass(green, 0.0), vec![], 1.0));
+        eprintln!("green: {thin} {thick}");
+        assert!((thin.x - 0.52).abs() < 0.05 && (thick.x - 0.10).abs() < 0.04 && thick.y > 0.6, "{thin} {thick}");
+        // a lamp right behind frosted glass lights all of it up; through clear glass there's only the lamp to see
+        let lamp = || vec![Lamp::Ball { at: Vec3::new(0.0, 1.5, 0.0), radius: 0.03, light: Vec3::splat(5.0) }];
+        let pane = |rough, solid| through_glass(&card, 0.1, Mat { solid, ..glass(Vec3::ONE, rough) }, lamp(), 0.0).x;
+        let (frosted, solid, clear) = (pane(0.6, false), pane(0.6, true), pane(0.0, false));
+        eprintln!("a lamp behind: frosted {frosted}, solid {solid}, clear {clear}");
+        assert!(frosted > 0.02 && solid > 0.01 && clear < 0.01, "{frosted} {solid} {clear}");
+    }
+
     /// A floor, with `built` things made part of it, and `placed` ones placed on it: its light, colours and normals.
     fn floor_with(card: &Card, built: &[Copy], placed: &[&[Copy]], cut: Option<super::super::Cut>) -> Sums {
         let (mut tris, mut corners, mut mats) = (vec![], vec![], vec![Mat { color: Vec3::splat(0.5), rough: 0.9, ..Default::default() }]);
@@ -797,6 +896,36 @@ mod tests {
         assert!(own.z > own.x * 10.0 && none.x > none.z * 0.5, "{own} {none}");
     }
 
+    /// A sky a person picked (#84) goes before the model's own; how it lights the scene and how it looks behind it are apart.
+    #[test]
+    fn a_picked_sky_lights_turns_and_is_seen_as_it_is_set() {
+        let Ok(card) = Card::open() else { return println!("no graphics card here: not tested") };
+        // (red toward +X, as in the one above that is blue, and black elsewhere)
+        let mut file = b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 2 +X 4\n".to_vec();
+        for _ in 0..2 {
+            file.extend([[0, 0, 0, 0], [128, 0, 0, 129], [128, 0, 0, 129], [0, 0, 0, 0]].concat());
+        }
+        let at = std::env::temp_dir().join(format!("rendercraft-sky-{}.hdr", crate::safe::fresh()));
+        std::fs::write(&at, file).unwrap();
+        let own = "Iz9SQURJQU5DRQpGT1JNQVQ9MzItYml0X3JsZV9yZ2JlCgotWSAyICtYIDQKAAAAAAAAgIEAAICBAAAAAAAAAAAAAICBAACAgQAAAAA=";
+        let own = sketchcraft::model::Hdri { data: own.into(), rotation: 0.0, strength: 1.0 };
+        let wall = [([0.0, -5.0, -5.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0], 0)];
+        let look = |toward: f32, turn, light, behind| {
+            let camera = Camera { eye: Vec3::X, target: Vec3::X * (1.0 + toward), fov: 20.0, lens: 0.0, focus: None, shape: Default::default(), cut: None };
+            let wall_mat = Mat { color: Vec3::splat(0.5), rough: 1.0, ..Default::default() };
+            let picked = skies::Sky { turn, light, behind, ..skies::Sky::new(skies::From::File(at.clone())) };
+            seen_with_sky(&card, vec![wall_mat], &wall, vec![], camera, Light { picked: Some(picked), air: 0.0, ..Default::default() }, Some(&own))
+        };
+        let lit = look(-1.0, 0.0, 1.0, 1.0);
+        assert!((0.44..0.56).contains(&lit.x) && lit.z < 0.001, "{lit}");
+        assert!((look(-1.0, 0.0, 2.0, 1.0).x - 2.0 * lit.x).abs() < 0.03 && look(-1.0, 180.0, 1.0, 1.0).length() < 0.001);
+        assert!((look(-1.0, 0.0, 1.0, 3.0) - lit).length() < 0.03, "how it looks behind lights nothing");
+        let sky = look(1.0, 0.0, 1.0, 1.0);
+        assert!((0.95..1.05).contains(&sky.x), "{sky}");
+        assert!((look(1.0, 0.0, 3.0, 0.5).x - 0.5 * sky.x).abs() < 0.02);
+        std::fs::remove_file(at).unwrap();
+    }
+
     /// A lit sheet looks as bright from below as the light it lets through, and what it lets through it doesn't send back.
     #[test]
     fn thin_cloth_shares_its_light_between_its_sides() {
@@ -872,5 +1001,24 @@ mod tests {
         both.props.set[0].at = Vec3::ZERO;
         card.recoat(&up, &scene, &both).unwrap();
         assert!((mean(&up) - before).length() > 0.03, "the sofa can't be seen");
+    }
+
+    /// A hill whose height is dragged is another shape at each step: those that nobody has any more don't stay on the card.
+    #[test]
+    fn shapes_that_are_gone_are_taken_off_the_card() {
+        use super::super::placed::tests::{block, copy};
+        let Ok(card) = Card::open() else { return };
+        let e = Vec3::X * 9.0;
+        let tris = vec![Tri { a: -e, e1: e * 2.0, e2: Vec3::Y * 9.0, mat: 0, id: 0 }];
+        let corners = vec![Corners { normals: [Vec3::Z; 3], uv: [glam::Vec2::ZERO; 3] }];
+        let s = Scene { bvh: Bvh::build(tris), lamps: vec![], things: vec![0], lamp_of: vec![], sketch: Default::default(), fixtures: vec![], part_of: vec![u32::MAX], corners, mats: vec![Mat::default()], paint: vec![None], pictures: vec![] };
+        let up = card.upload(&s, &card.environment(None).unwrap()).unwrap();
+        let sizes = || up.tables.borrow().iter().map(|t| t.size()).collect::<Vec<_>>();
+        let stays = block(Vec3::ONE, Mat::default());
+        let place = |size: f32| card.place(&up, &[copy(&stays, Vec3::ZERO, 0.0, 1.0), copy(&block(Vec3::splat(size), Mat::default()), Vec3::X, 0.0, 1.0)]).unwrap();
+        place(1.0);
+        let once = sizes();
+        (2..9).for_each(|i| place(i as f32));
+        assert!(sizes() == once && up.shapes.borrow().len() == 2 && once[0] > up.own[0]);
     }
 }

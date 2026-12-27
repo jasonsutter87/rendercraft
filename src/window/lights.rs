@@ -87,7 +87,7 @@ pub(super) fn is_flame(name: &str) -> bool {
 
 impl App {
     /// The light at a point of the picture: one added by hand, or else what's there if it is part of a lamp.
-    fn light_at(&self, lens: &Lens, p: egui::Pos2) -> Option<Pick> {
+    pub(super) fn light_at(&self, lens: &Lens, p: egui::Pos2) -> Option<Pick> {
         let (origin, d) = lens.ray_from(p);
         let wall = self.seen().and_then(|s| s.bvh.hit(origin, d)).map_or(f32::MAX, |h| h.0);
         let sheet = self.dials.own.iter().enumerate().filter_map(|(i, o)| Some((i, on_panel(o, origin, d)?))).filter(|s| s.1 < wall + 0.05);
@@ -364,7 +364,7 @@ impl App {
     }
 
     /// After picking one in the picture: its settings are on the page of lights.
-    fn show_picked(&mut self) {
+    pub(super) fn show_picked(&mut self) {
         if self.pick.is_some() {
             (self.tab, self.reveal) = (1, true);
             self.find.clear();

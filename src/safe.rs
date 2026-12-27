@@ -16,6 +16,11 @@ const ENDS: &str = ".part";
 /// Nothing is still being written after this long: it was broken off, and left behind.
 const STALE: Duration = Duration::from_secs(24 * 3600);
 
+/// Words from someone else's file, to print in a terminal: some control characters would change what else it shows.
+pub fn plain(said: &str) -> String {
+    said.chars().map(|c| if c.is_control() && c != '\n' { ' ' } else { c }).collect()
+}
+
 /// A file someone else named, to read: only an ordinary file here, no bigger than `most` bytes. Not a pipe or a device,
 /// which could be read for ever, and not a place on another computer (on Windows, opening one sends who you are).
 pub fn readable(at: &Path, most: u64) -> Result<()> {
@@ -24,6 +29,17 @@ pub fn readable(at: &Path, most: u64) -> Result<()> {
     ensure!(m.is_file(), "{} isn't a file", at.display());
     ensure!(m.len() <= most, "{} is too big ({} MB; {} MB at most)", at.display(), m.len() >> 20, most >> 20);
     Ok(())
+}
+
+/// A picture someone else named, read with care: a small file can say it's an enormous one.
+pub fn read_picture(at: &Path) -> Result<image::DynamicImage> {
+    const WIDEST: u32 = 16384;
+    readable(at, MOST_PICTURE)?;
+    let mut read = image::ImageReader::open(at)?.with_guessed_format()?;
+    let mut limits = image::Limits::default();
+    (limits.max_image_width, limits.max_image_height, limits.max_alloc) = (Some(WIDEST), Some(WIDEST), Some(512 << 20));
+    read.limits(limits);
+    read.decode().with_context(|| format!("{} couldn't be read as a picture", at.display()))
 }
 
 /// A text file someone else named, read with care (see `readable`).
@@ -157,7 +173,7 @@ fn file_name(of: &str) -> String {
     let said = said.trim_matches(|c: char| c.is_whitespace() || c == '.');
     let said: String = said.chars().take(80).collect();
     let device = said.split('.').next().unwrap_or("").to_ascii_uppercase();
-    let reserved = ["CON", "PRN", "AUX", "NUL"].contains(&device.as_str()) || (device.len() == 4 && (device.starts_with("COM") || device.starts_with("LPT")) && device.ends_with(|c: char| c.is_ascii_digit()));
+    let reserved = ["CON", "PRN", "AUX", "NUL"].contains(&device.as_str()) || (["COM", "LPT"].iter().filter_map(|d| device.strip_prefix(d)).any(|n| n.chars().count() == 1 && n.contains(|c: char| c.is_ascii_digit() || "¹²³".contains(c))));
     match said.as_str() {
         "" => "View".into(),
         _ if reserved => format!("{said} view"),
@@ -201,6 +217,11 @@ pub fn sweep(near: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn words_from_a_stranger_cannot_steer_the_terminal() {
+        assert_eq!(plain("a\u{1b}]0;hi\u{7}\r\u{9b}2J é\nb"), "a ]0;hi   2J é\nb");
+    }
 
     #[test]
     fn a_place_on_another_computer_is_refused() {
@@ -286,6 +307,7 @@ mod tests {
         let files = view_files(&["Sofa", "sofa", "Kitchen/Dining", "  ", "CON", "a:b?", "Sofa"], "png");
         assert_eq!(files, ["Sofa.png", "sofa 2.png", "Kitchen-Dining.png", "View.png", "CON view.png", "a-b-.png", "Sofa 3.png"]);
         assert!(view_files(&[&"x".repeat(500)], "png")[0].len() < 100);
+        assert_eq!(view_files(&["COM1", "lpt²", "COM12", "Comé"], "png"), ["COM1 view.png", "lpt² view.png", "COM12.png", "Comé.png"]);
     }
 
     #[test]

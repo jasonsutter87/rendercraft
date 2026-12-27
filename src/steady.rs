@@ -46,6 +46,12 @@ impl Seen {
         }
     }
 
+    /// Its edges, for a picture that's to be painted.
+    pub fn drawing(&self) -> crate::watercolor::Drawing {
+        let far: Vec<f32> = self.far.iter().map(|f| if *f > FAR * 0.5 { f32::MAX } else { *f }).collect();
+        crate::watercolor::Drawing::of(&self.normal, &far, self.w, self.h)
+    }
+
     /// Where in the world a pixel's middle is.
     fn spot(&self, x: usize, y: usize) -> Vec3 {
         let p = Vec2::new((x as f32 + 0.5) / self.w as f32 * 2.0 - 1.0, 1.0 - (y as f32 + 0.5) / self.h as f32 * 2.0);

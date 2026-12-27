@@ -1,8 +1,8 @@
 //! The window: the picture, drawn as you look around in it, and the few things worth changing beside it.
 //!
 //! `App` is here, with what every part needs. The rest of it is in files by what they are for: `session` (a model coming in,
-//! how it was lit, what the drawing thread says), `follow` and `updates` (the file changing, a newer version), `desk` (where
-//! the panels are), `controls`, `lights_panel` and `save` (what's in them), `stage` (the picture), `lights` and `placing`
+//! how it was lit, what the drawing thread says), `follow` and `updates` (the file changing, a newer version), `history` (undo),
+//! `desk` (where the panels are), `controls`, `lights_panel` and `save` (what's in them), `stage` (the picture), `lights` and `placing`
 //! (lights in the picture, and where they can go), `lens` (where things are on the screen), `reel` and `timeline` (films).
 
 use crate::video;
@@ -11,7 +11,7 @@ use crate::sketch::Pen;
 use crate::studio::{self, Ask, Plain, Tell};
 use crate::style::{self, colours, Art};
 use crate::trace::{self, Camera, Coats, Dials, Scene};
-use desk::{Desk, CONTROLS, TIMELINE};
+use desk::Desk;
 use eframe::egui::{self, TextureHandle};
 use follow::Again;
 use glam::Vec3;
@@ -26,12 +26,19 @@ use updates::Update;
 use widgets::pad;
 
 mod about;
+mod assistant;
+mod back;
 #[cfg(test)]
 mod access;
 mod controls;
 mod desk;
 mod follow;
+mod handles;
+mod history;
 mod lens;
+mod library;
+#[cfg(test)]
+mod paint;
 mod lights;
 mod lights_panel;
 mod materials;
@@ -40,9 +47,13 @@ mod mine;
 mod placing;
 mod props;
 mod reel;
+mod scene_list;
+mod own;
 mod queue;
 mod save;
+mod scene;
 mod shape;
+mod sky;
 mod session;
 mod stage;
 mod timeline;
@@ -63,6 +74,8 @@ enum Note {
     Saved(PathBuf),
     /// the pictures of a batch
     SavedMany(Vec<PathBuf>),
+    /// something worth knowing
+    Said(String),
     Trouble(String),
 }
 
@@ -99,6 +112,10 @@ struct App {
     /// the model brought its own picture of the sky (an HDRI), and whether it's set aside for the one drawn here
     has_sky: bool,
     drawn_sky: bool,
+    /// a photographed sky that was picked, and one that's being fetched (it's for the model that was open then)
+    sky: Option<crate::skies::Sky>,
+    sky_coming: Option<sky::Coming>,
+    sky_trouble: Option<String>,
     lamps: bool,
     /// where the model is on Earth, if it says (#841), and how that's used here: the real sun, and when
     located: Option<crate::place::Spot>,
@@ -124,10 +141,18 @@ struct App {
     /// what the materials list is narrowed to, and that it should show the one that's picked
     mat_find: String,
     mat_reveal: bool,
+    /// a ready-made material that goes on the surface that's clicked
+    mat_put: Option<&'static crate::trace::Ready>,
     /// what a click in the picture does with a decal, if it does
     decal_click: Option<materials::DecalClick>,
     /// the prop that's picked, what a click does with one, and what stands in for them in the sketch (and which they were)
-    prop: Option<usize>,
+    prop: Option<scene_list::Held>,
+    /// what the list of the scene is narrowed to
+    scene_find: String,
+    /// why a surface that was clicked can't be covered
+    cover_trouble: Option<&'static str>,
+    /// why a height map can't be used
+    land_trouble: Option<String>,
     prop_click: props::PropClick,
     stand_ins: std::cell::RefCell<(crate::props::Props, Arc<Vec<u8>>)>,
     /// where this model's setup is kept, the last one kept, and how the model came
@@ -194,7 +219,22 @@ struct App {
     /// as it was last kept, and where the windows were when they opened
     desk_kept: Desk,
     opened: [Option<[f32; 4]>; 2],
+    /// what nothing floats over, of the picture
+    free: Option<egui::Rect>,
+    /// something from the library is over the picture there, or was let go there
+    carried: Option<egui::Pos2>,
+    dropped: Option<egui::Pos2>,
     menu: menu::Bar,
+    /// what can be taken back
+    history: history::History,
+    /// a scene's file being read or written
+    scenes: scene::Scenes,
+    /// models of a person's own, being added to the library
+    own_things: own::Own,
+    /// one that works here too, if it's let in
+    assistant: assistant::Assistant,
+    /// everything that can be put in a scene, to pick from
+    shelf: library::Shelf,
     /// Help › About is open
     about_open: bool,
 }
@@ -220,11 +260,15 @@ pub fn open(model: Option<PathBuf>, follow: bool) -> anyhow::Result<()> {
         if let Some(d) = desk {
             cc.egui_ctx.set_zoom_factor(d.zoom);
             (app.opened, app.desk_kept) = (d.panels.map(|p| p.at), d.clone());
-            app.desk = d;
+            app.desk = d.renewed();
         }
         if let Some(m) = model {
             let watch = follow || app.desk.follow;
-            app.load_with(m, watch);
+            if crate::scene_file::is_scene(&m) {
+                app.open_scene(m);
+            } else {
+                app.load_with(m, watch);
+            }
         }
         Ok(Box::new(app))
     }))
@@ -237,8 +281,8 @@ impl App {
         App {
             art: Art::load(ctx), ask, told, name: None, opening: false, waiting: false, views: vec![], small: vec![], view: None, ticked: vec![], mine: vec![], mine_kept: vec![], mine_name: String::new(), mine_renaming: None, mine_trouble: None,
             camera: Camera { eye: Vec3::ZERO, target: Vec3::Y, fov: 45.0, lens: 0.0, focus: None, shape: Default::default(), cut: None },
-            sun: [135.0, 35.0], located: None, place: Default::default(), loc: Default::default(), loc_error: None, loc_open: None, brighter: 0.0, post: Default::default(), weather: Default::default(), has_sky: false, drawn_sky: false, lamps: true, dials: Dials::default(), pick: None, under: None, pointed: None, names: HashMap::new(), naming: None, coats: Coats::default(), paint: None, mat_naming: None, mat_find: String::new(), mat_reveal: false, decal_click: None, prop: None, prop_click: Default::default(), stand_ins: Default::default(), keep: None, kept: Setup::default(), came: Setup::default(), find: String::new(), click: Click::Look, reveal: false, grab: None, update: Update::None, news, tell_news, tab: 0, haze: 0.0, model: None, roofless: false, ceiling: true, size: 1, quality: 1, custom: [1600, 900], print: Print::default(), own: [48, 48], queue: Default::default(),
-            picture: None, progress: None, stopping: false, note: None, knows: false, changed: None, moving: false, asked_for: [0, 0], reel: Filming { quality: 1, ..Default::default() }, followed: None, from: None, ctx: ctx.clone(), changed_there: false, again: None, pen: Arc::default(), sketch: false, shown: None, asked: None, refining: None, rendering_at: None, desk: Desk::default(), desk_kept: Desk::default(), opened: [None; 2], menu: menu::Bar::default(), about_open: false,
+            sun: [135.0, 35.0], located: None, place: Default::default(), loc: Default::default(), loc_error: None, loc_open: None, brighter: 0.0, post: Default::default(), weather: Default::default(), has_sky: false, drawn_sky: false, sky: None, sky_coming: None, sky_trouble: None, lamps: true, dials: Dials::default(), pick: None, under: None, pointed: None, names: HashMap::new(), naming: None, coats: Coats::default(), paint: None, mat_naming: None, mat_find: String::new(), mat_reveal: false, decal_click: None, mat_put: None, shelf: Default::default(), prop: None, scene_find: String::new(), prop_click: Default::default(), cover_trouble: None, land_trouble: None, stand_ins: Default::default(), keep: None, kept: Setup::default(), came: Setup::default(), find: String::new(), click: Click::Look, reveal: false, grab: None, update: Update::None, news, tell_news, tab: 0, haze: 0.0, model: None, roofless: false, ceiling: true, size: 1, quality: 1, custom: [1600, 900], print: Print::default(), own: [48, 48], queue: Default::default(),
+            picture: None, progress: None, stopping: false, note: None, knows: false, changed: None, moving: false, asked_for: [0, 0], reel: Filming { quality: 1, ..Default::default() }, followed: None, from: None, ctx: ctx.clone(), changed_there: false, again: None, pen: Arc::default(), sketch: false, shown: None, asked: None, refining: None, rendering_at: None, desk: Desk::default(), desk_kept: Desk::default(), opened: [None; 2], free: None, carried: None, dropped: None, menu: menu::Bar::default(), history: Default::default(), scenes: Default::default(), own_things: Default::default(), assistant: Default::default(), about_open: false,
         }
     }
 
@@ -273,6 +317,7 @@ fn icon() -> egui::IconData {
 
 impl eframe::App for App {
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.stop_assistant();
         self.keep_desk();
         self.keep_setup();
     }
@@ -298,28 +343,43 @@ impl eframe::App for App {
         }
         self.menu_bar(ui);
         let c = colours(ui);
-        egui::Panel::top("top").exact_size(52.0).frame(egui::Frame::NONE.fill(c.surface).inner_margin(pad(EDGE, 0.0))).show(ui, |ui| self.top(ui));
         if self.name.is_none() {
+            egui::Panel::top("top").exact_size(52.0).frame(egui::Frame::NONE.fill(c.surface).inner_margin(pad(EDGE, 0.0))).show(ui, |ui| self.plain_top(ui));
+            self.remember(&ctx);
             egui::CentralPanel::default().frame(egui::Frame::NONE.fill(c.bg)).show(ui, |ui| self.welcome(ui));
             self.about_window(&ctx);
+            self.scene_windows(&ctx);
+            self.assistant_window(&ctx);
             return;
         }
-        self.panel(ui, CONTROLS);
-        if self.reel.on {
-            self.panel(ui, TIMELINE);
-        }
-        let frame = egui::Frame::NONE.fill(style::NIGHT);
-        let space = egui::CentralPanel::default().frame(frame).show(ui, |ui| {
-            let space = ui.available_rect_before_wrap();
-            self.stage(ui);
-            self.look_switch(ui, space);
-            space
-        });
+        self.panel_keys(&ctx);
+        let space = self.whole(ui);
         if self.reel.playing.is_some() && !self.saving() {
             self.play_on();
             ctx.request_repaint();
         }
-        self.keep_drawing(&ctx, space.inner);
+        self.keep_drawing(&ctx, space);
+        self.remember(&ctx);
+        self.own_window(&ctx);
+        self.assistant_window(&ctx);
         self.about_window(&ctx);
+        self.scene_windows(&ctx);
+    }
+}
+
+impl App {
+    /// The picture, and all that floats over it. Gives where the picture is.
+    fn whole(&mut self, ui: &mut egui::Ui) -> egui::Rect {
+        // (the picture is under all of it; it comes last, so that the keyboard gets to the panels first)
+        let spots = self.spots(ui.available_rect_before_wrap());
+        self.free = Some(spots.free);
+        self.floats(&ui.ctx().clone(), spots);
+        let frame = egui::Frame::NONE.fill(style::NIGHT);
+        egui::CentralPanel::default().frame(frame).show(ui, |ui| {
+            let space = ui.available_rect_before_wrap();
+            self.stage(ui);
+            self.look_switch(ui, space);
+            space
+        }).inner
     }
 }

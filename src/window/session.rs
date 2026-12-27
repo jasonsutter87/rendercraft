@@ -14,7 +14,11 @@ use super::reel::Filming;
 use super::widgets::pixels;
 
 impl App {
+    /// Opens a model, or a scene with its model.
     pub(super) fn load(&mut self, path: PathBuf) {
+        if crate::scene_file::is_scene(&path) {
+            return self.open_scene(path);
+        }
         self.load_with(path, self.desk.follow);
     }
 
@@ -26,6 +30,7 @@ impl App {
             self.follow(path.clone(), &self.ctx.clone());
         }
         self.keep_setup();
+        self.scenes = Default::default();
         self.keep = setup::file(&path);
         (self.mine, self.mine_name, self.mine_renaming, self.mine_trouble) = (vec![], String::new(), None, None);
         self.names.clear();
@@ -35,6 +40,7 @@ impl App {
         (self.opening, self.note, self.picture, self.name, self.brighter) = (true, None, None, None, 0.0);
         (self.post, self.weather, self.place) = Default::default();
         self.located = None;
+        (self.sky, self.sky_coming, self.sky_trouble) = (None, None, None);
         (self.dials, self.pick, self.click, self.haze) = (Dials::default(), None, Click::Look, 0.0);
         self.find.clear();
         self.lamps = true;
@@ -44,11 +50,11 @@ impl App {
     }
 
     pub(super) fn setup(&self) -> Setup {
-        Setup { sun: self.sun, brighter: self.brighter, haze: self.haze, lamps: self.lamps, dials: self.dials.clone(), names: self.names.clone(), coats: self.coats.clone(), post: self.post.clone(), weather: self.weather, drawn_sky: self.drawn_sky, place: self.place.clone() }
+        Setup { sun: self.sun, brighter: self.brighter, haze: self.haze, lamps: self.lamps, dials: self.dials.clone(), names: self.names.clone(), coats: self.coats.clone(), post: self.post.clone(), weather: self.weather, drawn_sky: self.drawn_sky, sky: self.sky.clone(), place: self.place.clone() }
     }
 
     pub(super) fn put(&mut self, s: Setup) {
-        (self.sun, self.brighter, self.haze, self.lamps, self.dials, self.names, self.coats, self.post, self.weather, self.drawn_sky, self.place) = (s.sun, s.brighter, s.haze, s.lamps, s.dials, s.names, s.coats, s.post, s.weather, s.drawn_sky, s.place);
+        (self.sun, self.brighter, self.haze, self.lamps, self.dials, self.names, self.coats, self.post, self.weather, self.drawn_sky, self.sky, self.place) = (s.sun, s.brighter, s.haze, s.lamps, s.dials, s.names, s.coats, s.post, s.weather, s.drawn_sky, s.sky, s.place);
         (self.pick, self.naming, self.click, self.paint, self.mat_naming) = (None, None, Click::Look, None, None);
     }
 
@@ -61,10 +67,7 @@ impl App {
             self.reel.kept = self.reel.film.clone();
         }
         // (in a film with light of its own, that of the picture is put aside)
-        let now = match &self.reel.still {
-            Some((_, s)) if !self.reel.film.light.is_empty() => Setup { names: self.names.clone(), ..s.clone() },
-            _ => self.setup(),
-        };
+        let now = self.setup_to_keep();
         self.keep_views();
         let Some(at) = self.keep.as_ref().filter(|_| self.name.is_some() && !self.waiting && now != self.kept) else { return };
         // (it can't be helped, and there's a picture to make: said once, where it can be read)
@@ -75,7 +78,7 @@ impl App {
     }
 
     pub(super) fn pick(&mut self) {
-        if let Some(p) = rfd::FileDialog::new().add_filter("Models", &["sketchcraft", "skp", "fbx", "obj"]).pick_file() {
+        if let Some(p) = rfd::FileDialog::new().add_filter("Models and scenes", &[&crate::model::OPENS[..], &[crate::scene_file::KIND]].concat()).pick_file() {
             self.load(p);
         }
     }
@@ -103,11 +106,19 @@ impl App {
         while let Ok(u) = self.news.try_recv() {
             self.update = u;
         }
+        self.sky_come();
+        self.scene_come();
+        self.own_come();
+        self.assistant_come();
         while let Ok(t) = self.told.try_recv() {
             match t {
                 Tell::Opened { name, views, roofless, plain, sky, location } => {
                     self.located = location;
+                    let unknown = crate::scenery::Scenery::say(&plain.unknown);
                     self.opened(ctx, name, views, roofless, plain, sky);
+                    if let Some(what) = unknown {
+                        self.note = Some(Note::Said(what));
+                    }
                 }
                 Tell::Sun(to) => self.sun_found(ctx, to),
                 Tell::Small(i, p) => {
@@ -118,6 +129,9 @@ impl App {
                 Tell::Drawn(picture, from, done) => {
                     if self.asked.as_ref() == Some(&from) {
                         self.refining = self.refining.and((done < 1.0).then_some(done));
+                    }
+                    if self.asked.as_ref() == Some(&from) {
+                        self.assistant_sees(&picture, done >= 0.999);
                     }
                     self.shown = Some(from);
                     let img = pixels(&picture);
@@ -135,7 +149,7 @@ impl App {
                 Tell::SavedMany(all) => self.job_over(all, None),
                 Tell::Stopped => self.job_over([], None),
                 Tell::Trouble(what) if self.saving() => self.job_over([], Some(what)),
-                Tell::Trouble(what) => (self.note, self.opening, self.stopping, self.refining) = (Some(Note::Trouble(what)), false, false, None),
+                Tell::Trouble(what) => (self.scenes.coming, self.note, self.opening, self.stopping, self.refining) = (None, Some(Note::Trouble(what)), false, false, None),
             }
         }
     }
@@ -167,23 +181,27 @@ impl App {
     }
 
     /// Where the sun goes is known. For a model just opened that's the moment to bring back how it was lit.
-    fn sun_found(&mut self, ctx: &egui::Context, to: Vec3) {
+    pub(super) fn sun_found(&mut self, ctx: &egui::Context, to: Vec3) {
         let good = sun::where_is(to).map(f32::round);
         if std::mem::take(&mut self.waiting) {
             self.sun = good;
             self.came = self.setup();
             self.kept = self.came.clone();
-            if let Some(s) = self.keep.as_deref().and_then(setup::read::<Setup>) {
+            let kept = self.keep.as_deref().and_then(setup::read::<Setup>);
+            let any = kept.is_some();
+            if let Some(s) = kept {
                 s.names.values().for_each(|n| style::can_write(ctx, n));
                 self.kept = s.clone();
                 self.put(s);
+                self.sky_there();
             }
-            // (where the model says it is wins over what was kept, if it's said something new)
-            self.place.meets(self.located);
-            self.sync_place();
             if let Some(f) = self.keep.as_deref().and_then(|k| setup::read::<Film>(&k.with_extension("film.json"))) {
                 (self.reel.kept, self.reel.film) = (f.clone(), f);
             }
+            self.scene_in(any);
+            // (where the model says it is wins over what was kept, if it's said something new)
+            self.place.meets(self.located);
+            self.sync_place();
             if let Some(at) = self.again.take().and_then(|a| a.film) {
                 self.reel.at = at;
                 self.turn_film(true);

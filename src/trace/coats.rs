@@ -19,6 +19,8 @@ pub struct Coat {
     pub metal: Option<f32>,
     /// see-through, like a window or water; how clear it is comes from `color` (white is clearest)
     pub glass: Option<bool>,
+    /// glass that light bends in (a vase), or a thin pane (a window); if it isn't said, each piece's shape tells
+    pub solid: Option<bool>,
     /// a colour of their own (linear), in place of the material's
     pub color: Option<Vec3>,
     /// how brightly it glows by itself (0: not at all)
@@ -58,9 +60,18 @@ impl Coat {
             m.metal = x;
         }
         match self.glass {
-            Some(true) => m.kind = Kind::Glass,
+            Some(true) => {
+                // (what was rough as a wall isn't frosted as glass, unless that's said)
+                if m.kind != Kind::Glass && self.rough.is_none() {
+                    m.rough = 0.0;
+                }
+                m.kind = Kind::Glass;
+            }
             Some(false) if m.kind == Kind::Glass => m.kind = Kind::Solid,
             _ => {}
+        }
+        if let Some(s) = self.solid {
+            m.solid = s;
         }
         if let Some(r) = self.ripple {
             // water is a see-through, reflective surface that happens to ripple
@@ -126,8 +137,7 @@ impl Decal {
 
     /// Its picture, small enough to send: in sRGB, with what's see-through in it.
     pub fn read(&self) -> Option<image::RgbaImage> {
-        crate::safe::readable(&self.picture, crate::safe::MOST_PICTURE).ok()?;
-        let p = image::open(&self.picture).ok()?.to_rgba8();
+        let p = crate::safe::read_picture(&self.picture).ok()?.to_rgba8();
         let (w, h) = p.dimensions();
         if w.max(h) <= DECAL_PIXELS {
             return Some(p);
@@ -203,5 +213,17 @@ mod tests {
         assert!(!Coat { rough: Some(f32::NAN), ..Default::default() }.sane());
         assert!(!Coat { color: Some(Vec3::new(-1.0, 0.0, 0.0)), ..Default::default() }.sane());
         assert!(!Coat { name: Some("x".repeat(500)), ..Default::default() }.sane());
+    }
+
+    #[test]
+    fn glass_is_solid_or_a_pane_as_it_is_told() {
+        let mut m = Mat { rough: 0.9, solid: true, ..Default::default() };
+        Coat { glass: Some(true), ..Default::default() }.apply(&mut m);
+        // (a rough wall made see-through is clear, not frosted)
+        assert_eq!((m.kind, m.solid, m.rough), (Kind::Glass, true, 0.0));
+        Coat { solid: Some(false), rough: Some(0.5), ..Default::default() }.apply(&mut m);
+        assert_eq!((m.solid, m.rough), (false, 0.5));
+        // coats kept before there was solid glass say nothing of it
+        assert_eq!(serde_json::from_str::<Coat>(r#"{"glass":true}"#).unwrap().solid, None);
     }
 }

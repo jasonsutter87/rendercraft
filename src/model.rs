@@ -20,7 +20,8 @@ pub struct Surface {
     pub holes: Vec<Vec<DVec3>>,
     pub normal: DVec3,
     /// the groups and components it's in, outermost first: "Sofa", "Seat cushion"
-    pub names: Vec<String>,
+    /// (one list for all the faces it's the same for)
+    pub names: Arc<[String]>,
     pub material: Option<String>,
     /// sRGB
     pub color: [f32; 3],
@@ -33,6 +34,8 @@ pub struct Scene {
     pub materials: HashMap<String, Material>,
     /// the ends of edges that are only there to make a curve
     pub soft: Vec<DVec3>,
+    /// what stands round it that isn't geometry
+    pub scenery: crate::scenery::Scenery,
 }
 
 /// The biggest file that's opened, the most triangles in one, and how long it may take. Real models are well below them; a
@@ -61,24 +64,56 @@ fn within<T>(longest: Duration, work: impl FnOnce() -> Result<T>) -> Result<T> {
 
 const UNPAINTED: [f32; 3] = [0.95, 0.94, 0.91];
 
-/// A .sketchcraft file, or one of SketchUp's (.skp), an .fbx or an .obj.
+/// The kinds of files that are opened.
+pub const OPENS: [&str; 7] = ["sketchcraft", "skp", "fbx", "obj", "glb", "gltf", "dxf"];
+
+/// One of the kinds the engine reads, but not as a whole model by itself (`library::load_file`).
+fn brought_in(path: &Path, kind: &str) -> Result<Model> {
+    let bytes = std::fs::read(path)?;
+    let called = sketchcraft::library::nice_name(&path.file_stem().unwrap_or_default().to_string_lossy());
+    let mut m = Model::default();
+    if kind == "dxf" {
+        let drawn = sketchcraft::dxf::import(&mut m, &String::from_utf8_lossy(&bytes), &called, None, DVec3::ZERO)?;
+        ensure!(drawn.faces > 0, "there are only lines in this drawing, and no surfaces to light: save it as a 3D model, or draw its walls and floors as faces");
+    } else {
+        // (the engine's reader is only reached as a command)
+        let mut engine = sketchcraft::Engine::new();
+        let done = engine.exec_json(&serde_json::json!({ "cmd": "import_gltf", "path": path, "name": called }).to_string());
+        ensure!(done["ok"] == true, "{}", short(done["error"].as_str().unwrap_or("it couldn't be read"), 400));
+        m = std::mem::take(&mut engine.model);
+        crate::gltf::finish(&mut m, &bytes);
+    }
+    sketchcraft::library::ready_to_place(&mut m, &called)?;
+    Ok(m)
+}
+
+/// A model from a file of one of the kinds in `OPENS`.
 pub fn open(path: &Path) -> Result<Model> {
     let name = path.to_str().ok_or_else(|| anyhow!("the file's name isn't text"))?;
     let meta = path.metadata().with_context(|| format!("couldn't read {name}"))?;
     ensure!(meta.is_file(), "{name} isn't a file");
     ensure!(meta.len() <= MAX_FILE, "{name} is too big: RenderCraft opens models up to {} MB", MAX_FILE >> 20);
-    let m = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("sketchcraft")) {
+    let kind = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_lowercase();
+    ensure!(OPENS.contains(&kind.as_str()), "{name} isn't a kind of file RenderCraft opens: it opens {}", OPENS.map(|e| format!(".{e}")).join(", "));
+    let m = if kind == "sketchcraft" {
         let text = std::fs::read_to_string(path).with_context(|| format!("couldn't read {name}"))?;
         sketchcraft::library::parse_model(&text, name).map_err(|e| anyhow!(short(&format!("{e:#}"), 400)))?.0
+    } else if matches!(kind.as_str(), "glb" | "gltf" | "dxf") {
+        brought_in(path, &kind).with_context(|| format!("couldn't open {name}"))?
     } else {
         sketchcraft::library::load_file(name).with_context(|| format!("couldn't open {name}"))?
     };
+    // (each face carries its material's name)
+    let long = |m: &Model| m.materials.keys().chain(m.faces.values().filter_map(|f| f.material.as_ref())).any(|n| n.len() > LONGEST_NAME);
+    ensure!(!long(&m) && !m.definitions.values().any(|d| long(&d.model)), "{name} can't be opened: one of its materials has a name that is too long");
     // a component that holds itself, or copies of copies of copies
     m.check_nesting(MAX_EXPANDED).map_err(|why| anyhow!("{name} can't be opened: {}", short(&why, 400)))?;
     let n = m.expanded_triangles().unwrap_or(usize::MAX);
     ensure!(n <= MOST_TRIANGLES, "{name} has {:.1} million triangles, and RenderCraft draws up to {} million: make it lighter in the program it was made in", n as f64 / 1e6, MOST_TRIANGLES / 1_000_000);
     Ok(m)
 }
+
+const LONGEST_NAME: usize = 1000;
 
 /// What's in a file can be any length, and it's put on every face, or in front of someone.
 fn short(s: &str, most: usize) -> String {
@@ -87,6 +122,7 @@ fn short(s: &str, most: usize) -> String {
 
 /// Everything there is to see, for a camera at `eye` (flat people and trees turn to face it).
 pub fn read(model: &Model, eye: DVec3) -> Scene {
+    let mut chains = Chains { all: vec![], left: MOST_NAMES };
     let turned = model.facing(eye);
     let model = turned.as_ref().unwrap_or(model);
     let mut materials: HashMap<String, Material> = HashMap::new();
@@ -95,41 +131,73 @@ pub fn read(model: &Model, eye: DVec3) -> Scene {
             materials.entry(name.clone()).or_insert_with(|| mat.clone());
         }
     }
-    let placed: HashMap<Id, Vec<String>> = model.instances.iter().map(|(id, i)| (*id, above(model, i.parent).into_iter().chain((!i.name.is_empty()).then(|| short(&i.name, 200))).collect())).collect();
+    let placed: HashMap<Id, Vec<String>> = model.instances.iter().map(|(id, i)| (*id, chains.fits(above(model, i.parent).into_iter().chain((!i.name.is_empty()).then(|| short(&i.name, 200))).collect()))).collect();
 
     let mut labelled = model.clone();
-    label(&mut labelled, None);
+    label(&mut labelled, None, &mut chains);
     for d in labelled.definitions.values_mut() {
         let name = d.name.clone();
-        label(Arc::make_mut(&mut d.model), Some(&name));
+        label(Arc::make_mut(&mut d.model), Some(&name), &mut chains);
     }
+    // (a part's names after those of the component that it's in: worked out once for each pair)
+    let mut whole: HashMap<(Option<Id>, usize), Arc<[String]>> = HashMap::new();
     let surfaces = labelled.world_faces().into_iter().map(|mut face| {
-        let tag = face.material.clone().unwrap_or_default();
-        let mut parts = tag.split(MARK);
-        let material = parts.next().filter(|m| !m.is_empty()).map(str::to_string);
-        let mut names = if face.face.is_none() { placed.get(&face.owner).cloned().unwrap_or_default() } else { vec![] };
-        names.extend(parts.map(str::to_string));
+        let tag = face.material.take().unwrap_or_default();
+        let (material, chain) = tag.rsplit_once(MARK).and_then(|(m, n)| Some((m, n.parse::<usize>().ok()?))).unwrap_or((&tag, usize::MAX));
+        let material = Some(material).filter(|m| !m.is_empty()).map(str::to_string);
+        let owner = Some(face.owner).filter(|o| face.face.is_none() && placed.contains_key(o));
+        let names = whole.entry((owner, chain)).or_insert_with(|| {
+            let outer = owner.and_then(|o| placed.get(&o)).into_iter().flatten().cloned();
+            let own = chains.all.get(chain).cloned().unwrap_or_default();
+            chains.fits(outer.chain(own).collect()).into()
+        }).clone();
         let color = material.as_ref().and_then(|m| materials.get(m)).map(|m| m.color).or(face.color).unwrap_or(UNPAINTED);
         face.material = material.clone();
         Surface { outer: face.outer.clone(), holes: face.holes.clone(), normal: face.normal, names, material, color, face }
     });
     let soft = model.world_edges().iter().filter(|e| e.soft).flat_map(|e| [e.a, e.b]).collect();
-    Scene { surfaces: surfaces.collect(), materials, soft }
+    Scene { surfaces: surfaces.collect(), materials, soft, scenery: crate::scenery::Scenery::of(model) }
+}
+
+/// How many bytes of names a model's faces have between them; the rest go without. (A file can have a name for every face,
+/// in as many groups as it likes, and repeat them all a million times.)
+const MOST_NAMES: usize = 128 << 20;
+
+/// The names of groups in groups, each list of them once.
+struct Chains {
+    all: Vec<Vec<String>>,
+    left: usize,
+}
+
+impl Chains {
+    /// The list, if there's room for it.
+    fn fits(&mut self, names: Vec<String>) -> Vec<String> {
+        let takes = names.iter().map(|n| n.len() + 24).sum::<usize>() + 24;
+        match self.left.checked_sub(takes) {
+            Some(left) => {
+                self.left = left;
+                names
+            }
+            None => vec![],
+        }
+    }
 }
 
 /// The engine lays faces out in the world, but doesn't say which group inside a component each came from. So each face
-/// carries that along in its material's name.
-fn label(m: &mut Model, component: Option<&str>) {
-    let names: HashMap<Id, Vec<String>> = m.groups.keys().map(|g| (*g, above(m, Some(*g)))).collect();
-    for f in m.faces.values_mut() {
-        let mut tag = f.material.take().unwrap_or_default();
-        let groups = f.group.and_then(|g| names.get(&g)).into_iter().flatten().map(String::as_str);
-        for name in component.into_iter().chain(groups) {
-            tag.push(MARK);
-            tag.push_str(&short(name, 200));
-        }
-        f.material = Some(tag);
+/// carries that along in its material's name, as a number.
+fn label(m: &mut Model, component: Option<&str>, chains: &mut Chains) {
+    let mut known: HashMap<Option<Id>, usize> = HashMap::new();
+    let mut faces = std::mem::take(&mut m.faces);
+    for f in faces.values_mut() {
+        let at = *known.entry(f.group).or_insert_with(|| {
+            let names = component.map(|n| short(n, 200)).into_iter().chain(above(m, f.group)).collect();
+            let names = chains.fits(names);
+            chains.all.push(names);
+            chains.all.len() - 1
+        });
+        f.material = Some(format!("{}{MARK}{at}", f.material.take().unwrap_or_default()));
     }
+    m.faces = faces;
 }
 
 /// The group's name after those around it.
@@ -208,11 +276,21 @@ mod tests {
         }
         std::fs::write(dir.join("long.sketchcraft"), m.to_string()).unwrap();
         let s = read(&open(&dir.join("long.sketchcraft")).unwrap(), DVec3::ZERO);
-        assert!(s.surfaces.iter().flat_map(|f| &f.names).all(|n| n.chars().count() <= 200));
+        assert!(s.surfaces.iter().flat_map(|f| f.names.iter()).all(|n| n.chars().count() <= 200));
         m["materials"] = "x".repeat(50_000).into();
         std::fs::write(dir.join("bad.sketchcraft"), m.to_string()).unwrap();
         assert!(format!("{:#}", open(&dir.join("bad.sketchcraft")).err().unwrap()).len() < 2_000);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn names_are_shared_and_only_so_many_are_kept() {
+        let mut c = Chains { all: vec![], left: 100 };
+        assert_eq!(c.fits(vec!["x".repeat(40)]).len(), 1);
+        assert!(c.fits(vec!["x".repeat(40)]).is_empty() && c.left == 12);
+        let s = read(&open(Path::new("scene/room.sketchcraft")).unwrap(), DVec3::ZERO);
+        let different: std::collections::HashSet<_> = s.surfaces.iter().map(|f| f.names.as_ptr()).collect();
+        assert!(different.len() * 3 < s.surfaces.len(), "{} of {}", different.len(), s.surfaces.len());
     }
 
     #[test]

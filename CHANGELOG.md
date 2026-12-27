@@ -1,5 +1,64 @@
 # Changelog
 
+## 0.3.3
+
+### A new window
+
+- The picture fills the window, and everything else floats over it.
+- **The library is a strip along the bottom.** It stays open while you work, with search, kinds and a picture of each thing. **In the scene** beside it lists what you've added.
+- **Settings are on the right** (or the left, or in a window of their own), in parts that fold and stay folded: **Camera**, **Daylight**, **Look**, **File** and **Live picture**.
+- Hide what you don't need: **L** for the library, **S** for the settings, **H** for both. **R** goes from one view to the next, and **/** searches the library.
+- **Put down several**: pick something in the library, then click as many places as you like. **Done** or Esc stops. You see each thing under the pointer before it's placed, and each is one step to undo.
+- **Drag from the library** into the picture to place one.
+- **Click anything in the picture to change it**, whichever page is open: a wall shows its material, a lamp its brightness, a tree its size. Click the sky, or press Esc, for the picture's own settings.
+- **Turn and resize in the picture**: a prop that's picked has a handle on its ring to turn it, and one at its corner to make it bigger or smaller. Hold Shift for even steps. Its settings come first on the **Props** page.
+- **Delete** or **Backspace** takes away what's picked in the scene.
+- **Undo**, **Redo**, **Picture | Video** and **Save** are at the top. How saving goes shows in a corner of the picture.
+- **Video** has its settings in one place: camera moves, timing, sunrise to night, breeze and the file. The strip is the timeline, one click from the library.
+- **Open a model** and the example room are in the **File** menu.
+
+### Watercolor
+
+- **Realistic | Watercolor | Sketch** at the top left of the picture. **Watercolor** is the rendered picture as if it were painted: flat washes of color, and dark lines round the model.
+- Pictures, panoramas and videos are saved in it too. In commands it's `watercolor: true`, and on the command line `--watercolor`.
+
+### New
+- Windows: an installer beside the `.zip`. It asks for no administrator, puts RenderCraft in the Start menu, and it can be removed again under Settings › Apps. Your lights and settings stay. The copy it installs updates itself like the one from the `.zip`.
+- Linux: a `.deb` (Ubuntu, Debian, Mint) and an `.rpm` (Fedora, openSUSE) beside the `.tar.gz` and the AppImage. RenderCraft doesn't write over a copy that came as a package: it tells you when there's a new version, and how to put it in.
+- `rendercraft --version`.
+- Opens `.glb` and `.gltf` models, with their pictures, how rough and metal they are, bumps, glass and glow. A `.gltf` has to have its pictures and shapes inside it: if they are in files beside it, save it as `.glb`.
+- Opens `.dxf` drawings that have surfaces in them (3D faces, closed outlines, hatches). A drawing of only loose lines has nothing to light, and it says so.
+- **Photographed skies**, under **Sky and weather**: pick one of six (clear midday, partly cloudy, overcast, golden hour, dusk, night) or your own `.hdr` file, and it lights the scene in place of the sun. **Turn** it, and set how strongly it lights the scene (**Light**) and how bright it looks behind it (**Behind**) apart. The six are by Poly Haven (CC0). Each comes from polyhaven.com the first time you pick it, and is only used if it's the very file we chose; after that it's on your computer. It's kept per model, and the model's file is left alone. On the command line, `--sky` and `--sky-turn`; in the commands, `sky`, `sky_turn`, `sky_light` and `sky_behind`. (#84)
+- **Cover a surface**, on the **Props** page: pick a lawn, a meadow, groundcover or a forest floor, and click a surface of the model. It's covered to its edges, whatever its outline, and up and down slopes, but not under floors or anything else less than 2.5 m overhead. Set how thick and how tall it grows, or arrange it another way. In the commands, `cover`. Lawns you had stay as they are. (#85)
+- **Pines and hedges**, on the **Props** page: an old pine with a bare trunk, a young one, and a clipped hedge. **Plant along a path**: click the places a row goes past, and choose what's in it, how far apart, how uneven, and how much the plants differ in turn and size. Each stands on the ground under it, and a hedge follows a slope from end to end. In the commands, `rows`. (#86)
+- **Hills and mountains** round the model, on the **Props** page: a hill, a ridge, a mountain, a volcano or a crater, or your own height map from a grayscale picture. Set the turn, width, height and how softly the edge meets the ground; the steep parts are rock, and the rest grass or bare earth. Props, rows of trees and planting stand on them, and go along when you change them. In the commands, `terrain`. (#87)
+- **A library** of everything you can put in a scene, with a picture of each: skies, plants, planting, terrain, people, furniture and materials. It's the strip along the bottom of the window; **View › Library…** (⌘L, or Ctrl+L) goes to its search. Type a few letters, press Enter or click one, then click in the picture where it goes. (#88)
+- **A list of what's in the scene**, on the **Props** page: every prop, row, covered surface, lawn, hill and light you've added, with a search box. Pick one to set it, type its exact position, turn and size, hide it for now, duplicate it or remove it. (#89)
+- **Undo and redo**, in the new **Edit** menu, which says what will be undone (⌘Z and ⇧⌘Z, or Ctrl+Z and Ctrl+Shift+Z or Ctrl+Y). They cover everything you add or change: lights, props, planting, terrain, materials, decals, the sky, the look, saved views and the film. Dragging something, or pulling a slider, is one step, and moving the camera isn't a step. (#92)
+- **Scene files**: **File › Save scene as…** puts everything you added in RenderCraft in one `.rendercraft` file, with the pictures, height maps and skies it uses, and the model too if you like. **File › Open scene…** (or dropping it on the window) opens it, on this computer or another. If the model isn't in it or beside it, it asks where it is. The file doesn't say where anything was on your computer. In the commands, `save_scene`, and `open_model` opens one; on the command line, `rendercraft NAME.rendercraft -o picture.png`. (#93)
+- **Your own models in the library**: **Add your own…**, on the **Props** page or in the library, takes a model file of any kind RenderCraft opens. Stand it up, say what it was drawn in, give it a name, and place it like any other prop. It stays in the library with a picture until you take it out, and goes along in a scene file. In the commands, a prop can have a `file`. (#94)
+- **Work with an assistant** in the open window: switch it on in the **Edit** menu, and an AI assistant can see the scene and change it with you. Each change shows straight away and can be undone. The top bar says so while one is connected, with a button that stops it. It's off until you switch it on, and only programs on your own computer can connect. (#91)
+- **Edit › Edit in SketchCraft** goes from the picture back to the model: SketchCraft comes to the front with it. (#96)
+- **Solid glass**: a vase, a bottle or a glass block bends light, and its color deepens with how thick it is. It's picked by itself for closed, thick shapes, and **Solid glass** on the **Materials** page changes it. Windows are drawn as before. (#95)
+- **SketchCraft's landscapes and plants** open here: Coast, Countryside and Mountains, in RenderCraft's own version, and pines, shrubs, maple, rocks and moss in full detail, each where it stands. Lamps set in lumens and kelvin are as bright and as warm as they say. If a model has something RenderCraft doesn't know, it says so. The landscapes and plants are by @rsiqueira in SketchCraft. (#90)
+- **Frosted glass** is frosted: glass with **Finish** turned down (or a material called frosted) blurs what's behind it. (#95)
+
+### Fixed
+- If something goes wrong while a model is opened or drawn, RenderCraft says so and carries on. It used to stop answering until it was started again.
+- A model file made to do harm could keep RenderCraft busy for good when it was opened, or use up the computer's memory. Scenes with a camera that no lens could have aren't opened.
+- A prop, material or sky you changed while making a film with light points is still there when you go back to the picture. It used to go back to how it was before you started the film.
+- A lawn that isn't at full thickness is as thin all over. It used to show light and dark squares.
+- Trees in the sketch look like trees: whole trunks and full crowns, and pines are pines. They used to float, with bits of brown on the ground under them. A hedge is a green block.
+- The panel beside the picture keeps its margin on both sides. With **My views** open (or **Location**, or **Save several views**) everything in it was pushed against the left edge, and the button ran up to the right one.
+- The **Props** tab no longer lies partly under the panel's ••• button.
+- A scene or model from someone else can't ask for more grass, or more models of its own, than a computer can hold.
+- Mac: giving up a video halfway could crash RenderCraft.
+- **Work with an assistant** says what an assistant's tools can do outside the window, and with the switch off.
+- What a plugin or a model says is printed in a terminal without control characters.
+
+### Changed
+- American spelling throughout: color, meter, gray. In the commands it's now `color`; `colour` still works, and `scene_info` gives both.
+
 ## 0.3.2
 
 ### New

@@ -58,8 +58,10 @@ impl App {
                     (self.camera, self.view) = (camera, None);
                 }
                 if !self.reel.film.light.is_empty() {
-                    let names = std::mem::take(&mut self.names);
-                    self.put(Setup { names, ..s });
+                    // (only the light goes back: a prop that was put down meanwhile stays)
+                    let mut now = self.setup();
+                    super::history::lit_as(&mut now, &s);
+                    self.put(now);
                 }
             }
         }

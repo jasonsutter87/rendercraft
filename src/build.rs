@@ -23,7 +23,17 @@ pub fn span<'a>(points: impl IntoIterator<Item = &'a DVec3>) -> (DVec3, DVec3) {
 struct Pictures {
     list: Vec<Picture>,
     by_name: HashMap<String, Option<u32>>,
+    /// the same picture is often in many materials
+    by_data: HashMap<(u64, usize, bool), Option<u32>>,
+    #[cfg(test)]
+    other: usize,
 }
+
+/// How many pixels a model's pictures have between them before the rest are made smaller, and then left out. A picture
+/// that's all one color takes no room in a file, and 50 MB here.
+const PLENTY: usize = 200 << 20;
+const MOST_PIXELS: usize = 260 << 20;
+const SMALLER: u32 = 512;
 
 impl Pictures {
     /// The picture in a data: URL, kept once under `name`. `color`: its numbers are sRGB, not plain measures.
@@ -31,8 +41,17 @@ impl Pictures {
         if let Some(i) = self.by_name.get(&name) {
             return *i;
         }
-        let i = match decode_capped(data) {
+        let mut h = std::hash::DefaultHasher::new();
+        data.hash(&mut h);
+        let same = (h.finish(), data.len(), color);
+        if let Some(i) = self.by_data.get(&same) {
+            self.by_name.insert(name, *i);
+            return *i;
+        }
+        let used = self.pixels();
+        let i = match if used < MOST_PIXELS { decode_capped(data) } else { Err(anyhow::anyhow!("this model has too many pictures")) } {
             Ok(img) => {
+                let img = if used > PLENTY && img.width().max(img.height()) > SMALLER { image::DynamicImage::from(img).thumbnail(SMALLER, SMALLER).to_rgb8() } else { img };
                 let px = img.pixels().map(|p| p.0.map(|v| v as f32 / 255.0)).map(|p| if color { linear(p) } else { p.into() }).collect();
                 self.list.push(Picture { w: img.width(), h: img.height(), px });
                 Some(self.list.len() as u32 - 1)
@@ -43,7 +62,15 @@ impl Pictures {
             }
         };
         self.by_name.insert(name, i);
+        self.by_data.insert(same, i);
         i
+    }
+
+    fn pixels(&self) -> usize {
+        let all = self.list.iter().map(|p| p.px.len()).sum::<usize>();
+        #[cfg(test)]
+        let all = all + self.other;
+        all
     }
 
     /// A picture of our own making, kept once under `name`.
@@ -51,7 +78,7 @@ impl Pictures {
         if let Some(i) = self.by_name.get(&name) {
             return *i;
         }
-        let i = how(&self.list).map(|p| {
+        let i = Some(()).filter(|_| self.pixels() < MOST_PIXELS).and_then(|_| how(&self.list)).map(|p| {
             self.list.push(p);
             self.list.len() as u32 - 1
         });
@@ -100,7 +127,19 @@ fn own_picture(out: &mut Mat, name: &str, m: &Material, depth: f32, pics: &mut P
     }
 }
 
-fn mat(s: &model::Surface, kind: surfaces::Kind, thin: bool, floor: bool, from: &model::Scene, pics: &mut Pictures) -> (Mat, Option<Lay>) {
+/// How many candelas a square metre a brightness of 1 is, when a lamp of 800 lumens is as bright as `BULB`.
+const NITS: f64 = 1970.0;
+
+fn area(s: &model::Surface) -> f64 {
+    let one = |l: &[DVec3]| (1..l.len().max(2) - 1).map(|i| (l[i] - l[0]).cross(l[i + 1] - l[0])).sum::<DVec3>().length() * 0.5;
+    (one(&s.outer) - s.holes.iter().map(|h| one(h)).sum::<f64>()).max(0.0)
+}
+
+/// How rough glass is that one sees clearly through, and frosted glass at the least.
+const CLEAR: f32 = 0.1;
+const FROSTED: f32 = 0.45;
+
+fn mat(s: &model::Surface, kind: surfaces::Kind, thin: bool, floor: bool, from: &model::Scene, areas: &HashMap<&str, f64>, pics: &mut Pictures) -> (Mat, Option<Lay>) {
     let name = s.material.as_deref().unwrap_or_default();
     let m = from.materials.get(name);
     // nothing real is whiter than this
@@ -131,8 +170,19 @@ fn mat(s: &model::Surface, kind: surfaces::Kind, thin: bool, floor: bool, from: 
         own_picture(&mut out, name, m, look.depth, pics);
     }
     // what the file says of it wins
+    if let Some(l) = m.and_then(|m| m.lamp).filter(|l| l.lumens > 0.0) {
+        // its light, shared by all that's painted with it
+        let area = areas.get(name).copied().unwrap_or_default();
+        let white = trace::white(f32::from(l.kelvin));
+        out.color = white / white.max_element();
+        out.glow = ((f64::from(l.lumens) / (std::f64::consts::PI * area.max(1e-6) * NITS)) as f32 / crate::look::luminance(out.color)).min(1e4);
+    }
     out.rough = m.and_then(|m| m.roughness).unwrap_or(out.rough);
     out.metal = m.and_then(|m| m.metalness).unwrap_or(out.metal);
+    if out.kind == Kind::Glass {
+        // (many files call every material rough, clear glass too: only its name says that it's frosted)
+        out.rough = if surfaces::words(name).iter().any(|w| ["frosted", "etched", "sandblasted", "satin", "opal"].contains(&w.as_str())) { out.rough.clamp(FROSTED, 1.0) } else { out.rough.min(CLEAR) };
+    }
     let Some(g) = look.grain.filter(|_| own.is_none()) else { return (out, None) };
     out.picture = pics.make(format!("grain {}", g.name), |_| g.load());
     if out.picture.is_some() {
@@ -394,8 +444,8 @@ fn soft_boxes<'a>(from: &'a model::Scene, kinds: &[(surfaces::Kind, bool, bool)]
 
 /// What the scene is made of, as the surfaces are taken in one by one.
 #[derive(Default)]
-struct Triangles {
-    tris: Vec<Tri>,
+pub struct Triangles {
+    pub tris: Vec<Tri>,
     corners: Vec<Corners>,
     /// which piece each is part of
     things: Vec<u32>,
@@ -404,7 +454,7 @@ struct Triangles {
 }
 
 impl Triangles {
-    fn push(&mut self, [a, b, c]: [Vec3; 3], mat: u32, corners: Corners, thing: u32, part: u32) {
+    pub fn push(&mut self, [a, b, c]: [Vec3; 3], mat: u32, corners: Corners, thing: u32, part: u32) {
         self.tris.push(Tri { a, e1: b - a, e2: c - a, mat, id: self.corners.len() as u32 });
         self.corners.push(corners);
         self.things.push(thing);
@@ -424,14 +474,17 @@ pub fn coat_id(material: &str, color: [f32; 3]) -> String {
 }
 
 /// Something to stand on: grass round a building, a plain floor under anything smaller. `lo` and `hi`: what it's all in.
-fn add_ground(lo: DVec3, hi: DVec3, pics: &mut Pictures, mats: &mut Vec<Mat>, paint: &mut Vec<Option<String>>, out: &mut Triangles) {
-    let grass = (hi - lo).truncate().max_element() > 6.0;
+fn add_ground(lo: DVec3, hi: DVec3, land: Option<&sketchcraft::scenery::Landscape>, pics: &mut Pictures, mats: &mut Vec<Mat>, paint: &mut Vec<Option<String>>, out: &mut Triangles) {
+    let grass = land.is_some() || (hi - lo).truncate().max_element() > 6.0;
     let g = materials::ground(grass);
     let picture = pics.make("ground".into(), |_| g.grain.as_ref().and_then(|g| g.load()));
     let size = g.grain.as_ref().map_or([1.0; 2], |g| g.size);
     let normal_map = picture.filter(|_| g.depth > 0.0).and_then(|p| pics.make("ground (bumps)".into(), |all| Some(materials::bumps(&all[p as usize], size, g.depth))));
     mats.push(Mat { color: materials::ground_color(grass) * if picture.is_some() { materials::GRAIN_TOP } else { 1.0 }, rough: g.rough, picture, normal_map, ..Default::default() });
     paint.push(None);
+    if let Some(land) = land {
+        return crate::scenery::lay(land, (mats.len() as u32 - 1, size), mats, paint, out);
+    }
     // (just under the model, whose own floor may be as low)
     let m = ((lo + hi) * 0.5).with_z(lo.z - 0.002);
     let at = |x: f64, y: f64| m + DVec3::new(x, y, 0.0) * GROUND;
@@ -442,19 +495,27 @@ fn add_ground(lo: DVec3, hi: DVec3, pics: &mut Pictures, mats: &mut Vec<Mat>, pa
 }
 
 pub fn scene(from: &model::Scene) -> Scene {
-    scene_with(from, true)
+    scene_with(from, true, 1.0)
 }
 
 /// The same, without the ground under it: for a prop that is put into other scenes (see `shapes`).
-pub fn scene_without_ground(from: &model::Scene) -> Scene {
-    scene_with(from, false)
+/// `scale`: how many metres one of its numbers is.
+pub fn scene_without_ground(from: &model::Scene, scale: f32) -> Scene {
+    scene_with(from, false, scale)
 }
 
-fn scene_with(from: &model::Scene, ground: bool) -> Scene {
+fn scene_with(from: &model::Scene, ground: bool, scale: f32) -> Scene {
     let mut pics = Pictures::default();
     let mut mats = Vec::new();
     let mut paint: Vec<Option<String>> = Vec::new();
     let mut by_look = HashMap::new();
+    // how much there is of each lamp's material: added up once, since a file can give every face a color of its own
+    let mut areas: HashMap<&str, f64> = HashMap::new();
+    for s in &from.surfaces {
+        if let Some(n) = s.material.as_deref().filter(|n| from.materials.get(*n).is_some_and(|m| m.lamp.is_some())) {
+            *areas.entry(n).or_default() += area(s);
+        }
+    }
     let mut out = Triangles::default();
 
     let mouths = mouths(from);
@@ -477,7 +538,7 @@ fn scene_with(from: &model::Scene, ground: bool) -> Scene {
         // (each light has a glow of its own, to be changed by itself)
         let shines = (kind == surfaces::Kind::Glow && *part != u32::MAX).then_some(*part);
         let (i, ours) = *by_look.entry((name, s.color.map(f32::to_bits), kind, thin, floor, shines)).or_insert_with(|| {
-            let (m, lay) = mat(s, kind, thin, floor, from, &mut pics);
+            let (m, lay) = mat(s, kind, thin, floor, from, &areas, &mut pics);
             mats.push(Mat { fixture: shines, ..m });
             // a light is changed in the lights, not here; everything else a person can paint
             paint.push(shines.is_none().then(|| coat_id(name, s.color)));
@@ -502,9 +563,21 @@ fn scene_with(from: &model::Scene, ground: bool) -> Scene {
             out.push(corners, i, Corners { normals, uv }, thing, *part);
         }
     }
+    crate::scenery::grow(&from.scenery.plants, pieces.len() as u32, &mut mats, &mut paint, &mut out);
     let (lo, hi) = span(from.surfaces.iter().flat_map(|s| &s.outer));
     if lo.is_finite() && ground {
-        add_ground(lo, hi, &mut pics, &mut mats, &mut paint, &mut out);
+        add_ground(lo, hi, from.scenery.land.as_ref(), &mut pics, &mut mats, &mut paint, &mut out);
+    }
+    let glass: Vec<usize> = (0..out.tris.len()).filter(|i| mats[out.tris[*i].mat as usize].kind == Kind::Glass).collect();
+    let mut thick: HashMap<u32, u32> = HashMap::new();
+    for i in crate::solid::find(&mut out.tris, &mut out.corners, &glass, 1.0 / scale.max(1e-9)) {
+        // (the same material may be on a window too, which stays as it is)
+        let m = out.tris[i].mat;
+        out.tris[i].mat = *thick.entry(m).or_insert_with(|| {
+            mats.push(Mat { solid: true, ..mats[m as usize].clone() });
+            paint.push(paint[m as usize].clone());
+            mats.len() as u32 - 1
+        });
     }
     let (mut lamps, mut lamp_of): (Vec<Lamp>, Vec<u32>) = bulbs(from, &parts, &mouths).into_iter().unzip();
     for t in &out.tris {
@@ -524,11 +597,60 @@ mod tests {
     use std::path::Path;
 
     #[test]
+    fn the_same_picture_is_kept_once_and_no_more_than_fit() {
+        let of = |v: u8| {
+            let mut png = std::io::Cursor::new(vec![]);
+            image::RgbImage::from_pixel(2048, 2048, image::Rgb([v; 3])).write_to(&mut png, image::ImageFormat::Png).unwrap();
+            format!("data:image/png;base64,{}", crate::commands::base64(png.get_ref()))
+        };
+        let mut p = Pictures::default();
+        assert_eq!((p.add("a".into(), &of(1), true), p.add("b".into(), &of(1), true), p.add("c".into(), &of(1), false)), (Some(0), Some(0), Some(1)));
+        // (as if there were many)
+        p.list.push(Picture { w: 0, h: 0, px: vec![] });
+        p.other = PLENTY;
+        let i = p.add("d".into(), &of(2), true).unwrap() as usize;
+        assert_eq!(p.list[i].w, SMALLER);
+        p.other = MOST_PIXELS;
+        assert!(p.add("e".into(), &of(3), true).is_none() && p.make("f".into(), |_| None).is_none());
+        // what's here already is still found
+        assert_eq!(p.add("g".into(), &of(2), true), Some(i as u32));
+    }
+
+    #[test]
     fn a_colour_with_no_name_is_known_by_its_colour() {
         assert_eq!(coat_id("walnut", [0.1, 0.2, 0.3]), "walnut");
         assert_eq!(coat_id("", [1.0, 0.0, 0.0]), "#ff0000");
         assert_eq!(coat_id("   ", [0.0, 0.5, 0.0]), "#008000");
     }
+
+    /// (A small graphics card takes 128 MB in one piece, at 8 bytes a pixel here, and it has to open there.)
+    #[test]
+    fn the_example_room_has_room_to_spare_on_a_small_card() {
+        let s = scene(&model::read(&model::open(Path::new("scene/room.sketchcraft")).unwrap(), DVec3::ZERO));
+        let px: usize = s.pictures.iter().map(|p| p.px.len()).sum();
+        println!("{} pictures, {} MB", s.pictures.len(), (px * 8) >> 20);
+        assert!(px * 8 < 126 << 20, "{} MB", (px * 8) >> 20);
+    }
+
+    /// (All the faces were gone through again for each of them once: a file made for it could keep the window busy for good.)
+    #[test]
+    fn a_lamp_with_a_color_for_every_face_opens_in_time() {
+        let m = model::open(Path::new("scene/room.sketchcraft")).unwrap();
+        let mut from = model::read(&m, DVec3::ZERO);
+        let name = from.surfaces.iter().find_map(|s| s.material.clone()).unwrap();
+        from.materials.get_mut(&name).unwrap().lamp = Some(sketchcraft::model::Lamp { lumens: 800.0, kelvin: 2700 });
+        while from.surfaces.len() < MANY {
+            from.surfaces.extend(model::read(&m, DVec3::ZERO).surfaces);
+        }
+        for (i, s) in from.surfaces.iter_mut().enumerate() {
+            (s.material, s.color) = (Some(name.clone()), [i as f32 / MANY as f32 * 0.5, 0.5, 0.5]);
+        }
+        let since = std::time::Instant::now();
+        let s = scene(&from);
+        println!("{MANY} faces took {:?}", since.elapsed());
+        assert!(s.mats.len() >= MANY && since.elapsed().as_secs() < 30);
+    }
+    const MANY: usize = 40_000;
 
     #[test]
     fn a_person_can_paint_what_the_model_is_made_of() {

@@ -195,6 +195,98 @@ pub fn button(ui: &mut Ui, icon: Option<&TextureHandle>, text: &str, main: bool,
     r.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// The one thing to do here, as tall as the buttons beside it.
+pub fn primary(ui: &mut Ui, text: &str) -> Response {
+    let c = colours(ui);
+    let words = ui.painter().layout_no_wrap(text.into(), strong(14.0), Color32::PLACEHOLDER);
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(words.size().x + 28.0, 34.0), Sense::click());
+    r.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), text));
+    ui.painter().rect_filled(rect, ROUND, if r.hovered() || r.has_focus() { c.brand_hover } else { c.brand });
+    ui.painter().galley(rect.center() - words.size() * 0.5, words, c.on_brand);
+    focus(ui, &r);
+    r.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Small drawings for buttons, made of lines.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Sign {
+    Undo,
+    Redo,
+    /// a window with a strip along its bottom, and one with a panel at its side
+    Strip,
+    Side,
+    Down,
+    Up,
+    Right,
+}
+
+fn draw_sign(p: &egui::Painter, sign: Sign, middle: egui::Pos2, ink: Color32) {
+    let line = Stroke::new(1.6, ink);
+    let to = |x: f32, y: f32| middle + egui::vec2(x, y);
+    let way = |all: &[(f32, f32)]| _ = p.add(egui::Shape::line(all.iter().map(|(x, y)| to(*x, *y)).collect(), line));
+    match sign {
+        Sign::Undo | Sign::Redo => {
+            let s = if sign == Sign::Undo { 1.0 } else { -1.0 };
+            way(&[(-3.0 * s, -5.5), (-6.5 * s, -2.0), (-3.0 * s, 1.5)]);
+            let round = (0..=10).map(|i| (i as f32 / 10.0 - 0.5) * std::f32::consts::PI).map(|a| (s * (2.0 + 4.0 * a.cos()), 2.0 + 4.0 * a.sin()));
+            way(&std::iter::once((-6.0 * s, -2.0)).chain(round).chain([(-2.0 * s, 6.0)]).collect::<Vec<_>>());
+        }
+        Sign::Strip | Sign::Side => {
+            p.rect_stroke(Rect::from_center_size(middle, egui::vec2(14.0, 12.0)), 2.5, line, StrokeKind::Middle);
+            if sign == Sign::Strip { way(&[(-7.0, 2.0), (7.0, 2.0)]) } else { way(&[(2.5, -6.0), (2.5, 6.0)]) }
+        }
+        Sign::Down => way(&[(-4.0, -2.0), (0.0, 2.0), (4.0, -2.0)]),
+        Sign::Up => way(&[(-4.0, 2.0), (0.0, -2.0), (4.0, 2.0)]),
+        Sign::Right => way(&[(-2.0, -4.0), (2.0, 0.0), (-2.0, 4.0)]),
+    }
+}
+
+/// A button that is only a sign. `name` is what it does.
+pub fn sign(ui: &mut Ui, which: Sign, name: &str) -> Response {
+    let c = colours(ui);
+    let (rect, r) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
+    r.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), name));
+    if r.hovered() || r.has_focus() {
+        ui.painter().rect_filled(rect, ROUND, c.border);
+    }
+    draw_sign(ui.painter(), which, rect.center(), c.text);
+    focus(ui, &r);
+    says(r.on_hover_cursor(egui::CursorIcon::PointingHand), name)
+}
+
+/// Shows or hides a panel: filled while it's there. Without room for words it's only the sign.
+pub fn toggle(ui: &mut Ui, which: Sign, name: &str, on: bool, words: bool) -> Response {
+    let c = colours(ui);
+    let text = ui.painter().layout_no_wrap(name.into(), FontId::proportional(14.0), Color32::PLACEHOLDER);
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(if words { text.size().x + 46.0 } else { 36.0 }, 34.0), Sense::click());
+    r.widget_info(|| WidgetInfo::selected(Role::Switch, ui.is_enabled(), on, name));
+    if on || r.hovered() || r.has_focus() {
+        ui.painter().rect_filled(rect, ROUND, if on { c.border } else { c.border.gamma_multiply(0.5) });
+    }
+    let ink = if on { c.text } else { c.muted };
+    draw_sign(ui.painter(), which, if words { egui::pos2(rect.left() + 18.0, rect.center().y) } else { rect.center() }, ink);
+    if words {
+        ui.painter().galley(egui::pos2(rect.left() + 33.0, rect.center().y - text.size().y * 0.5), text, ink);
+    }
+    focus(ui, &r);
+    r.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// The top of a part of the settings that folds: its name, and which way it is. Gives true when it was pressed.
+pub fn fold(ui: &mut Ui, name: &str, open: bool) -> bool {
+    let c = colours(ui);
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(WIDE, 38.0), Sense::click());
+    r.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), name));
+    ui.ctx().accesskit_node_builder(r.id, |n| n.set_expanded(open));
+    if r.hovered() || r.has_focus() {
+        ui.painter().rect_filled(rect.expand2(egui::vec2(6.0, 0.0)), ROUND, c.border.gamma_multiply(0.6));
+    }
+    ui.painter().text(egui::pos2(rect.left(), rect.center().y), egui::Align2::LEFT_CENTER, name, strong(15.0), c.text);
+    draw_sign(ui.painter(), if open { Sign::Down } else { Sign::Right }, egui::pos2(rect.right() - 8.0, rect.center().y), c.muted);
+    focus(ui, &r);
+    r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
 /// Three dots, for what can be done with a panel.
 pub fn dots(ui: &mut Ui, name: &str) -> Response {
     let c = colours(ui);
@@ -350,14 +442,15 @@ pub fn view(ui: &mut Ui, name: &str, picture: Option<&TextureHandle>, on: bool) 
     if cut { says(r, name) } else { r }
 }
 
-/// Pages of the panel: the one that's open is underlined.
-pub fn tabs(ui: &mut Ui, at: &mut usize, names: &[&str]) {
+/// Pages of the panel: the one that's open is underlined. They're closer together where there's less room (`wide` is all there is).
+pub fn tabs(ui: &mut Ui, at: &mut usize, names: &[&str], wide: f32) {
     let c = colours(ui);
+    let all: Vec<_> = names.iter().map(|n| ui.painter().layout_no_wrap((*n).into(), strong(14.0), Color32::PLACEHOLDER)).collect();
+    let room = wide - all.iter().map(|w| w.size().x).sum::<f32>();
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 22.0;
-        for (i, name) in names.iter().enumerate() {
+        ui.spacing_mut().item_spacing.x = (room / (names.len().max(2) - 1) as f32).clamp(6.0, 22.0);
+        for (i, (name, words)) in names.iter().zip(all).enumerate() {
             let on = *at == i;
-            let words = ui.painter().layout_no_wrap((*name).into(), strong(15.0), Color32::PLACEHOLDER);
             let (rect, r) = ui.allocate_exact_size(egui::vec2(words.size().x, 42.0), Sense::click());
             r.widget_info(|| WidgetInfo::selected(Role::Tab, ui.is_enabled(), on, *name));
             ui.painter().galley(egui::pos2(rect.left(), rect.center().y - words.size().y * 0.5), words, if on || r.hovered() { c.text } else { c.muted });

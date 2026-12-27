@@ -1,0 +1,69 @@
+sky/clear
+sky/clouds
+sky/overcast
+sky/golden
+sky/dusk
+sky/night
+prop/tree-broadleaf
+prop/tree-birch
+prop/tree-olive
+prop/tree-pine
+prop/tree-pine-young
+prop/hedge
+prop/shrub
+prop/plant-potted
+prop/grass-ornamental
+cover/Lawn
+cover/Meadow
+cover/Groundcover
+cover/Forest floor
+row/trees
+row/hedge
+land/hill
+land/ridge
+land/mountain
+land/volcano
+land/crater
+prop/person-man
+prop/person-woman
+prop/person-man-broad
+prop/person-woman-slim
+prop/person-child
+prop/person-man-sitting
+prop/person-woman-sitting
+prop/sofa
+prop/armchair
+prop/desk-chair
+prop/coffee-table
+prop/desk
+prop/dining-table
+prop/bookshelf
+prop/rug
+prop/bed
+prop/bench-outdoor
+material/Red brick
+material/Weathered brick
+material/Light oak
+material/Walnut
+material/Painted pine
+material/Smooth concrete
+material/Board-formed concrete
+material/White marble
+material/Slate
+material/Sandstone
+material/Brushed steel
+material/Brass
+material/Copper
+material/Black steel
+material/Linen
+material/Wool
+material/White gloss tile
+material/Terracotta
+material/Matte white
+material/Eggshell
+material/Sage green
+material/Clear glass
+material/Frosted glass
+material/Tinted glass
+material/Still water
+material/Lapping water

@@ -6,6 +6,7 @@ use eframe::egui::{self, Align, Layout, RichText, Sense, Stroke};
 use super::App;
 use super::desk::TIMELINE;
 use super::reel::Track;
+use super::widgets::slider;
 
 /// Where the names of the tracks end, and how tall the ruler and each track are.
 const NAMES: f32 = 96.0;
@@ -17,7 +18,7 @@ const GRIP: f32 = 12.0;
 const APART: f32 = 0.1;
 
 /// How long a beat can be held (seconds).
-const HOLDS: [(f32, &str); 3] = [(0.5, "Hold for half a second"), (1.0, "Hold for 1 second"), (2.0, "Hold for 2 seconds")];
+const HOLDS: [(f32, &str); 3] = [(0.5, "0.5 s"), (1.0, "1 s"), (2.0, "2 s")];
 
 /// How far an arrow key goes along it, in seconds.
 const A_PRESS: f32 = 0.1;
@@ -67,7 +68,59 @@ impl App {
         }
     }
 
-    /// Play, how far along it is, the moves, the length, and taking a moment away.
+    /// How the camera goes, all by itself.
+    pub(super) fn moves(&mut self, ui: &mut egui::Ui) {
+        egui::Grid::new("moves").spacing([8.0, 8.0]).show(ui, |ui| {
+            for (i, (how, name, what)) in MOVES.into_iter().enumerate() {
+                if style::says(button(ui, None, name, false, Some((WIDE - 8.0) * 0.5)), what).clicked() {
+                    self.give_move(how);
+                }
+                if i % 2 == 1 {
+                    ui.end_row();
+                }
+            }
+        });
+        style::hint(ui, "Or put the camera somewhere, and press + Camera on the timeline: it goes from one place to the next.");
+    }
+
+    /// How long it is, how it starts and stops, and standing still.
+    pub(super) fn timing(&mut self, ui: &mut egui::Ui) {
+        let was = self.reel.film.length;
+        let mut long = was;
+        if slider(ui, "Length", &mut long, film::SHORTEST..=film::LONGEST, 1.0, |v| format!("{v:.0} s")) && long != was {
+            self.reel.film.stretch(long);
+            self.reel.at *= self.reel.film.length / was;
+            self.snap();
+        }
+        ui.label("Start and stop");
+        let near = |a: f32| film::EASES.iter().enumerate().min_by(|x, y| (x.1.0 - a).abs().total_cmp(&(y.1.0 - a).abs())).map_or(0, |e| e.0);
+        let mut which = near(self.reel.film.ease);
+        if style::choose(ui, &mut which, &film::EASES.map(|e| e.1)) {
+            self.give_ease(film::EASES[which].0);
+        }
+        style::hint(ui, film::EASES[which].2);
+        ui.label("Hold here");
+        ui.horizontal(|ui| {
+            for (by, name) in HOLDS {
+                let r = button(ui, None, name, false, Some((WIDE - 16.0) / 3.0));
+                if style::says(r, "Everything stands still at this moment, and the rest waits").clicked() {
+                    self.give_hold(by);
+                }
+            }
+        });
+    }
+
+    /// What goes on all the way through.
+    pub(super) fn through_the_film(&mut self, ui: &mut egui::Ui) {
+        if style::says(button(ui, None, "Sunrise to night", false, Some(WIDE)), "A whole day goes by, and the lamps come on at dusk").clicked() {
+            self.give_day();
+        }
+        if !self.breeze(ui) {
+            style::hint(ui, "With plants or grass in the scene, there can be a breeze.");
+        }
+    }
+
+    /// Play, how far along it is, and taking a moment away.
     fn transport(&mut self, ui: &mut egui::Ui, c: &style::Colours, length: f32) {
         let on = self.reel.playing.is_some();
         let (b, r) = ui.allocate_exact_size(egui::vec2(44.0, 34.0), Sense::click());
@@ -87,48 +140,11 @@ impl App {
             self.play(!on);
         }
         ui.add_sized([86.0, 20.0], egui::Label::new(RichText::new(format!("{:.1} / {length:.0} s", self.reel.at)).font(strong(14.0))));
-        let moves = button(ui, None, "Camera move", false, None);
-        egui::Popup::menu(&moves).width(WIDE).show(|ui| {
-            for (how, name, what) in MOVES {
-                if style::choice(ui, name, what).clicked() {
-                    self.give_move(how);
-                    ui.close();
-                }
-            }
-        });
-        let ease = button(ui, None, "Easing", false, None);
-        egui::Popup::menu(&ease).width(WIDE).show(|ui| {
-            for (by, name, what) in film::EASES {
-                if style::choice(ui, &format!("{name}{}", if (self.reel.film.ease - by).abs() < 0.01 { " (now)" } else { "" }), what).clicked() {
-                    self.give_ease(by);
-                    ui.close();
-                }
-            }
-        });
-        let hold = button(ui, None, "Hold", false, None);
-        egui::Popup::menu(&hold).width(WIDE).show(|ui| {
-            for (by, name) in HOLDS {
-                if style::choice(ui, name, "Everything stands still here, and the rest waits").clicked() {
-                    self.give_hold(by);
-                    ui.close();
-                }
-            }
-        });
-        if style::says(button(ui, None, "Sunrise to night", false, None), "A whole day goes by, and the lamps come on at dusk").clicked() {
-            self.give_day();
-        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            self.panel_menu(ui, TIMELINE);
-            let mut long = length;
-            let r = ui.add(egui::DragValue::new(&mut long).range(film::SHORTEST..=film::LONGEST).speed(0.1).max_decimals(0).suffix(" s"));
-            ui.ctx().accesskit_node_builder(r.id, |n| n.set_label("Length of the film"));
-            style::focus(ui, &r);
-            if style::says(r, "How long the film is").changed() && long != length {
-                self.reel.film.stretch(long);
-                self.reel.at *= self.reel.film.length / length;
-                self.snap();
+            if self.strip_is_timeline() && style::sign(ui, style::Sign::Down, "Hide the timeline (L)").clicked() {
+                self.desk.strip = false;
             }
-            ui.label("Length");
+            self.panel_menu(ui, TIMELINE);
             let here = self.on_point(Track::Camera).is_some() || self.on_point(Track::Light).is_some();
             if here && self.reel.playing.is_none() && button(ui, None, "Remove point", false, None).clicked() {
                 self.remove_points();

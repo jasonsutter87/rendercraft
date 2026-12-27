@@ -66,7 +66,7 @@ impl App {
 
     /// Under the views of the model: those that were saved here.
     pub(super) fn my_views(&mut self, ui: &mut egui::Ui) {
-        egui::CollapsingHeader::new("My views").id_salt("my views").default_open(true).show(ui, |ui| {
+        egui::CollapsingHeader::new("My views").id_salt("my views").default_open(true).show_unindented(ui, |ui| {
             let r = ui.add(line_edit(&mut self.mine_name).hint_text("Name this view").char_limit(60));
             ui.ctx().accesskit_node_builder(r.id, |n| n.set_label("A name for this view"));
             style::focus(ui, &r);
