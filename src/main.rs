@@ -351,7 +351,7 @@ fn walk_through(mut a: Args) -> Result<()> {
     let setup = setup::Setup { sun: [direction, height], brighter: a.exposure.log2(), lamps: !a.dark, sky: a.sky.clone(), post: look::Post { watercolor: a.watercolor, ..Default::default() }, ..Default::default() };
     let walk = walkthrough::Walk { name: a.model.file_stem().unwrap_or_default().to_string_lossy().into_owned(), places, setup, ceiling: !a.bare, height: a.pano_height, samples: a.samples.max(1), to: out, replace: a.replace };
     walk.check()?;
-    println!("{} places: {}", walk.places.len(), walk.places.iter().map(|p| p.0.as_str()).collect::<Vec<_>>().join(", "));
+    println!("{} places: {}", walk.places.len(), walk.places.iter().map(|p| safe::plain(&p.0)).collect::<Vec<_>>().join(", "));
     let t = Instant::now();
     walkthrough::make(&card, &stage, &walk, |_| true)?;
     println!("{}: {:.1} MB, in {:.0} s", walk.to.display(), std::fs::metadata(&walk.to).map_or(0, |m| m.len()) as f64 / 1e6, t.elapsed().as_secs_f32());
@@ -486,23 +486,23 @@ fn list_plugins(named: &[String]) -> Result<()> {
     let (found, trouble) = plugin::all(&named.iter().map(PathBuf::from).collect::<Vec<_>>());
     println!("plugins are kept in {}", plugin::folder().map_or("(nowhere here)".into(), |f| f.display().to_string()));
     for p in &found {
-        println!("\n{} {}: {}", p.manifest.name, p.manifest.version, p.manifest.description);
+        println!("\n{} {}: {}", p.manifest.name, safe::plain(&p.manifest.version), safe::plain(&p.manifest.description));
         for i in &p.manifest.inputs {
             let kind = match i.kind {
-                plugin::Kind::Choice => i.choices.join(" | "),
+                plugin::Kind::Choice => safe::plain(&i.choices.join(" | ")),
                 plugin::Kind::YesNo => "yes | no".into(),
                 plugin::Kind::Number => "a number".into(),
                 plugin::Kind::Text => "text".into(),
             };
-            let (needed, usual) = (if i.required && i.default.is_none() { ", needed" } else { "" }, i.default.as_ref().map_or(String::new(), |d| format!(", usually {d}")));
-            println!("    --input {}=...  ({kind}{needed}{usual}){}", i.name, if i.help.is_empty() { String::new() } else { format!(": {}", i.help) });
+            let (needed, usual) = (if i.required && i.default.is_none() { ", needed" } else { "" }, i.default.as_ref().map_or(String::new(), |d| format!(", usually {}", safe::plain(&d.to_string()))));
+            println!("    --input {}=...  ({kind}{needed}{usual}){}", i.name, if i.help.is_empty() { String::new() } else { format!(": {}", safe::plain(&i.help)) });
         }
     }
     if found.is_empty() {
         println!("\nthere are none: put a folder (with plugin.json and main.js) or a .js file there, or name one: rendercraft plugins PATH");
     }
     for t in &trouble {
-        eprintln!("\nnot usable: {t}");
+        eprintln!("\nnot usable: {}", safe::plain(t));
     }
     Ok(())
 }
@@ -521,7 +521,7 @@ fn run_plugin(what: &str, words: &[String]) -> Result<()> {
     session.finish(said.is_ok());
     let said = said?;
     for line in said["log"].as_array().into_iter().flatten().filter_map(|l| l.as_str()) {
-        eprintln!("{line}");
+        eprintln!("{}", safe::plain(line));
     }
     println!("{said}");
     Ok(())
@@ -592,7 +592,7 @@ fn main() {
     #[cfg(windows)]
     console();
     if let Err(e) = run() {
-        eprintln!("{e:#}");
+        eprintln!("{}", safe::plain(&format!("{e:#}")));
         // opened by a double click, there is nowhere to read that
         if std::env::args().len() == 1 {
             rfd::MessageDialog::new().set_level(rfd::MessageLevel::Error).set_title("RenderCraft couldn't start").set_description(format!("{e:#}")).show();

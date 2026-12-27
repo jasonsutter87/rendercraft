@@ -29,7 +29,7 @@ impl Scenery {
     pub fn of(m: &Model) -> Scenery {
         let mut unknown = vec![];
         if let Some(e) = m.environment.as_deref().filter(|e| !e.is_empty() && !sketchcraft::environment::KINDS.iter().any(|k| k.0 == *e) && !sketchcraft::scenery::LANDSCAPES.contains(e)) {
-            let e: String = e.chars().take(40).collect();
+            let e: String = crate::safe::plain(e).chars().take(40).collect();
             unknown.push(format!("the surroundings \"{e}\""));
         }
         let unread = unread_plants(m);

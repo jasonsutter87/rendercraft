@@ -211,7 +211,7 @@ impl App {
     pub(super) fn assistant_sign(&mut self, ui: &mut egui::Ui) {
         let Some((host, _)) = &self.assistant.on else { return };
         let here = host.connected();
-        if style::says(button(ui, None, if here { "Stop the assistant" } else { "Stop waiting" }, here, None), "It can't see or change anything after this").clicked() {
+        if style::says(button(ui, None, if here { "Stop the assistant" } else { "Stop waiting" }, here, None), "It can't see or change this window after this").clicked() {
             self.stop_assistant();
             return;
         }
@@ -246,12 +246,14 @@ impl App {
                 ui.label("Let an assistant work here");
             });
             ui.add_space(6.0);
-            hint(ui, "Off until you switch it on, and off again when RenderCraft closes. Only programs you run on this computer can connect. What the assistant sees goes to whoever makes it. From this window it can't reach your files or open other models.");
+            hint(ui, "Off until you switch it on, and off again when RenderCraft closes. Only programs you run on this computer can connect. What the assistant sees goes to whoever makes it.");
             if let Some(t) = &self.assistant.trouble {
                 trouble(ui, &self.art, t);
             }
             ui.add_space(12.0);
             ui.label(RichText::new("The first time, give your assistant RenderCraft").font(strong(14.0)));
+            hint(ui, "This also gives it tools that work without this window, and with the switch off: they open models and pictures on this computer, save new pictures, films and scenes, and run your plugins. They can't write over a file they didn't make.");
+            ui.add_space(4.0);
             hint(ui, "It's an MCP server. For Claude Code, run this in a terminal:");
             let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "rendercraft".into());
             let line = format!("claude mcp add rendercraft -- \"{exe}\" mcp");
