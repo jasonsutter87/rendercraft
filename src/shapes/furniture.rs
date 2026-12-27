@@ -32,7 +32,7 @@ fn open(text: &str, name: &str, turns: u32) -> Option<Shape> {
 /// the origin. None if there's nothing to see in it.
 pub fn of_model(model: &sketchcraft::model::Model, turn: Mat3, scale: f32) -> Option<Shape> {
     let read = crate::model::read(model, DVec3::ZERO);
-    let scene = crate::build::scene_without_ground(&read);
+    let scene = crate::build::scene_without_ground(&read, scale);
     let mut by_id: Vec<_> = scene.bvh.tris.iter().collect();
     by_id.sort_by_key(|t| t.id);
     let (mut tris, mut normals): (Vec<[Vec3; 3]>, Vec<[Vec3; 3]>) = by_id.iter().map(|t| {

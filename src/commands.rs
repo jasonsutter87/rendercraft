@@ -79,6 +79,7 @@ struct MaterialArg {
     rough: Option<f32>,
     metal: Option<f32>,
     glass: Option<bool>,
+    solid: Option<bool>,
     glow: Option<f32>,
     ripple: Option<f32>,
     caustics: Option<f32>,
@@ -101,10 +102,11 @@ impl MaterialArg {
         c.rough = self.rough.map(|v| v.clamp(0.0, 1.0)).or(c.rough);
         c.metal = self.metal.map(|v| v.clamp(0.0, 1.0)).or(c.metal);
         c.glass = self.glass.or(c.glass);
+        c.solid = self.solid.or(c.solid);
         c.glow = self.glow.map(|v| v.clamp(0.0, 1e4)).or(c.glow);
         c.ripple = self.ripple.map(|v| v.clamp(0.0, 1.0)).or(c.ripple);
         c.caustics = self.caustics.map(|v| v.clamp(0.0, 2.0)).or(c.caustics);
-        ensure!(!c.bare() && c.sane(), "the material \"{}\" has to say what it becomes: ready, or color, rough, metal, glass, glow, ripple or caustics", self.name);
+        ensure!(!c.bare() && c.sane(), "the material \"{}\" has to say what it becomes: ready, or color, rough, metal, glass, solid, glow, ripple or caustics", self.name);
         Ok(c)
     }
 }
@@ -1040,7 +1042,7 @@ impl Session {
             let materials: Vec<Value> = scene.paints().into_iter().map(|(name, m)| {
                 // (a grain's picture is kept dark, and its colour multiplied back in)
                 let c = if m.picture.is_some() { m.color / crate::trace::GRAIN_TOP } else { m.color };
-                json!({ "name": name, "color": hex(c), "colour": hex(c), "kind": match m.kind { crate::trace::Kind::Solid => "solid", crate::trace::Kind::Glass => "glass", crate::trace::Kind::Light => "light" }, "rough": m.rough, "metal": m.metal, "glow": m.glow, "ripple": m.ripple, "picture": m.picture.is_some() })
+                json!({ "name": name, "color": hex(c), "colour": hex(c), "kind": match m.kind { crate::trace::Kind::Solid => "solid", crate::trace::Kind::Glass => "glass", crate::trace::Kind::Light => "light" }, "rough": m.rough, "metal": m.metal, "solid_glass": m.solid, "glow": m.glow, "ripple": m.ripple, "picture": m.picture.is_some() })
             }).collect();
             Ok(json!({
                 "model": s.open.as_ref().map(|o| o.0.clone()),
@@ -1331,7 +1333,8 @@ pub fn catalog() -> Value {
             "color": { "type": "string", "description": "like #ff8800" },
             "rough": number("0 (glossy) to 1 (matte)"),
             "metal": number("0 (not) to 1 (bright metal)"),
-            "glass": { "type": "boolean", "description": "see-through; how clear comes from the color (white is clearest)" },
+            "glass": { "type": "boolean", "description": "see-through; how clear comes from the color (white is clearest); rough above 0.15 is frosted" },
+            "solid": { "type": "boolean", "description": "for glass: true bends light and gets darker the thicker it is (a vase, a block), false is a thin pane; if not said, the shape tells" },
             "glow": number("how brightly it shines by itself (0 for not)"),
             "ripple": number("0 to 1: makes it water, with ripples this choppy"),
             "caustics": number("0 to 2: how much a water's ripples gather light into bright lines (1 as real water)"),

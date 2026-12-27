@@ -30,6 +30,7 @@ mod setup;
 mod skies;
 mod shapes;
 mod sketch;
+mod solid;
 mod steady;
 mod soften;
 mod studio;

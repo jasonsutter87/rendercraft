@@ -201,6 +201,18 @@ fn out_of(copy: u32, v: vec3f) -> vec3f {
 /// Which way the triangle that was hit faces.
 fn square_to(h: Hit) -> vec3f { return normalize(out_of(h.copy, cross(tris[3u * h.tri + 1u].xyz, tris[3u * h.tri + 2u].xyz))); }
 
+/// Solid glass: how much of the light its surface mirrors, met at this cosine; `eta`: how much slower light is where it comes from.
+fn fresnel(c: f32, eta: f32) -> f32 {
+  let k = 1.0 - eta * eta * (1.0 - c * c);
+  if (k <= 0.0) { return 1.0; }
+  let t = sqrt(k);
+  let a = (eta * c - t) / (eta * c + t);
+  let b = (c - eta * t) / (c + eta * t);
+  return min(0.5 * (a * a + b * b), 1.0);
+}
+/// What so much solid glass swallows: ten centimetres of it are as dark as its colour.
+fn dyed(color: vec3f, far: f32) -> vec3f { return pow(clamp(color, vec3f(0.002), vec3f(1.0)), vec3f(10.0 * far)); }
+
 /// what a pane lets through, of the light that isn't mirrored
 fn pane(color: vec3f) -> vec3f { return pow(max(color, vec3f(0.002)), vec3f(0.1)); }
 /// how much of the light a pane (two surfaces) mirrors, met at this cosine
@@ -218,21 +230,32 @@ fn visible(p: vec3f, to: vec3f, far: f32) -> vec3f {
   var o = p;
   var left = far;
   var through = vec3f(1.0);
-  for (var i = 0; i < 8; i++) {
+  var into = far; // what was left where it last went into solid glass, or where it set out
+  for (var i = 0; i < 12; i++) {
     let h = closest(o, to, left, false);
     if (h.tri == NONE) { return through; }
     if (kind_of(h.tri) != GLASS) { return vec3f(0.0); }
     let n = square_to(h);
     let m = mat_of(h.tri);
-    through *= pane(mats[m].xyz) * (1.0 - mirrored(abs(dot(n, to))));
+    // solid glass bends light, but it's let straight on here, dimmed as it would be: where it gathers isn't found
+    let solid = mats[m + 3u].x > 0.0;
+    let out_at = left - h.t;
+    if (solid) {
+      through *= 1.0 - fresnel(abs(dot(n, to)), 1.0 / mats[m + 3u].x);
+      if (dot(n, to) > 0.0) { through *= dyed(mats[m].xyz, into - out_at); }
+      into = out_at;
+    } else {
+      through *= pane(mats[m].xyz) * (1.0 - mirrored(abs(dot(n, to))));
+    }
     // through ripples, light is gathered into some places and spread from others: caustics, as strong as the water says
     let ripple = mats[m + 3u].z;
     let caustics = mats[m + 3u].w;
     if (ripple > 0.0 && caustics > 0.0) {
       through *= max(mix(1.0, gathered((o + to * h.t).xy, ripple, far - left + h.t), caustics), 0.0);
     }
-    o += to * (h.t + 1e-3);
-    left -= h.t + 1e-3;
+    let on = select(1e-3, 2e-4, solid);
+    o += to * (h.t + on);
+    left -= h.t + on;
   }
   return through;
 }
@@ -684,6 +707,19 @@ fn ripple_slope(xy: vec2f, choppy: f32, time: f32) -> vec2f {
   return grad * choppy * 0.10;
 }
 
+/// A direction of the little mirrors a rough surface is made of, about `n`.
+fn facet(n: vec3f, rough: f32) -> vec3f {
+  let a = max(rough * rough, 0.002);
+  let u = rnd();
+  let turn = TAU * rnd();
+  let th = atan(a * sqrt(u / max(1.0 - u, 1e-6)));
+  let f = basis(n);
+  return normalize(f.t * (sin(th) * cos(turn)) + f.b * (sin(th) * sin(turn)) + n * cos(th));
+}
+
+/// Glass rougher than this is frosted.
+const FROST: f32 = 0.15;
+
 fn trace(o0: vec3f, d0: vec3f) -> Path {
   var o = o0;
   var d = d0;
@@ -693,7 +729,10 @@ fn trace(o0: vec3f, d0: vec3f) -> Path {
   var sees_lights = true; // false: the sun and the lamps were asked for directly, so finding one by luck doesn't count
   var first = true; // nothing but glass so far: the denoiser is told what is behind a window, not the pane
   var bounce = 0u;
-  for (var step = 0u; step < P.size.z + 8u && bounce < P.size.z; step++) {
+  var bends = 0.0;          // in solid glass: how much slower light is there (0: it isn't in any)
+  var dye = vec3f(1.0);
+  var steps = P.size.z + 8u; // (each surface of solid glass gives one more, up to a point)
+  for (var step = 0u; step < steps && bounce < P.size.z; step++) {
     let hit = closest(o, d, FAR, false);
     var s: Surf;
     let own = bare(o, d, hit.t);
@@ -751,7 +790,69 @@ fn trace(o0: vec3f, d0: vec3f) -> Path {
       break;
     }
     let p = o + d * t;
+    if (bends > 0.0) { beta *= dyed(dye, t); }
     if (s.kind == GLASS) {
+      let frosted = s.rough > FROST && s.ripple == 0.0;
+      if (frosted) {
+        if (step == 0u) { out.normal = s.n; out.albedo = vec3f(1.0); out.far = t; }
+        first = false;
+        // the sun or a lamp behind it, spread out: too small to be met by luck
+        let lamp_too = P.lamps.x > 0u;
+        let sun_too = P.env.x <= 0.0;
+        if (sees_lights && bends == 0.0 && (lamp_too || sun_too)) {
+          var l = Lit(P.sun.xyz, FAR, P.sun_e.xyz);
+          if (lamp_too && (!sun_too || rnd() < 0.5)) { l = lamp(which_lamp(), p); }
+          let c = -dot(s.n, l.to);
+          if (c > 0.0 && l.far > 0.0) {
+            let a2 = pow(s.rough, 4.0);
+            let h = normalize(l.to + 2.0 * c * s.n - d);
+            let nh = max(dot(s.n, h), 0.0);
+            let k = nh * nh * (a2 - 1.0) + 1.0;
+            let spread = a2 * nh / max(PI * k * k * 4.0 * max(-dot(h, d), 1e-3), 1e-12);
+            let light = l.light * (spread * select(1.0, 2.0, lamp_too && sun_too));
+            // (from this side of it: the glass itself takes its part)
+            out.light += capped(beta * light * visible(p + s.n * 1e-3, l.to, l.far));
+          }
+        }
+        sees_lights = false;
+      }
+      if (s.sheen > 0.0) {
+        // solid: into it, or out of it
+        steps = min(steps + 1u, P.size.z + 32u);
+        let leaving = bends > 0.0;
+        let eta = select(1.0 / s.sheen, bends, leaving);
+        var n = select(s.n, s.ns, dot(s.ns, d) < -1e-3);
+        if (frosted) {
+          let m = facet(n, s.rough);
+          if (dot(m, d) < -1e-3) { n = m; }
+        }
+        let f = fresnel(-dot(n, d), eta);
+        var on = reflect(d, n);
+        var through = false;
+        if (rnd() >= f) {
+          on = normalize(refract(d, n, eta));
+          through = true;
+        } else if (!leaving) {
+          bounce_pdf = 0.0;
+        }
+        // (a smooth curve is drawn on flat pieces: it mustn't end up on the wrong side of one)
+        let past = dot(on, s.n);
+        if (through && past >= 0.0) { on = normalize(on - s.n * (past + 1e-3)); }
+        if (!through && past <= 0.0) { on = normalize(on - s.n * (past - 1e-3)); }
+        if (step == 0u && !through) {
+          first = false;
+          out.normal = s.n;
+          out.albedo = vec3f(1.0);
+          out.far = t;
+        }
+        if (through) {
+          bends = select(s.sheen, 0.0, leaving);
+          dye = s.albedo;
+        }
+        d = on;
+        o = p + d * 2e-4;
+        continue;
+      }
       // water: tilt the surface by its ripples (which drift with the time), so the reflections dance
       if (s.ripple > 0.0) {
         let slope = ripple_slope(p.xy, s.ripple, P.air.z);
@@ -765,7 +866,14 @@ fn trace(o0: vec3f, d0: vec3f) -> Path {
         bounce_pdf = 0.0;
         first = false;
         if (step == 0u) { out.normal = s.n; out.albedo = vec3f(1.0); out.far = t; }
-      } else { beta *= pane(s.albedo); }
+      } else {
+        beta *= pane(s.albedo);
+        if (frosted) {
+          // it's spread as a rough mirror would, but on the other side
+          let r = reflect(d, facet(s.n, s.rough));
+          if (dot(r, s.n) > 0.0) { d = r - 2.0 * dot(r, s.n) * s.n; }
+        }
+      }
       if (step == 0u && max(s.albedo.x, max(s.albedo.y, s.albedo.z)) < 0.1) {
         // dark glass is seen for itself more than for what's behind it
         out.normal = s.n;

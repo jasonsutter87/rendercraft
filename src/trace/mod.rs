@@ -47,6 +47,8 @@ pub struct Mat {
     pub through: f32,
     /// the pale rim of cloth seen edge on
     pub sheen: f32,
+    /// glass that light bends in, and whose colour deepens with how thick it is; else it's a pane
+    pub solid: bool,
     /// water (a glass surface): how choppy its ripples are, 0 for none
     pub ripple: f32,
     /// how strongly its ripples gather light into bright lines on what's under them: 1 as real water, 0 not at all
@@ -63,7 +65,7 @@ pub struct Mat {
 
 impl Default for Mat {
     fn default() -> Self {
-        Mat { kind: Kind::Solid, color: Vec3::splat(0.8), rough: 0.6, metal: 0.0, glow: 0.0, through: 0.0, sheen: 0.0, ripple: 0.0, caustics: 1.0, picture: None, rough_map: None, metal_map: None, normal_map: None, bumps: 1.0, fixture: None }
+        Mat { kind: Kind::Solid, color: Vec3::splat(0.8), rough: 0.6, metal: 0.0, glow: 0.0, through: 0.0, sheen: 0.0, solid: false, ripple: 0.0, caustics: 1.0, picture: None, rough_map: None, metal_map: None, normal_map: None, bumps: 1.0, fixture: None }
     }
 }
 

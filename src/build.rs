@@ -100,6 +100,10 @@ fn own_picture(out: &mut Mat, name: &str, m: &Material, depth: f32, pics: &mut P
     }
 }
 
+/// How rough glass is that one sees clearly through, and frosted glass at the least.
+const CLEAR: f32 = 0.1;
+const FROSTED: f32 = 0.45;
+
 fn mat(s: &model::Surface, kind: surfaces::Kind, thin: bool, floor: bool, from: &model::Scene, pics: &mut Pictures) -> (Mat, Option<Lay>) {
     let name = s.material.as_deref().unwrap_or_default();
     let m = from.materials.get(name);
@@ -133,6 +137,10 @@ fn mat(s: &model::Surface, kind: surfaces::Kind, thin: bool, floor: bool, from: 
     // what the file says of it wins
     out.rough = m.and_then(|m| m.roughness).unwrap_or(out.rough);
     out.metal = m.and_then(|m| m.metalness).unwrap_or(out.metal);
+    if out.kind == Kind::Glass {
+        // (many files call every material rough, clear glass too: only its name says that it's frosted)
+        out.rough = if surfaces::words(name).iter().any(|w| ["frosted", "etched", "sandblasted", "satin", "opal"].contains(&w.as_str())) { out.rough.clamp(FROSTED, 1.0) } else { out.rough.min(CLEAR) };
+    }
     let Some(g) = look.grain.filter(|_| own.is_none()) else { return (out, None) };
     out.picture = pics.make(format!("grain {}", g.name), |_| g.load());
     if out.picture.is_some() {
@@ -442,15 +450,16 @@ fn add_ground(lo: DVec3, hi: DVec3, pics: &mut Pictures, mats: &mut Vec<Mat>, pa
 }
 
 pub fn scene(from: &model::Scene) -> Scene {
-    scene_with(from, true)
+    scene_with(from, true, 1.0)
 }
 
 /// The same, without the ground under it: for a prop that is put into other scenes (see `shapes`).
-pub fn scene_without_ground(from: &model::Scene) -> Scene {
-    scene_with(from, false)
+/// `scale`: how many metres one of its numbers is.
+pub fn scene_without_ground(from: &model::Scene, scale: f32) -> Scene {
+    scene_with(from, false, scale)
 }
 
-fn scene_with(from: &model::Scene, ground: bool) -> Scene {
+fn scene_with(from: &model::Scene, ground: bool, scale: f32) -> Scene {
     let mut pics = Pictures::default();
     let mut mats = Vec::new();
     let mut paint: Vec<Option<String>> = Vec::new();
@@ -505,6 +514,17 @@ fn scene_with(from: &model::Scene, ground: bool) -> Scene {
     let (lo, hi) = span(from.surfaces.iter().flat_map(|s| &s.outer));
     if lo.is_finite() && ground {
         add_ground(lo, hi, &mut pics, &mut mats, &mut paint, &mut out);
+    }
+    let glass: Vec<usize> = (0..out.tris.len()).filter(|i| mats[out.tris[*i].mat as usize].kind == Kind::Glass).collect();
+    let mut thick: HashMap<u32, u32> = HashMap::new();
+    for i in crate::solid::find(&mut out.tris, &mut out.corners, &glass, 1.0 / scale.max(1e-9)) {
+        // (the same material may be on a window too, which stays as it is)
+        let m = out.tris[i].mat;
+        out.tris[i].mat = *thick.entry(m).or_insert_with(|| {
+            mats.push(Mat { solid: true, ..mats[m as usize].clone() });
+            paint.push(paint[m as usize].clone());
+            mats.len() as u32 - 1
+        });
     }
     let (mut lamps, mut lamp_of): (Vec<Lamp>, Vec<u32>) = bulbs(from, &parts, &mouths).into_iter().unzip();
     for t in &out.tris {
