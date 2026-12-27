@@ -2,6 +2,26 @@
 
 ## 0.3.3
 
+### A new window
+
+- The picture fills the window, and everything else floats over it.
+- **The library is a strip along the bottom.** It stays open while you work, with search, kinds and a picture of each thing. **In the scene** beside it lists what you've added.
+- **Settings are on the right** (or the left, or in a window of their own), in parts that fold and stay folded: **Camera**, **Daylight**, **Look**, **File** and **Live picture**.
+- Hide what you don't need: **L** for the library, **S** for the settings, **H** for both. **R** goes from one view to the next, and **/** searches the library.
+- **Put down several**: pick something in the library, then click as many places as you like. **Done** or Esc stops. You see each thing under the pointer before it's placed, and each is one step to undo.
+- **Drag from the library** into the picture to place one.
+- **Click anything in the picture to change it**, whichever page is open: a wall shows its material, a lamp its brightness, a tree its size. Click the sky, or press Esc, for the picture's own settings.
+- **Turn and resize in the picture**: a prop that's picked has a handle on its ring to turn it, and one at its corner to make it bigger or smaller. Hold Shift for even steps. Its settings come first on the **Props** page.
+- **Delete** or **Backspace** takes away what's picked in the scene.
+- **Undo**, **Redo**, **Picture | Video** and **Save** are at the top. How saving goes shows in a corner of the picture.
+- **Video** has its settings in one place: camera moves, timing, sunrise to night, breeze and the file. The strip is the timeline, one click from the library.
+- **Open a model** and the example room are in the **File** menu.
+
+### Watercolor
+
+- **Realistic | Watercolor | Sketch** at the top left of the picture. **Watercolor** is the rendered picture as if it were painted: flat washes of color, and dark lines round the model.
+- Pictures, panoramas and videos are saved in it too. In commands it's `watercolor: true`, and on the command line `--watercolor`.
+
 ### New
 - Windows: an installer beside the `.zip`. It asks for no administrator, puts RenderCraft in the Start menu, and it can be removed again under Settings › Apps. Your lights and settings stay. The copy it installs updates itself like the one from the `.zip`.
 - Linux: a `.deb` (Ubuntu, Debian, Mint) and an `.rpm` (Fedora, openSUSE) beside the `.tar.gz` and the AppImage. RenderCraft doesn't write over a copy that came as a package: it tells you when there's a new version, and how to put it in.
@@ -12,7 +32,7 @@
 - **Cover a surface**, on the **Props** page: pick a lawn, a meadow, groundcover or a forest floor, and click a surface of the model. It's covered to its edges, whatever its outline, and up and down slopes, but not under floors or anything else less than 2.5 m overhead. Set how thick and how tall it grows, or arrange it another way. In the commands, `cover`. Lawns you had stay as they are. (#85)
 - **Pines and hedges**, on the **Props** page: an old pine with a bare trunk, a young one, and a clipped hedge. **Plant along a path**: click the places a row goes past, and choose what's in it, how far apart, how uneven, and how much the plants differ in turn and size. Each stands on the ground under it, and a hedge follows a slope from end to end. In the commands, `rows`. (#86)
 - **Hills and mountains** round the model, on the **Props** page: a hill, a ridge, a mountain, a volcano or a crater, or your own height map from a grayscale picture. Set the turn, width, height and how softly the edge meets the ground; the steep parts are rock, and the rest grass or bare earth. Props, rows of trees and planting stand on them, and go along when you change them. In the commands, `terrain`. (#87)
-- **A library** of everything you can put in a scene, with a picture of each: skies, plants, planting, terrain, people, furniture and materials. Open it with **Library** at the top of the window, or **View › Library…** (⌘L, or Ctrl+L). Type a few letters, press Enter or click one, then click in the picture where it goes. (#88)
+- **A library** of everything you can put in a scene, with a picture of each: skies, plants, planting, terrain, people, furniture and materials. It's the strip along the bottom of the window; **View › Library…** (⌘L, or Ctrl+L) goes to its search. Type a few letters, press Enter or click one, then click in the picture where it goes. (#88)
 - **A list of what's in the scene**, on the **Props** page: every prop, row, covered surface, lawn, hill and light you've added, with a search box. Pick one to set it, type its exact position, turn and size, hide it for now, duplicate it or remove it. (#89)
 - **Undo and redo**, in the new **Edit** menu, which says what will be undone (⌘Z and ⇧⌘Z, or Ctrl+Z and Ctrl+Shift+Z or Ctrl+Y). They cover everything you add or change: lights, props, planting, terrain, materials, decals, the sky, the look, saved views and the film. Dragging something, or pulling a slider, is one step, and moving the camera isn't a step. (#92)
 - **Scene files**: **File › Save scene as…** puts everything you added in RenderCraft in one `.rendercraft` file, with the pictures, height maps and skies it uses, and the model too if you like. **File › Open scene…** (or dropping it on the window) opens it, on this computer or another. If the model isn't in it or beside it, it asks where it is. The file doesn't say where anything was on your computer. In the commands, `save_scene`, and `open_model` opens one; on the command line, `rendercraft NAME.rendercraft -o picture.png`. (#93)

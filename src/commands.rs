@@ -396,6 +396,8 @@ struct LightArgs {
     backdrop: Option<String>,
     /// a saved picture has its passes saved beside it
     passes: bool,
+    /// as if it were painted
+    watercolor: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -717,6 +719,7 @@ fn setup_in(scene: &Scene, camera: &Camera, kept: Option<&Setup>, a: &LightArgs,
     let mut post = kept.map(|k| k.post.clone()).unwrap_or_default();
     post.backdrop = backdrop.unwrap_or(post.backdrop);
     post.passes = a.passes;
+    post.watercolor = a.watercolor.unwrap_or(post.watercolor);
     let of = |said: Option<f32>, kept: Option<f32>| said.or(kept).unwrap_or(0.0);
     Ok(Setup { sun: [at[0].rem_euclid(360.0), at[1].clamp(sun::NIGHT, 90.0)], brighter: of(a.brighter, kept.map(|k| k.brighter)).clamp(-8.0, 8.0), haze: of(a.haze, kept.map(|k| k.haze)).clamp(0.0, 100.0), lamps: a.lamps.unwrap_or(kept.is_none_or(|k| k.lamps)), dials, post, coats, sky, ..kept.cloned().unwrap_or_default() })
 }
@@ -1470,6 +1473,7 @@ pub fn catalog() -> Value {
         "sky_behind": number("how bright it is where the camera sees it, 0 to 4 (1 as it is)"),
         "brighter": number("the whole picture, in stops"),
         "passes": { "type": "boolean", "description": "with save_to: also save the picture's passes beside it, named after it: \"<name> passes.exr\" (the light before the film curve, high range, with A, Z depth, N.X/N.Y/N.Z normals, albedo and material and object ids) and \"<name> depth.png\", \"normal.png\", \"material id.png\", \"object id.png\"" },
+        "watercolor": { "type": "boolean", "description": "the picture (or film) as if it were painted: flat washes of color, and dark lines round the model" },
         "backdrop": { "type": "string", "description": "what's behind the model where the sky would be (pictures only): \"sky\" (as usual), \"clear\" (see-through; save as .png), a color \"#rrggbb\", or a picture's file" },
         "haze": number("0 to 100: smoke in the air, which shows beams"),
         "lamps": { "type": "boolean", "description": "false puts out every lamp" },

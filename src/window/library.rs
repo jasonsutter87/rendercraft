@@ -1,5 +1,5 @@
-//! The library (#88): everything that can be put in a scene, in one place, with a picture of each. Type a few letters, pick
-//! one, and click in the picture where it goes. The pictures are drawn by RenderCraft itself (see `draw_the_pictures`).
+//! The library (#88, #118): everything that can be put in a scene, in a strip along the bottom, with a picture of each. Type a
+//! few letters, pick one, and click in the picture where it goes. The strip stays there. The pictures are drawn by RenderCraft itself (see `draw_the_pictures`).
 
 use crate::cover::{Mix, MOST_COVERS};
 use crate::land::{Form, MOST_LANDS};
@@ -13,9 +13,10 @@ use eframe::egui::{self, RichText, TextureHandle, TextureOptions};
 use super::props::PropClick;
 use super::{App, Click};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(super) enum Kind {
     Skies,
+    #[default]
     Plants,
     Scatter,
     Terrain,
@@ -25,14 +26,14 @@ pub(super) enum Kind {
     Materials,
 }
 
-const KINDS: [Kind; 8] = [Kind::Skies, Kind::Plants, Kind::Scatter, Kind::Terrain, Kind::People, Kind::Furniture, Kind::Yours, Kind::Materials];
+const KINDS: [Kind; 8] = [Kind::Plants, Kind::Scatter, Kind::Terrain, Kind::People, Kind::Furniture, Kind::Materials, Kind::Skies, Kind::Yours];
 
 impl Kind {
     fn name(self) -> &'static str {
         match self {
             Kind::Skies => "Skies",
             Kind::Plants => "Plants",
-            Kind::Scatter => "Scatter",
+            Kind::Scatter => "Planting",
             Kind::Terrain => "Terrain",
             Kind::People => "People",
             Kind::Furniture => "Furniture",
@@ -46,7 +47,7 @@ impl Kind {
         match self {
             Kind::Skies => "sky hdri light weather",
             Kind::Plants => "plant garden green",
-            Kind::Scatter => "cover grass ground planting surface",
+            Kind::Scatter => "scatter cover grass ground surface",
             Kind::Terrain => "land landscape ground hills",
             Kind::People => "person figure human",
             Kind::Furniture => "",
@@ -118,7 +119,7 @@ const ACROSS: usize = 10;
 /// How big one is there, and how big it's shown.
 #[cfg(test)]
 const PIXELS: u32 = 160;
-const SIZE: f32 = 104.0;
+const SIZE: f32 = 82.0;
 
 /// Where the picture of a thing is in the whole.
 fn place(id: &str) -> Option<egui::Rect> {
@@ -130,99 +131,184 @@ fn place(id: &str) -> Option<egui::Rect> {
 
 #[derive(Default)]
 pub(super) struct Shelf {
-    pub(super) open: bool,
     find: String,
-    kind: Option<Kind>,
+    kind: Kind,
     pictures: Option<TextureHandle>,
-    /// it was just opened: one can type at once
+    /// the box to search is to have the keyboard
     fresh: bool,
-    /// for so many frames more, the keyboard goes to the picture: one that was just closed doesn't let go of it at once
+    /// for so many frames more, the keyboard goes to the picture: the box doesn't let go of it at once
     to_picture: u8,
+    /// something from here is being dragged into the picture
+    pub(super) carry: bool,
+    /// while a video is made: the strip shows this, and not the timeline
+    pub(super) in_film: bool,
 }
 
+/// With less room than this, what's in the scene is only on the Props page.
+const ROOM_FOR_LIST: f32 = 900.0;
+const LIST: f32 = 232.0;
+
 impl App {
+    /// Shows the library, ready to type in.
     pub(super) fn open_library(&mut self) {
-        (self.shelf.open, self.shelf.fresh, self.shelf.kind) = (true, true, None);
+        (self.desk.strip, self.shelf.in_film, self.shelf.fresh) = (true, true, true);
         self.shelf.find.clear();
     }
 
-    /// Over everything while it's open; Escape, a click outside or Close puts it away.
-    pub(super) fn library_window(&mut self, ctx: &egui::Context) {
-        if !self.shelf.open {
-            if self.shelf.to_picture > 0 {
-                self.shelf.to_picture -= 1;
-                ctx.memory_mut(|m| m.request_focus(super::stage::stage_id()));
-                ctx.request_repaint();
-            }
-            return;
+    /// Lets the keyboard go back to the picture once something was picked.
+    pub(super) fn shelf_keys(&mut self, ctx: &egui::Context) {
+        if self.shelf.to_picture > 0 {
+            self.shelf.to_picture -= 1;
+            ctx.memory_mut(|m| m.request_focus(super::stage::stage_id()));
+            ctx.request_repaint();
         }
+    }
+
+    /// Is this what the next click in the picture puts there?
+    fn armed(&self, w: &What) -> bool {
+        match (w, &self.prop_click) {
+            (What::Material(m), _) => self.mat_put.is_some_and(|p| p.name == m.name),
+            (What::Prop(id), PropClick::New(k)) => id == k,
+            (What::Cover(m), PropClick::Cover(n)) => m == n,
+            (What::Land(f), PropClick::Land(g)) => f == g,
+            _ => false,
+        }
+    }
+
+    /// The strip along the bottom: everything there is to put in the scene, and what's in it. It stays there.
+    pub(super) fn library(&mut self, ui: &mut egui::Ui) {
+        let all = ui.max_rect();
+        let list = all.width() > ROOM_FOR_LIST;
+        let shelf = if list { all.with_max_x(all.right() - LIST) } else { all };
+        ui.scope_builder(egui::UiBuilder::new().max_rect(shelf.shrink2(egui::vec2(12.0, 9.0))), |ui| {
+            ui.set_clip_rect(ui.clip_rect().intersect(shelf));
+            self.shelf_of(ui);
+        });
+        if list {
+            ui.painter().vline(shelf.right(), all.y_range(), egui::Stroke::new(1.0, colours(ui).border));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(all.with_min_x(shelf.right()).shrink2(egui::vec2(12.0, 9.0))), |ui| self.short_list(ui));
+        }
+    }
+
+    fn shelf_of(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
         let pictures = self.shelf.pictures.get_or_insert_with(|| {
             let i = image::load_from_memory(PICTURES).map(|i| i.to_rgb8()).unwrap_or_default();
             ctx.load_texture("library", egui::ColorImage::from_rgb([i.width() as usize, i.height() as usize], i.as_raw()), TextureOptions::LINEAR)
         }).clone();
-        let c = if ctx.global_style().visuals.dark_mode { style::DARK } else { style::LIGHT };
-        let frame = egui::Frame::new().fill(c.surface).stroke(egui::Stroke::new(1.0, c.border)).inner_margin(22.0).corner_radius(14.0);
-        let room = ctx.content_rect().size();
-        let (wide, high) = ((room.x - 90.0).clamp(300.0, 790.0), (room.y - 260.0).clamp(140.0, 520.0));
         let mut all = things();
         all.extend(yours());
-        let own: std::collections::HashMap<String, TextureHandle> = all.iter().filter(|t| t.kind == Kind::Yours).filter_map(|t| Some((t.id.clone(), self.own_picture(ctx, &t.id)?))).collect();
-        let (mut to, mut add) = (None, false);
-        let shown = egui::Modal::new(egui::Id::unique("the library")).frame(frame).show(ctx, |ui| {
-            ui.set_width(wide);
-            ui.label(RichText::new("Library").font(strong(22.0)));
-            ui.add_space(6.0);
-            let r = ui.add(egui::TextEdit::singleline(&mut self.shelf.find).desired_width(wide - 12.0).margin(egui::Margin::symmetric(8, 7)).hint_text("Search everything"));
+        let own: std::collections::HashMap<String, TextureHandle> = all.iter().filter(|t| t.kind == Kind::Yours).filter_map(|t| Some((t.id.clone(), self.own_picture(&ctx, &t.id)?))).collect();
+        let (mut to, mut add, mut drag) = (None, false, None);
+        let idle = !self.saving();
+        // (in a small window there's no room beside the kinds: the button is with one's own models)
+        let roomy = ui.available_width() > 640.0;
+        let own_button = |ui: &mut egui::Ui| style::says(button(ui, None, "Add your own…", false, None), "A model file, to place like the rest").clicked();
+        ui.horizontal(|ui| {
+            let r = ui.add(egui::TextEdit::singleline(&mut self.shelf.find).desired_width(if roomy { 150.0 } else { 104.0 }).margin(egui::Margin::symmetric(8, 8)).hint_text(if roomy { "Search the library" } else { "Search" }));
             ui.ctx().accesskit_node_builder(r.id, |n| n.set_label("Search the library"));
             style::focus(ui, &r);
             if std::mem::take(&mut self.shelf.fresh) {
                 r.request_focus();
             }
-            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                for (kind, name) in std::iter::once((None, "All")).chain(KINDS.map(|k| (Some(k), k.name()))) {
-                    if ui.selectable_label(self.shelf.kind == kind, name).clicked() {
-                        self.shelf.kind = kind;
-                    }
+            if r.lost_focus() && idle {
+                if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    // (Enter takes the first, as one sees it)
+                    to = found(&all, None, &self.shelf.find).first().filter(|_| !self.shelf.find.trim().is_empty()).map(|t| t.what.clone());
+                } else if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    self.shelf.find.clear();
+                    self.shelf.to_picture = 2;
                 }
-            });
-            ui.add_space(6.0);
-            let some = found(&all, self.shelf.kind, &self.shelf.find);
-            if enter {
-                // (Enter takes the first, as one sees it)
-                to = some.first().map(|t| t.what.clone());
             }
-            egui::ScrollArea::vertical().id_salt("library").min_scrolled_height(high).max_height(high).auto_shrink(false).show(ui, |ui| {
-                if some.is_empty() {
-                    hint(ui, if self.shelf.kind == Some(Kind::Yours) && self.shelf.find.is_empty() { "Nothing here yet. Add a model file: a chair, a car, a tree." } else { "Nothing here is called that." });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if style::sign(ui, style::Sign::Down, "Hide the library (L)").clicked() {
+                    self.desk.strip = false;
                 }
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
-                    for t in some {
-                        if tile(ui, t, &pictures, own.get(&t.id)).clicked() {
-                            to = Some(t.what.clone());
+                if roomy {
+                    add = ui.add_enabled_ui(idle, own_button).inner;
+                }
+                // (what's left is for the kinds; in a small window they slide)
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.style_mut().always_scroll_the_only_direction = true;
+                    egui::ScrollArea::horizontal().id_salt("kinds").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        for k in KINDS {
+                            let r = ui.selectable_label(self.shelf.find.trim().is_empty() && self.shelf.kind == k, k.name());
+                            style::focus(ui, &r);
+                            if r.gained_focus() {
+                                r.scroll_to_me(None);
+                            }
+                            if r.clicked() {
+                                self.shelf.kind = k;
+                                self.shelf.find.clear();
+                            }
                         }
-                    }
+                    }));
                 });
             });
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                let close = button(ui, None, "Close", false, None).clicked();
-                add = style::says(button(ui, None, "Add your own…", false, None), "A model file, to place like the rest").clicked();
-                hint(ui, "Pick one, then click in the picture where it goes. Skies are by Poly Haven (CC0), and are fetched the first time.");
-                close
-            }).inner
         });
+        // (what's typed is looked for among all of it)
+        let some = found(&all, Some(self.shelf.kind).filter(|_| self.shelf.find.trim().is_empty()), &self.shelf.find);
+        if some.is_empty() {
+            hint(ui, if self.shelf.find.trim().is_empty() { "Nothing here yet. Add a model file: a chair, a car, a tree." } else { "Nothing in the library is called that." });
+        }
+        ui.style_mut().always_scroll_the_only_direction = true;
+        egui::ScrollArea::horizontal().id_salt(("library", self.shelf.kind.name())).auto_shrink(false).show(ui, |ui| ui.add_enabled_ui(idle, |ui| ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            if !roomy && self.shelf.kind == Kind::Yours {
+                add |= own_button(ui);
+            }
+            for t in some {
+                let r = tile(ui, t, &pictures, own.get(&t.id), self.armed(&t.what));
+                if r.clicked() {
+                    to = Some(t.what.clone());
+                }
+                if r.drag_started() && !matches!(t.what, What::Sky(_) | What::Row(_)) {
+                    drag = Some(t.what.clone());
+                }
+            }
+        })));
+        if let Some(what) = drag {
+            self.take_up(what, &ctx);
+            self.shelf.carry = self.armed_for_click();
+        }
         if add {
-            (self.shelf.open, self.tab) = (false, 3);
+            self.tab = 3;
             self.pick_own();
         } else if let Some(what) = to {
-            self.shelf.open = false;
-            self.take_up(what, ctx);
-        } else if shown.inner || shown.should_close() {
-            self.shelf.open = false;
+            if self.armed(&what) {
+                // (pressed again: never mind)
+                (self.prop_click, self.mat_put) = (PropClick::Pick, None);
+            } else {
+                self.take_up(what, &ctx);
+            }
         }
+    }
+
+    /// What's in the scene, to pick one of. (All that can be done with it is on the Props page.)
+    fn short_list(&mut self, ui: &mut egui::Ui) {
+        let all = self.all_held();
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("In the scene").font(strong(14.0)));
+            hint(ui, &all.len().to_string());
+        });
+        if all.is_empty() {
+            hint(ui, "What you add is listed here.");
+        }
+        egui::ScrollArea::vertical().id_salt("short list").auto_shrink(false).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for (h, name) in all {
+                let r = ui.add(egui::Button::selectable(self.prop == Some(h), (name, egui::Atom::grow())).truncate().min_size(egui::vec2(ui.available_width(), 30.0)));
+                style::focus(ui, &r);
+                if r.clicked() {
+                    (self.prop, self.prop_click) = (if self.prop == Some(h) { None } else { Some(h) }, PropClick::Pick);
+                    // (its settings are what one wants to see)
+                    if self.prop.is_some() {
+                        (self.tab, self.desk.side) = (3, true);
+                    }
+                }
+            }
+        });
     }
 
     /// Goes to the page of what was picked, ready for the click that puts it in the picture. (A sky needs none.)
@@ -262,10 +348,10 @@ impl App {
 }
 
 /// One of them: its picture, and its name under it.
-fn tile(ui: &mut egui::Ui, t: &Thing, pictures: &TextureHandle, own: Option<&TextureHandle>) -> egui::Response {
+fn tile(ui: &mut egui::Ui, t: &Thing, pictures: &TextureHandle, own: Option<&TextureHandle>, armed: bool) -> egui::Response {
     let c = colours(ui);
-    let (rect, r) = ui.allocate_exact_size(egui::vec2(SIZE, SIZE + 22.0), egui::Sense::click());
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &t.name));
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(SIZE, SIZE + 22.0), egui::Sense::click_and_drag());
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), armed, &t.name));
     if ui.is_rect_visible(rect) {
         let square = egui::Rect::from_min_size(rect.min, egui::Vec2::splat(SIZE));
         if let Some(p) = own {
@@ -273,8 +359,8 @@ fn tile(ui: &mut egui::Ui, t: &Thing, pictures: &TextureHandle, own: Option<&Tex
         } else if let Some(uv) = place(&t.id) {
             egui::Image::new((pictures.id(), square.size())).uv(uv).corner_radius(8.0).paint_at(ui, square);
         }
-        if r.hovered() || r.has_focus() {
-            ui.painter().rect_stroke(square, 8.0, egui::Stroke::new(2.5, c.brand), egui::StrokeKind::Inside);
+        if armed || r.hovered() || r.has_focus() {
+            ui.painter().rect_stroke(square, 8.0, egui::Stroke::new(if armed { 4.0 } else { 2.0 }, c.brand), egui::StrokeKind::Inside);
         }
         let mut words = egui::text::LayoutJob::simple_singleline(t.name.clone(), egui::FontId::proportional(12.5), ui.visuals().text_color());
         words.wrap = egui::text::TextWrapping::truncate_at_width(SIZE);

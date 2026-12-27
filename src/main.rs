@@ -45,6 +45,7 @@ mod views;
 mod video;
 mod walk;
 mod walkthrough;
+mod watercolor;
 mod weather;
 mod window;
 
@@ -108,6 +109,7 @@ rendercraft NAME.rendercraft        the same for a scene that was saved in the w
   --passes              also save the picture's passes beside it: an OpenEXR of the light before the film
                         curve with depth (Z), normals, color and material and object ids; and pictures of
                         the depth, the normals and the ids
+  --watercolor          as if it were painted: flat washes of color, and dark lines round the model
   --backdrop clear      what's behind the model where the sky would be: clear (see-through, a .png),
                         a color like '#ffffff', or a picture's file (the sky still lights it)
   --move NAME           makes a film instead (-o film.mp4 or .gif): pan-left, pan-right, tilt-up, tilt-down,
@@ -134,6 +136,7 @@ struct Args {
     fov: Option<f32>,
     backdrop: look::Backdrop,
     passes: bool,
+    watercolor: bool,
     shape: Option<trace::Shape>,
     cut_above: Option<f32>,
     size: [u32; 2],
@@ -171,7 +174,7 @@ fn numbers<T: std::str::FromStr + Copy + Default, const N: usize>(flag: &str, te
 }
 
 fn args() -> Result<Args> {
-    let mut a = Args { model: PathBuf::new(), out: None, view: None, views: vec![], walkthrough: false, stand: vec![], pano_height: walk::USUAL_HEIGHT, eye: None, target: None, fov: None, backdrop: Default::default(), passes: false, shape: None, cut_above: None, size: studio::DEFAULT_SIZE, print: None, landscape: None, dpi: None, samples: 32, sun: None, date: None, time: None, sky: None, sky_turn: 0.0, exposure: 1.0, how: None, day: false, seconds: 5.0, ease: 1.0, fps: film::FRAME_RATES[0], dark: false, bare: false, window: false, follow: false, replace: false, codec: codec::Codec::H264 };
+    let mut a = Args { model: PathBuf::new(), out: None, view: None, views: vec![], walkthrough: false, stand: vec![], pano_height: walk::USUAL_HEIGHT, eye: None, target: None, fov: None, backdrop: Default::default(), passes: false, watercolor: false, shape: None, cut_above: None, size: studio::DEFAULT_SIZE, print: None, landscape: None, dpi: None, samples: 32, sun: None, date: None, time: None, sky: None, sky_turn: 0.0, exposure: 1.0, how: None, day: false, seconds: 5.0, ease: 1.0, fps: film::FRAME_RATES[0], dark: false, bare: false, window: false, follow: false, replace: false, codec: codec::Codec::H264 };
     let mut given = std::env::args().skip(1);
     while let Some(arg) = given.next() {
         let mut value = || given.next().with_context(|| format!("{arg} needs a value"));
@@ -224,6 +227,7 @@ fn args() -> Result<Args> {
             "--follow" => a.follow = true,
             "--replace" => a.replace = true,
             "--passes" => a.passes = true,
+            "--watercolor" => a.watercolor = true,
             "--cut-above" => a.cut_above = Some(numbers::<_, 1>(&arg, &value()?)?[0]),
             "-h" | "--help" => bail!("{HELP}"),
             _ if arg.starts_with('-') => bail!("there is no {arg}\n\n{HELP}"),
@@ -297,7 +301,7 @@ fn still(card: &Card, stage: &Stage, a: &Args, camera: &trace::Camera, [directio
     let by = studio::meter(card, up, camera, &light, a.size)?;
     let mut job = card.start(up, camera, &light, &studio::shot(a.size, by.exposure))?;
     job.add(a.samples.max(1))?;
-    let (sums, post) = (job.sums()?, look::Post { backdrop: a.backdrop.clone(), passes: a.passes, ..Default::default() });
+    let (sums, post) = (job.sums()?, look::Post { backdrop: a.backdrop.clone(), passes: a.passes, watercolor: a.watercolor, ..Default::default() });
     let scene = stage.seen(camera, !a.bare).0;
     studio::keep(&sums, a.exposure, light.dark, None, &post, &studio::develop(&sums, a.exposure, light.dark, None, &post), out, (a.replace, a.replace), (scene, &Default::default(), camera), a.dpi)?;
     println!("{} in {:.0} s", out.display(), t.elapsed().as_secs_f32());
@@ -344,7 +348,7 @@ fn walk_through(mut a: Args) -> Result<()> {
     let places = walkthrough::choose(&stage.views, &views::load(&a.model), &a.views, &stands)?;
     let first = places.first().map(|p| p.1.clone()).context("a walkthrough needs places")?;
     let [direction, height] = sun_for(&a, stage.seen(&first, !a.bare).0, &first);
-    let setup = setup::Setup { sun: [direction, height], brighter: a.exposure.log2(), lamps: !a.dark, sky: a.sky.clone(), ..Default::default() };
+    let setup = setup::Setup { sun: [direction, height], brighter: a.exposure.log2(), lamps: !a.dark, sky: a.sky.clone(), post: look::Post { watercolor: a.watercolor, ..Default::default() }, ..Default::default() };
     let walk = walkthrough::Walk { name: a.model.file_stem().unwrap_or_default().to_string_lossy().into_owned(), places, setup, ceiling: !a.bare, height: a.pano_height, samples: a.samples.max(1), to: out, replace: a.replace };
     walk.check()?;
     println!("{} places: {}", walk.places.len(), walk.places.iter().map(|p| p.0.as_str()).collect::<Vec<_>>().join(", "));
@@ -390,6 +394,7 @@ fn draw_scene(mut a: Args) -> Result<()> {
     setup.lamps &= !a.dark;
     setup.brighter += a.exposure.log2();
     setup.post.passes = a.passes;
+    setup.post.watercolor |= a.watercolor;
     if !a.backdrop.is_sky() {
         setup.post.backdrop = a.backdrop.clone();
     }
@@ -450,7 +455,7 @@ fn draw(mut a: Args) -> Result<()> {
     let scene = stage.seen(&camera, !a.bare).0;
     let [direction, height] = sun_for(&a, scene, &camera);
     if filmed {
-        let setup = setup::Setup { sun: [direction, height], brighter: a.exposure.log2(), lamps: !a.dark, sky: a.sky.clone(), ..Default::default() };
+        let setup = setup::Setup { sun: [direction, height], brighter: a.exposure.log2(), lamps: !a.dark, sky: a.sky.clone(), post: look::Post { watercolor: a.watercolor, ..Default::default() }, ..Default::default() };
         let mut film = film::Film { length: a.seconds.clamp(film::SHORTEST, film::LONGEST), ease: a.ease, fps: a.fps, ..Default::default() };
         if let Some(how) = a.how {
             film.go(camera.clone(), how, |p, d| scene.bvh.hit(p, d).map_or(f32::MAX, |h| h.0));

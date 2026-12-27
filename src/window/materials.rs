@@ -100,7 +100,7 @@ impl App {
             return;
         }
         let at = |p: egui::Pos2| self.seen().and_then(|s| { let (from, d) = lens.ray_from(p); s.material_at(from, d) }.map(str::to_string));
-        if let Some(p) = r.hover_pos().filter(|_| !r.dragged()) {
+        if let Some(p) = self.over(r).filter(|_| !r.dragged()) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             // the name of what's under the pointer, in a little tag above it
             let name = at(p).and_then(|id| self.paint_label(&id)).map(|n| self.mat_put.map_or(n.clone(), |m| format!("{} on {n}", m.name)));
@@ -111,8 +111,8 @@ impl App {
                 ui.painter().galley(tag.min + egui::vec2(8.0, 4.0), words, Color32::WHITE);
             }
         }
-        if r.clicked() {
-            if let Some(id) = at(r.interact_pointer_pos().unwrap_or(space.center())) {
+        if let Some(p) = self.clicked(r, space) {
+            if let Some(id) = at(p) {
                 if let Some(m) = self.mat_put.take() {
                     self.put_ready(&id, m);
                 }

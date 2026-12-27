@@ -14,7 +14,7 @@ It's one app, and you don't need SketchCraft, SketchUp or Blender to use it. It 
 
 ## What you can do with it
 
-![The RenderCraft window, with the living room and the controls for time of day, brightness and picture size](docs/window.png)
+![The RenderCraft window: a living room, with the library along the bottom and the settings on the right](docs/window.png)
 
 **Find the best view.** Drag to look around and scroll to walk. While you move you see a quick sketch, and when you stop, the real picture comes in.
 
@@ -28,11 +28,15 @@ It's one app, and you don't need SketchCraft, SketchUp or Blender to use it. It 
 
 **Bring it to life.** Put people, trees, plants and furniture beside your model, and grass around it. In a film, people can walk and plants move in the breeze.
 
+**Set the scene.** Bring in things from the library with a click or a drag, then turn, size and move them right in the picture. Cover the ground with a meadow, raise a mountain behind the house, or choose a photographed sky.
+
+**Have it painted.** One click turns the picture into a watercolor.
+
 **Make a film.** Glide through the room, or watch a whole day go by, from sunrise to night. Save it as an MP4 or a GIF.
 
 **Let people walk through it.** Save a web page of 360° pictures that they can look around in and step between, on a computer, a phone or in a headset's browser.
 
-**Work the way you like.** Use it light or dark, put the panels on either side or on another screen, and make everything bigger or smaller. You can also use it from the keyboard, and it's built to work with screen readers.
+**Work the way you like.** The picture fills the window. Hide the library and the settings when you don't need them, put the settings on either side or on another screen, use it light or dark, and make everything bigger or smaller. You can also use it from the keyboard, and it's built to work with screen readers.
 
 ## Get it
 

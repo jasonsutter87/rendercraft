@@ -1,18 +1,17 @@
 //! The page of props: people, plants, furniture and grass, to put in the picture beside the model. Pick one here, click where
 //! it goes, and drag it about in the picture after that.
 
-use crate::cover::{Cover, Mix, MOST_COVERS};
+use crate::cover::{Cover, Mix};
 use crate::land::{self, Form, Land, HEIGHTS, MOST_LANDS, WIDTHS};
 use crate::props::{Lawn, Prop, MOST_LAWNS, MOST_PROPS, MOST_STEPS, PACES, SIZES};
-use crate::rows::{self, Row, ASIDE, MOST_PLACES, MOST_ROWS, SPACINGS};
-use crate::shapes::{self, Group};
+use crate::rows::{self, Row, ASIDE, MOST_PLACES, SPACINGS};
+use crate::shapes;
 use crate::style::{self, button, hint, strong, WIDE};
 use crate::trace::placed::{self, Copy};
 use crate::trace::Scene;
 use eframe::egui::{self, RichText, Stroke};
 use glam::Vec3;
 use super::lens::Lens;
-use super::stage::stage_id;
 use super::widgets::slider;
 use super::scene_list::Held;
 use super::App;
@@ -36,8 +35,11 @@ pub(super) enum PropClick {
     Land(Form),
     /// moves this hill there
     MoveLand(usize),
-    /// this one is being dragged
-    Drag(usize),
+    /// this one is being dragged; how far from the pointer its foot is
+    Drag(usize, [f32; 2]),
+    /// it's being turned by its handle, or sized: how big it was, and how far from its foot it was taken hold of
+    Turn(usize),
+    Size(usize, [f32; 2]),
 }
 
 /// How far grass goes past the model when it's first put round it (metres).
@@ -57,7 +59,7 @@ pub(super) fn standing(s: &Scene, lands: &[Copy], o: Vec3, d: Vec3) -> Option<Ve
 }
 
 /// What a ray meets first, of the model and the hills, and which way that faces.
-fn meets(s: &Scene, lands: &[Copy], o: Vec3, d: Vec3) -> Option<(Vec3, Vec3)> {
+pub(super) fn meets(s: &Scene, lands: &[Copy], o: Vec3, d: Vec3) -> Option<(Vec3, Vec3)> {
     let model = super::placing::surface(s, o, d);
     match placed::hit(lands, o, d) {
         Some((t, n, ..)) if model.is_none_or(|m| t < m.0.distance(o)) => Some((o + d * t, n)),
@@ -90,7 +92,8 @@ impl App {
     /// and not with looking round.
     pub(super) fn handle_props(&mut self, ui: &egui::Ui, r: &egui::Response, space: egui::Rect) -> bool {
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            (self.prop_click, self.prop) = (PropClick::Pick, None);
+            // (what was put down last stays picked)
+            self.prop_click = PropClick::Pick;
         }
         let lens = Lens::of(&self.camera, space, self.taller(space));
         let at = r.interact_pointer_pos().or(r.hover_pos());
@@ -98,20 +101,50 @@ impl App {
         match self.prop_click.clone() {
             PropClick::Cover(mix) => {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
-                if r.clicked() {
-                    self.cover(&lens, r.interact_pointer_pos().unwrap_or(space.center()), mix);
+                let p = self.clicked(r, space);
+                if let Some(p) = p {
+                    self.cover(&lens, p, mix);
                 }
-                r.clicked()
+                p.is_some()
             }
             PropClick::New(_) | PropClick::Move(_) | PropClick::Walk(_) | PropClick::Path(_) | PropClick::Land(_) | PropClick::MoveLand(_) => {
-                if let Some(p) = r.hover_pos() {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
-                    if let Some(q) = to(self, p).and_then(|w| lens.shows(w)) {
+                // what it will look like there (from the keyboard: in the middle)
+                let over = self.over(r).filter(|_| !r.dragged()).or(r.has_focus().then(|| space.center()));
+                if let Some((p, w)) = over.and_then(|p| Some((p, to(self, p)?))) {
+                    if self.over(r).is_some() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+                    }
+                    match &self.prop_click {
+                        PropClick::New(kind) => self.ghost(ui, &lens, &self.new_prop(kind, w)),
+                        PropClick::Move(i) => {
+                            if let Some(one) = self.coats.props.set.get(*i) {
+                                self.ghost(ui, &lens, &Prop { at: w, ..one.clone() });
+                            }
+                        }
+                        PropClick::Land(_) | PropClick::MoveLand(_) => {
+                            // (on the ground, as it will be; how far it goes)
+                            let (o, d) = lens.ray_from(p);
+                            let wide = match &self.prop_click {
+                                PropClick::Land(form) => Land::new(form.clone(), w).wide,
+                                PropClick::MoveLand(i) => self.coats.props.lands.get(*i).map_or(0.0, |l| l.wide),
+                                _ => 0.0,
+                            };
+                            if let Some(w) = self.seen().and_then(|s| standing(s, &[], o, d)) {
+                                let ring: Vec<_> = (0..=48).map(|i| lens.shows(w + crate::sun::toward(i as f32 * 7.5, 0.0) * wide * 0.5)).collect();
+                                for side in ring.windows(2) {
+                                    if let [Some(a), Some(b)] = side {
+                                        ui.painter().line_segment([*a, *b], Stroke::new(2.0, style::SUN));
+                                    }
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                    if let Some(q) = lens.shows(w) {
                         ui.painter().circle_stroke(q, 9.0, Stroke::new(2.0, style::SUN));
                     }
                 }
-                if r.clicked() {
-                    let p = r.interact_pointer_pos().unwrap_or(space.center());
+                if let Some(p) = self.clicked(r, space) {
                     if matches!(self.prop_click, PropClick::Land(_) | PropClick::MoveLand(_)) {
                         // (on the ground, not on top of another hill)
                         let (o, d) = lens.ray_from(p);
@@ -123,11 +156,17 @@ impl App {
                     let Some(w) = to(self, p) else { return true };
                     match self.prop_click.clone() {
                         PropClick::New(kind) if self.coats.props.set.len() < MOST_PROPS => {
-                            // (facing whoever is looking)
-                            let to = (self.camera.eye - w).truncate();
-                            let turn = to.x.atan2(-to.y).to_degrees().rem_euclid(360.0).round();
-                            self.props().set.push(Prop { turn, ..Prop::new(&kind, w) });
+                            // (each is a step of its own, however fast they follow each other)
+                            self.step_now();
+                            let new = self.new_prop(&kind, w);
+                            self.props().set.push(new);
                             self.prop = Some(Held::Prop(self.coats.props.set.len() - 1));
+                            self.rearranged(false);
+                            self.step_now();
+                            // (and the next one, until that's enough)
+                            if self.coats.props.set.len() < MOST_PROPS {
+                                return true;
+                            }
                         }
                         PropClick::Move(i) => {
                             if let Some(p) = self.props().set.get_mut(i) {
@@ -152,40 +191,52 @@ impl App {
                         _ => {}
                     }
                     self.prop_click = PropClick::Pick;
-                    self.touch(false);
+                    self.rearranged(false);
                     return true;
                 }
                 // (dragging still looks round, to find the place)
                 false
             }
-            PropClick::Drag(i) => {
+            PropClick::Drag(..) | PropClick::Turn(_) | PropClick::Size(..) => {
                 if !r.dragged() {
                     self.prop_click = PropClick::Pick;
-                    self.touch(false);
+                    self.rearranged(false);
                     return true;
                 }
-                if let Some(w) = at.and_then(|p| to(self, p)) {
-                    if self.coats.props.set.get(i).is_some_and(|p| p.at != w) {
-                        self.props().set[i].at = w;
-                        self.touch(true);
+                let Some(p) = at else { return true };
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                if let PropClick::Drag(i, grip) = self.prop_click {
+                    if let Some(w) = to(self, p + egui::Vec2::from(grip)) {
+                        if self.coats.props.set.get(i).is_some_and(|p| p.at != w) {
+                            self.props().set[i].at = w;
+                            self.touch(true);
+                        }
                     }
+                } else {
+                    self.pull_handle(&lens, p, ui.input(|i| i.modifiers.shift));
                 }
                 true
             }
             PropClick::Pick => {
-                let under = at.and_then(|p| self.prop_at(&lens, p));
-                if under.is_some() {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+                let handle = at.and_then(|p| self.handle_at(&lens, space, p));
+                match handle {
+                    Some(PropClick::Turn(_)) => ui.ctx().set_cursor_icon(egui::CursorIcon::Alias),
+                    Some(_) => ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNeSw),
+                    None if at.is_some_and(|p| self.prop_at(&lens, p).is_some()) => ui.ctx().set_cursor_icon(egui::CursorIcon::Grab),
+                    None => {}
                 }
                 if r.drag_started_by(egui::PointerButton::Primary) {
-                    let from = ui.input(|i| i.pointer.press_origin()).and_then(|p| self.prop_at(&lens, p));
-                    if let Some(i) = from {
-                        (self.prop, self.prop_click) = (Some(Held::Prop(i)), PropClick::Drag(i));
+                    let Some(from) = ui.input(|i| i.pointer.press_origin()) else { return false };
+                    if let Some(h) = self.handle_at(&lens, space, from) {
+                        self.prop_click = h;
                         return true;
                     }
-                }
-                if r.clicked() {
-                    self.prop = self.prop_at(&lens, r.interact_pointer_pos().unwrap_or(space.center())).map(Held::Prop);
+                    if let Some(i) = self.prop_at(&lens, from) {
+                        // (it's held where it was taken, also by its top)
+                        let grip = lens.shows(self.coats.props.set[i].at).map_or([0.0; 2], |foot| (foot - from).into());
+                        (self.prop, self.prop_click) = (Some(Held::Prop(i)), PropClick::Drag(i, grip));
+                        return true;
+                    }
                 }
                 false
             }
@@ -195,6 +246,7 @@ impl App {
     /// Covers the surface seen at a point of the picture.
     fn cover(&mut self, lens: &Lens, p: egui::Pos2, mix: Mix) {
         let (o, d) = lens.ray_from(p);
+        self.step_now();
         let Some(s) = self.seen() else { return };
         let hills = land::copies(&self.coats.props.lands);
         let Some((at, _)) = meets(s, &hills, o, d) else { return };
@@ -210,27 +262,10 @@ impl App {
             None => self.props().covers.push(new),
         }
         self.prop = Some(Held::Cover(same.unwrap_or(self.coats.props.covers.len() - 1)));
-        (self.prop_click, self.cover_trouble) = (PropClick::Pick, None);
-        self.touch(false);
-    }
-
-    /// Surfaces of the model with something growing on them.
-    fn cover_list(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(12.0);
-        ui.label(RichText::new("Cover a surface").font(strong(15.0)));
-        let room = self.coats.props.covers.len() < MOST_COVERS;
-        ui.horizontal_wrapped(|ui| {
-            for mix in Mix::ALL {
-                let on = self.prop_click == PropClick::Cover(mix);
-                let r = ui.add_enabled(room, egui::Button::selectable(on, mix.name()));
-                if style::says(r, "Then click a surface of the model. It's covered to its edges, up and down slopes.").clicked() {
-                    (self.prop_click, self.prop, self.cover_trouble) = (if on { PropClick::Pick } else { PropClick::Cover(mix) }, None, None);
-                }
-            }
-        });
-        if let Some(t) = self.cover_trouble {
-            super::widgets::trouble(ui, &self.art, t);
-        }
+        // (still there to cover the next one)
+        self.cover_trouble = None;
+        self.rearranged(false);
+        self.step_now();
     }
 
     /// How a covered surface is set.
@@ -286,15 +321,6 @@ impl App {
         ui.add_space(12.0);
         ui.label(RichText::new("Hills and mountains").font(strong(15.0)));
         let room = self.coats.props.lands.len() < MOST_LANDS;
-        ui.horizontal_wrapped(|ui| {
-            for form in Form::MADE {
-                let on = self.prop_click == PropClick::Land(form.clone());
-                let r = ui.add_enabled(room, egui::Button::selectable(on, form.name()));
-                if style::says(r, "Then click the ground where the middle of it goes").clicked() {
-                    (self.prop_click, self.prop, self.land_trouble) = (if on { PropClick::Pick } else { PropClick::Land(form) }, None, None);
-                }
-            }
-        });
         if room && style::says(button(ui, None, "Your own height map…", false, Some(WIDE)), "A grayscale picture: black is low, white is high, and north is at its top").clicked() {
             if let Some(p) = rfd::FileDialog::new().add_filter("Height maps", &["png", "jpg", "jpeg"]).pick_file() {
                 let form = Form::Map(p);
@@ -342,21 +368,6 @@ impl App {
         }
         if moving {
             self.lands_changed(&was, true);
-        }
-    }
-
-    /// Trees and hedges along paths.
-    fn row_list(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(12.0);
-        ui.label(RichText::new("Plant along a path").font(strong(15.0)));
-        let room = self.coats.props.rows.len() < MOST_ROWS;
-        for (name, says, row) in [
-            ("A row of trees", "Pines to begin with; choose others here. Click the places it goes past, and Esc when done.", Row::new(&["tree-pine", "tree-pine-young"])),
-            ("A hedge", "Click the corners it goes round, and Esc when done.", Row::new(&["hedge"])),
-        ] {
-            if room && style::says(button(ui, None, name, false, Some(WIDE)), says).clicked() {
-                self.new_row(row);
-            }
         }
     }
 
@@ -429,7 +440,9 @@ impl App {
         self.show_path(ui, &Lens::of(&self.camera, space, self.taller(space)));
         let Some(p) = self.prop.and_then(|h| if let Held::Prop(i) = h { self.coats.props.set.get(i) } else { None }) else { return };
         let lens = Lens::of(&self.camera, space, self.taller(space));
-        let wide = (0.35 * p.scale).max(0.15);
+        let Some(Held::Prop(i)) = self.prop else { return };
+        let handles = self.handles_of(&lens, space, i);
+        let wide = handles.as_ref().map_or((0.35 * p.scale).max(0.15), |h| h.ring);
         let ring: Option<Vec<_>> = (0..32).map(|i| lens.shows(p.at + crate::sun::toward(i as f32 * 11.25, 0.0) * wide)).collect();
         // and the way it walks
         let way: Vec<_> = std::iter::once(p.at).chain(p.walk.iter().copied()).map(|w| lens.shows(w)).collect();
@@ -442,6 +455,9 @@ impl App {
         if let Some(ring) = ring {
             ui.painter().add(egui::Shape::closed_line(ring, Stroke::new(2.5, style::SUN)));
         }
+        if let Some(h) = handles.filter(|_| !self.armed_for_click()) {
+            self.draw_handles(ui, &h);
+        }
     }
 
     pub(super) fn props_page(&mut self, ui: &mut egui::Ui) {
@@ -451,39 +467,33 @@ impl App {
             PropClick::Walk(_) => hint(ui, "Click in the picture where to walk, one place after the other. Esc when done."),
             PropClick::Path(_) => hint(ui, "Click in the picture where the row goes, one place after the other. Esc when done."),
             PropClick::Land(_) | PropClick::MoveLand(_) => hint(ui, "Click the ground where the middle of it goes: far off for a mountain. Esc stops."),
-            PropClick::Cover(_) => hint(ui, "Click a surface of the model to cover it. Esc stops."),
-            PropClick::New(_) | PropClick::Move(_) => hint(ui, "Click in the picture where it goes. Esc stops."),
-            _ => hint(ui, "Pick something, then click where it goes. Drag it in the picture to move it."),
+            PropClick::Cover(_) => hint(ui, "Click a surface of the model to cover it, and the next. Esc when done."),
+            PropClick::New(_) => hint(ui, "Click in the picture where it goes, as many times as you like. Esc when done."),
+            PropClick::Move(_) => hint(ui, "Click in the picture where it goes. Esc stops."),
+            _ => hint(ui, "Pick something in the library, then click where it goes, or drag it into the picture."),
         }
         self.scene_list(ui);
         let room = self.coats.props.set.len() < MOST_PROPS;
-        for (group, title) in [(Group::People, "People"), (Group::Plants, "Plants"), (Group::Furniture, "Furniture")] {
-            ui.add_space(8.0);
-            ui.label(RichText::new(title).font(strong(15.0)));
-            ui.horizontal_wrapped(|ui| {
-                for e in shapes::LIBRARY.iter().filter(|e| e.group == group) {
-                    let on = self.prop_click == PropClick::New(e.id.into());
-                    let r = ui.add_enabled(room, egui::Button::selectable(on, e.name));
-                    if r.clicked() {
-                        if r.has_focus() {
-                            ui.memory_mut(|m| m.request_focus(stage_id()));
-                        }
-                        (self.prop_click, self.prop) = (if on { PropClick::Pick } else { PropClick::New(e.id.into()) }, None);
-                    }
-                }
-            });
-        }
         self.own_list(ui, room);
-        self.row_list(ui);
-        self.cover_list(ui);
+        if let Some(t) = self.cover_trouble {
+            super::widgets::trouble(ui, &self.art, t);
+        }
         self.lawn_list(ui);
         self.land_list(ui);
-        if !self.coats.props.covers.is_empty() || !self.coats.props.rows.is_empty() || !self.coats.props.lawns.is_empty() || self.coats.props.set.iter().any(Prop::grows) {
-            ui.add_space(12.0);
-            if slider(ui, "Breeze in the video", &mut self.coats.props.breeze, 0.0..=1.0, 0.05, |v| if v == 0.0 { "None".into() } else { format!("{:.0}%", v * 100.0) }) {
-                self.touch(true);
-            }
+        ui.add_space(12.0);
+        self.breeze(ui);
+    }
+
+    /// How much the plants move in a video. False if there are none.
+    pub(super) fn breeze(&mut self, ui: &mut egui::Ui) -> bool {
+        let p = &self.coats.props;
+        if p.covers.is_empty() && p.rows.is_empty() && p.lawns.is_empty() && !p.set.iter().any(Prop::grows) {
+            return false;
         }
+        if slider(ui, "Breeze", &mut self.coats.props.breeze, 0.0..=1.0, 0.05, |v| if v == 0.0 { "None".into() } else { format!("{:.0}%", v * 100.0) }) {
+            self.touch(true);
+        }
+        true
     }
 
     /// How one that was put down is set.
@@ -573,13 +583,14 @@ impl App {
     /// What the picture says on this page.
     pub(super) fn props_say(&self) -> &'static str {
         match self.prop_click {
-            PropClick::Walk(_) => "Click where to walk next, and press Esc when done",
-            PropClick::Path(_) => "Click where the row goes next, and press Esc when done",
+            PropClick::Walk(_) => "Click where to walk next",
+            PropClick::Path(_) => "Click where the row goes next",
             PropClick::Land(_) | PropClick::MoveLand(_) => "Click the ground where the middle of it goes",
             PropClick::Cover(_) => "Click a surface to cover it",
-            PropClick::New(_) | PropClick::Move(_) => "Click where it goes",
-            _ if self.coats.props.set.is_empty() => "Pick something on the right to put in the picture",
-            _ => "Drag a thing to move it, click it to change it",
+            PropClick::New(_) => "Click where it goes, as many times as you like",
+            PropClick::Move(_) => "Click where it goes",
+            _ if self.coats.props.set.is_empty() => "Pick something in the library to put in the picture",
+            _ => "Drag a thing to move it, click anything to change it",
         }
     }
 }

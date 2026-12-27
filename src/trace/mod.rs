@@ -387,6 +387,13 @@ impl Sums {
         self.albedo.iter().map(|c| *c / self.samples.max(1) as f32).collect()
     }
 
+    /// The edges of what it shows, for a picture that's to be painted.
+    pub fn drawing(&self) -> crate::watercolor::Drawing {
+        let k = 1.0 / self.samples.max(1) as f32;
+        let far: Vec<f32> = self.far.iter().zip(&self.sky).map(|(f, s)| if s * k > 0.5 { f32::MAX } else { f * k }).collect();
+        crate::watercolor::Drawing::of(&self.normal, &far, self.width as usize, self.height as usize)
+    }
+
     /// The light of each pixel, without its grain.
     pub fn clean(&self) -> Vec<Vec3> {
         let k = 1.0 / self.samples.max(1) as f32;

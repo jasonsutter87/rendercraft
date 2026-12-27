@@ -5,7 +5,7 @@ use crate::film::Film;
 use crate::props::Props;
 use crate::setup::Setup;
 use crate::steady::{Seen, Steady};
-use crate::{build, look, model, rooms, sun, surfaces, video};
+use crate::{build, look, model, rooms, sun, surfaces, video, watercolor};
 use anyhow::{bail, ensure, Result};
 use glam::{DVec3, Vec3};
 use image::{RgbImage, RgbaImage};
@@ -153,16 +153,41 @@ pub struct Metered {
 
 /// The picture so far. `gain`: 2 is twice as bright as it would be. `post`: the finishing touches.
 pub fn develop(sums: &Sums, gain: f32, dark: f32, by: Option<Metered>, post: &look::Post) -> RgbImage {
-    if !post.backdrop.is_sky() {
+    developed(sums, gain, dark, by, post, false)
+}
+
+/// `round`: it's a panorama, and goes on at its right where it began at its left.
+fn developed(sums: &Sums, gain: f32, dark: f32, by: Option<Metered>, post: &look::Post, round: bool) -> RgbImage {
+    if post.backdrop == look::Backdrop::Clear {
+        // (what shows that there's nothing there isn't painted)
         return look::behind(&cut_out(sums, gain, dark, by, post), &post.backdrop);
     }
-    let clean = sums.clean();
-    let by = by.unwrap_or_else(|| look_at(&clean, sums, dark));
-    look::picture(&clean, sums.width, sums.height, by.white * by.exposure * gain * post.tint(), post)
+    let picture = if post.backdrop.is_sky() {
+        let clean = sums.clean();
+        let by = by.unwrap_or_else(|| look_at(&clean, sums, dark));
+        look::picture(&clean, sums.width, sums.height, by.white * by.exposure * gain * post.tint(), post)
+    } else {
+        look::behind(&unpainted(sums, gain, dark, by, post), &post.backdrop)
+    };
+    if post.watercolor { watercolor::painted(&picture, &sums.drawing(), round) } else { picture }
 }
 
 /// The model alone, see-through where the sky was (drawn with `Light::behind`).
 pub fn cut_out(sums: &Sums, gain: f32, dark: f32, by: Option<Metered>, post: &look::Post) -> RgbaImage {
+    let cut = unpainted(sums, gain, dark, by, post);
+    if !post.watercolor {
+        return cut;
+    }
+    // (painted on white paper, and then cut out as it was)
+    let mut out = cut.clone();
+    let paper = look::behind(&cut, &look::Backdrop::Colour([255; 3]));
+    for (o, p) in out.pixels_mut().zip(watercolor::painted(&paper, &sums.drawing(), false).pixels()) {
+        o.0[..3].copy_from_slice(&p.0);
+    }
+    out
+}
+
+fn unpainted(sums: &Sums, gain: f32, dark: f32, by: Option<Metered>, post: &look::Post) -> RgbaImage {
     let clean = sums.clean();
     let by = by.unwrap_or_else(|| look_at(&clean, sums, dark));
     look::cut_out(&clean, &sums.open_sky(), sums.width, sums.height, by.white * by.exposure * gain * post.tint(), post)
@@ -280,7 +305,7 @@ pub fn panorama(card: &Card, stage: &Stage, camera: &Camera, setup: &Setup, heig
     card.relight(up, scene, &setup.dials)?;
     let mut job = card.start(up, camera, &light, &pano(size[0], size[1], 12.0 / (by.exposure / setup.dials.loudest())))?;
     job.add(samples)?;
-    Ok(develop(&job.sums()?, setup.brighter.exp2(), light.dark, Some(by), &look::Post { backdrop: look::Backdrop::Sky, ..setup.post.clone() }))
+    Ok(developed(&job.sums()?, setup.brighter.exp2(), light.dark, Some(by), &look::Post { backdrop: look::Backdrop::Sky, ..setup.post.clone() }, true))
 }
 
 /// Renders a panorama a few samples at a time, saying how far it's come, and writes the web page. `on(done)` returns false to stop.
@@ -312,7 +337,7 @@ pub fn pano_picture(card: &Card, stage: &Stage, camera: &Camera, setup: &Setup, 
             return Ok(None);
         }
     }
-    Ok(Some(develop(&job.sums()?, setup.brighter.exp2(), light.dark, Some(by), &look::Post { backdrop: look::Backdrop::Sky, ..setup.post.clone() })))
+    Ok(Some(developed(&job.sums()?, setup.brighter.exp2(), light.dark, Some(by), &look::Post { backdrop: look::Backdrop::Sky, ..setup.post.clone() }, true)))
 }
 
 /// A film to make.
@@ -383,12 +408,13 @@ fn steady_pictures(take: &Take, drawn: Receiver<Option<(Seen, Vec3)>>, ready: Se
     while let Ok(next) = drawn.recv() {
         let last = next.is_none();
         let next = next.map(|(seen, gain)| {
-            gains.push_back(gain);
+            gains.push_back((gain, take.setup.post.watercolor.then(|| seen.drawing())));
             seen
         });
         for p in steady.take(next) {
-            let gain = gains.pop_front().unwrap_or(Vec3::ONE);
-            if ready.send(look::picture(&p, take.size[0], take.size[1], gain * take.setup.post.tint(), &take.setup.post)).is_err() {
+            let (gain, drawing) = gains.pop_front().unwrap_or((Vec3::ONE, None));
+            let picture = look::picture(&p, take.size[0], take.size[1], gain * take.setup.post.tint(), &take.setup.post);
+            if ready.send(match drawing { Some(d) => watercolor::painted(&picture, &d, false), None => picture }).is_err() {
                 return;
             }
         }
@@ -1204,6 +1230,49 @@ mod tests {
         let (a, b) = (frame(0.0), frame(2.5));
         let moved = a.iter().zip(&b).filter(|(x, y)| (**x - **y).length() > 0.05).count();
         assert!(moved > 200, "the water should look different as it ripples over time, but only {moved} pixels changed");
+    }
+
+    /// Everything there is to save is painted when it's asked for, and what's see-through stays so.
+    #[test]
+    fn pictures_panoramas_and_films_are_painted() {
+        let Ok(card) = Card::open() else { return println!("no graphics card here: not tested") };
+        let stage = Stage::open(&card, Path::new("scene/room.sketchcraft"), None).unwrap();
+        let camera = stage.views[0].1.clone();
+        let plain = Setup { sun: [250.0, 30.0], lamps: true, ..Default::default() };
+        let painted = Setup { post: look::Post { watercolor: true, ..Default::default() }, ..plain.clone() };
+        // (how much of one is a good deal darker than the other: the lines)
+        let lines = |a: &RgbImage, b: &RgbImage| a.pixels().zip(b.pixels()).filter(|(a, b)| a.0.iter().zip(b.0).all(|(a, b)| a.saturating_add(40) < b)).count() as f32 / (a.width() * a.height()) as f32;
+        let of = |s: &Setup| still(&card, &stage, &camera, s, true, [320, 180], 8).unwrap();
+        assert!(lines(&of(&painted), &of(&plain)) > 0.005, "{}", lines(&of(&painted), &of(&plain)));
+        assert_ne!(panorama(&card, &stage, &camera, &painted, 128, 8).unwrap(), panorama(&card, &stage, &camera, &plain, 128, 8).unwrap());
+        let dir = std::env::temp_dir().join(format!("rendercraft-painted-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let film = |s: &Setup, name: &str| {
+            let take = Take { film: Film { length: 1.0, ..Default::default() }, camera: camera.clone(), setup: s.clone(), ceiling: true, size: [320, 180], samples: 2, to: dir.join(name), replace: false, codec: crate::codec::Codec::default() };
+            let mut shown = vec![];
+            assert!(shoot(&card, &stage, &take, |_, _, p| {
+                shown.extend(p);
+                true
+            }).unwrap());
+            shown
+        };
+        let (a, b) = (film(&painted, "a.gif"), film(&plain, "b.gif"));
+        assert!(a.iter().zip(&b).all(|(a, b)| lines(a, b) > 0.005));
+        // from one to the next it holds as still as it does unpainted, or nearly
+        let off = |f: &[RgbImage]| f.windows(2).map(|w| w[0].as_raw().iter().zip(w[1].as_raw()).map(|(a, b)| f32::from(a.abs_diff(*b))).sum::<f32>() / w[0].as_raw().len() as f32).fold(0.0, f32::max);
+        println!("from one picture to the next: painted {}, plain {}", off(&a), off(&b));
+        assert!(off(&a) < off(&b) + 2.5, "{} {}", off(&a), off(&b));
+        // (cut out of nothing)
+        let clear = Setup { post: look::Post { backdrop: look::Backdrop::Clear, ..painted.post.clone() }, ..painted };
+        let light = clear.light();
+        let (scene, up) = stage.seen(&camera, true);
+        card.recoat(up, scene, &clear.coats).unwrap();
+        let mut job = card.start(up, &camera, &light, &shot([320, 180], 1.0)).unwrap();
+        job.add(4).unwrap();
+        let sums = job.sums().unwrap();
+        let alphas = |post: &look::Post| cut_out(&sums, 1.0, 0.0, None, post).pixels().map(|p| p.0[3]).collect::<Vec<_>>();
+        assert_eq!(alphas(&clear.post), alphas(&look::Post { watercolor: false, ..clear.post.clone() }));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A film changes smoothly, in light and in view, and one that's stopped leaves nothing.

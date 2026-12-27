@@ -118,7 +118,20 @@ impl App {
         }
     }
 
-    /// At the foot of the controls: saving, and how it went.
+    /// In a corner of the picture: what's being saved, or how it went. Nothing otherwise.
+    pub(super) fn saving_card(&mut self, ctx: &egui::Context, free: egui::Rect, c: style::Colours) {
+        if self.progress.is_none() && self.note.is_none() {
+            return;
+        }
+        egui::Area::new(egui::Id::unique("how saving goes")).order(egui::Order::Middle).pivot(egui::Align2::RIGHT_BOTTOM).fixed_pos(free.max).fade_in(false).show(ctx, |ui| {
+            egui::Frame::NONE.fill(c.panel).stroke(egui::Stroke::new(1.0, c.border)).corner_radius(10.0).inner_margin(16.0).show(ui, |ui| {
+                ui.set_width(WIDE);
+                self.finish(ui);
+            });
+        });
+    }
+
+    /// Saving, and how it went.
     pub(super) fn finish(&mut self, ui: &mut egui::Ui) {
         let c = colours(ui);
         match &self.note {
@@ -171,13 +184,13 @@ impl App {
             });
             self.queue_list(ui);
             self.stop_buttons(ui);
-            ui.add_space(4.0);
+        } else if self.note.is_some() && button(ui, None, "Close", false, Some(WIDE)).clicked() {
+            self.note = None;
         }
-        // (while one is saved, more can be set going: they wait their turn)
-        let (picture, film) = if saving.is_some() { ("Save another picture", "Save another video") } else { ("Save picture", "Save video") };
-        if ui.add_enabled_ui(!self.waiting, |ui| button(ui, Some(&self.art.save), if self.reel.on { film } else { picture }, saving.is_none(), Some(WIDE))).inner.clicked() {
-            if self.reel.on { self.save_film() } else { self.save() }
-        }
+    }
+
+    /// The other ways to save what one sees.
+    pub(super) fn other_saves(&mut self, ui: &mut egui::Ui) {
         // a 360 panorama from where you stand, as a web page to open or share
         if !self.reel.on {
             ui.add_space(4.0);
