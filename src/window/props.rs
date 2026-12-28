@@ -382,10 +382,12 @@ impl App {
         }
         for layer in Layer::ALL {
             ui.horizontal(|ui| {
-                ui.add_sized(egui::vec2(92.0, 28.0), egui::Label::new(layer.name()).halign(egui::Align::Min));
+                ui.add_sized(egui::vec2(84.0, 28.0), egui::Label::new(layer.name()).halign(egui::Align::Min));
                 for mix in Growth::ALL {
                     let there = self.coats.props.woods.iter().position(|w| (w.layer, w.mix) == (layer, mix));
-                    let r = ui.selectable_label(there.is_some(), mix.name());
+                    // (a short name: the panel is narrow)
+                    let short = if mix == Growth::ShrubBorder { "Shrubs" } else { mix.name() };
+                    let r = ui.selectable_label(there.is_some(), short);
                     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), there.is_some(), format!("{}: {}", layer.name(), mix.name())));
                     let says = match layer {
                         Layer::Foreground => "Close to the camera, at the sides of the picture",
