@@ -449,6 +449,8 @@ mod tests {
         assert!(o.missing.is_empty() && o.scene.camera.is_some());
         let p = &o.scene.setup.coats.props;
         assert!(p.set.len() > 50 && !p.rows.is_empty() && !p.covers.is_empty());
+        // (clearer than usual, so that the street's trees and houses keep their colors)
+        assert!(o.scene.setup.weather.clear > 0.5);
         let opened = model::open(o.model.as_deref().unwrap()).unwrap();
         let views: Vec<&str> = opened.views.iter().map(|v| v.name.as_str()).collect();
         assert_eq!(views, ["Front walk", "From the street", "Front door", "Down the block"]);

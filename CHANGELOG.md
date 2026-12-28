@@ -7,6 +7,7 @@
 - Rooms lit by lamps at night are as bright as they should be. They were about a tenth too dark.
 - **Watercolor, your way.** Four sliders under **Look** when the picture is painted: **Lines**, **Wash**, **Color** and **Texture**. Commands have the same as `paint`.
 - **A new example: a house in the Fabulous Forties.** SketchCraft's two-story townhouse as a storybook Tudor on a street like Sacramento's, with its garden, big street trees and neighbors. It's on the first screen and in the **File** menu, beside the living room.
+- **Far haze**, a slider under **Daylight**: how much trees, hills and houses far off fade into the air. Turn it down to keep their colors rich. Commands have it as `far_haze`.
 
 ## 0.3.3
 

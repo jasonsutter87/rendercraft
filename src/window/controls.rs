@@ -202,7 +202,8 @@ impl App {
         ui.add_enabled_ui(!self.has_sky || self.drawn_sky, |ui| ui.horizontal_wrapped(|ui| {
             for (i, (name, w)) in crate::weather::SKIES.iter().enumerate() {
                 if style::says(button(ui, None, name, i == now, None), "The sky and the light in the scene change to match.").clicked() {
-                    self.weather = *w;
+                    // (how hazy it is far off is set by itself)
+                    self.weather = crate::weather::Weather { clear: self.weather.clear, ..*w };
                     self.touch(true);
                 }
             }
@@ -470,6 +471,13 @@ impl App {
         let haze = ui.scope(|ui| slider(ui, "Haze", &mut self.haze, 0.0..=100.0, 1.0, |v| format!("{v:.0}%")));
         style::says(haze.response, "Dust in the air, which shows light passing through it: shafts of sun through a window, and the beams of lamps and spotlights. They're brightest looking toward the light.");
         if haze.inner {
+            self.touch(true);
+        }
+        let mut far = (1.0 - self.weather.clear) * 100.0;
+        let moved = ui.scope(|ui| slider(ui, "Far haze", &mut far, 0.0..=100.0, 1.0, |v| if v < 0.5 { "None".into() } else { format!("{v:.0}%") }));
+        style::says(moved.response, "How much things far off fade into the air: trees, hills and the houses down the street. Less keeps their colors rich.");
+        if moved.inner {
+            self.weather.clear = (1.0 - far / 100.0).clamp(0.0, 1.0);
             self.touch(true);
         }
         if self.roofless && style::row(ui, &self.art.ceiling, "Ceiling", |ui| style::says(style::switch(ui, &mut self.ceiling, "Ceiling"), "This room was drawn without one. From above, you always see in.")).changed() {

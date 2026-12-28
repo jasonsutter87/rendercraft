@@ -17,7 +17,7 @@ python3 "$here/garden.py"
 python3 - > save.jsonl <<'P'
 import json
 print(json.dumps({"cmd": "open_model", "model": "Fabulous Forties house.sketchcraft"}))
-print(json.dumps({"cmd": "save_scene", "view": "Front walk", "sun": [236, 24], "brighter": -0.5, "save_to": "house.rendercraft", **json.load(open("green.json"))}))
+print(json.dumps({"cmd": "save_scene", "view": "Front walk", "sun": [236, 24], "brighter": -0.5, "far_haze": 25, "save_to": "house.rendercraft", **json.load(open("green.json"))}))
 P
 "${RENDERCRAFT:-rendercraft}" run save.jsonl
 cp house.rendercraft "$here/../house.rendercraft"

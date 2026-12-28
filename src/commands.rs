@@ -379,6 +379,8 @@ struct LightArgs {
     sun: Option<[f32; 2]>,
     brighter: Option<f32>,
     haze: Option<f32>,
+    /// 0 to 100: how much things far off fade into the air
+    far_haze: Option<f32>,
     lamps: Option<bool>,
     lights: Vec<LightArg>,
     add_lights: Vec<AddArg>,
@@ -736,8 +738,10 @@ fn setup_in(scene: &Scene, camera: &Camera, kept: Option<&Setup>, a: &LightArgs,
         let was = post.paint;
         post.paint = crate::watercolor::Paint { lines: of(p.lines, was.lines), wash: of(p.wash, was.wash), color: of(p.color, was.color), texture: of(p.texture, was.texture) };
     }
+    let mut weather = kept.map(|k| k.weather).unwrap_or_default();
+    weather.clear = a.far_haze.map_or(weather.clear, |v| 1.0 - v.clamp(0.0, 100.0) / 100.0);
     let of = |said: Option<f32>, kept: Option<f32>| said.or(kept).unwrap_or(0.0);
-    Ok(Setup { sun: [at[0].rem_euclid(360.0), at[1].clamp(sun::NIGHT, 90.0)], brighter: of(a.brighter, kept.map(|k| k.brighter)).clamp(-8.0, 8.0), haze: of(a.haze, kept.map(|k| k.haze)).clamp(0.0, 100.0), lamps: a.lamps.unwrap_or(kept.is_none_or(|k| k.lamps)), dials, post, coats, sky, ..kept.cloned().unwrap_or_default() })
+    Ok(Setup { weather, sun: [at[0].rem_euclid(360.0), at[1].clamp(sun::NIGHT, 90.0)], brighter: of(a.brighter, kept.map(|k| k.brighter)).clamp(-8.0, 8.0), haze: of(a.haze, kept.map(|k| k.haze)).clamp(0.0, 100.0), lamps: a.lamps.unwrap_or(kept.is_none_or(|k| k.lamps)), dials, post, coats, sky, ..kept.cloned().unwrap_or_default() })
 }
 
 /// What the scene is made of, as it looks with the person's changes on it (`coats`).
@@ -799,7 +803,7 @@ pub fn window_scene(h: &Here) -> Value {
         "from": lo, "to": hi,
         "camera": { "eye": h.camera.eye, "target": h.camera.target, "fov": h.camera.fov },
         "views": h.views.iter().chain(&h.mine).map(|v| v.0.as_str()).collect::<Vec<_>>(),
-        "sun": s.sun, "sky": sky, "brighter": s.brighter, "haze": s.haze, "lamps": s.lamps,
+        "sun": s.sun, "sky": sky, "brighter": s.brighter, "haze": s.haze, "far_haze": ((1.0 - s.weather.clear) * 100.0).round(), "lamps": s.lamps,
         "lights": h.scene.fixtures.iter().map(|f| json!({ "name": f.name, "middle": (f.lo + f.hi) * 0.5, "now": dial(&s.dials.set.get(&f.key).copied().unwrap_or_default()) }))
             .chain(s.dials.own.iter().map(|o| json!({ "name": o.name, "middle": o.at, "added": true, "now": dial(&o.dial) }))).collect::<Vec<_>>(),
         "materials": materials_in(&h.scene, Some(&s.coats)),
@@ -1480,6 +1484,9 @@ pub fn catalog() -> Value {
         "blur": number("0 to 100: how blurred what's out of focus is (a view saved with a blur keeps it)"),
         "focus": number("how far from the camera is sharp, in meters (what it looks at, if not said). The picture is sharp there and soft in front and behind, if there's any blur"),
     });
+    let air = json!({
+        "far_haze": number("0 to 100: how much things far off fade into the air (100 as usual)"),
+    });
     let light = json!({
         "time": { "type": "string", "enum": ["day", "dusk", "night"] },
         "sun": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2, "description": "degrees clockwise from north, and above the horizon (-4 is dusk, -14 night); if not said, where it looks good" },
@@ -1580,6 +1587,7 @@ pub fn catalog() -> Value {
             "color": { "type": "string", "description": "all of them this color, \"#rrggbb\"" },
         } } },
     });
+    let light = join(&[&light, &air]);
     let model = json!({ "model": { "type": "string", "description": "the model's file (.sketchcraft, .skp, .fbx, .obj, .glb, .gltf or .dxf), best as a whole path" } });
     let model_or_open = json!({ "model": { "type": "string", "description": "the model's file (.sketchcraft, .skp, .fbx, .obj, .glb, .gltf or .dxf), best as a whole path; if not said, the one opened last" } });
     let real = json!({
@@ -1707,7 +1715,7 @@ mod tests {
             json!({ "cmd": "open_model", "model": "scene/room.sketchcraft" }),
             json!({ "cmd": "scene_info", "model": "scene/room.sketchcraft" }),
             json!({ "cmd": "render_picture", "model": "m.sketchcraft", "view": "Sofa", "materials": [{ "name": "fabric", "ready": "Walnut", "color": "#ff8800" }], "eye": [1, 2, 3], "blur": 40, "focus": 2.5, "size": [64, 36], "samples": 1, "time": "dusk", "cover": [{ "at": [1, 2, 0], "mix": "forest", "seed": 3 }], "terrain": [{ "form": "mountain", "at": [0, 900, 0] }], "rows": [{ "path": [[0, 0, 0], [9, 0, 0]], "kinds": ["tree-pine"], "spacing": 3 }], "sky": "sky.hdr", "sky_turn": 90, "sky_behind": 0.5, "lights": [{ "name": "Lamp", "on": false }], "date": "2026-06-21", "clock": "15:30", "image": true }),
-            json!({ "cmd": "save_scene", "model": "scene/room.sketchcraft", "save_to": "a.rendercraft", "haze": 20, "with_model": false }),
+            json!({ "cmd": "save_scene", "model": "scene/room.sketchcraft", "save_to": "a.rendercraft", "haze": 20, "far_haze": 25, "with_model": false }),
             json!({ "cmd": "make_film", "model": "m.sketchcraft", "save_to": "f.mp4", "seconds": 2, "move": "push-in", "ease": "soft", "fps": 30, "camera_points": [{ "at": 0 }] }),
             json!({ "cmd": "make_walkthrough", "model": "m.sketchcraft", "save_to": "w.html", "views": ["all", "Sofa"], "places": [{ "eye": [1, 2, 1.6], "name": "Hall" }], "height": 512, "samples": 4, "time": "dusk" }),
             json!({ "cmd": "film_status" }),
