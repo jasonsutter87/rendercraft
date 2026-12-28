@@ -363,13 +363,15 @@ at(-24, 1, True); gable_house(12, 8.5, 5.6, 24, "Spanish stucco", "Clay pantiles
 
 # ---- what it's all made of -------------------------------------------------------------------------------------------------------------
 c = lambda h: [round(int(h[i:i + 2], 16) / 255, 3) for i in (1, 3, 5)]
-AVG = {BRICK: "#8b5242", "Brick paving": "#8d5a49", ROOF: "#5f564e", "Asphalt shingles gray": "#55585c", "Clay pantiles brick": "#a4603f", "White painted siding": "#ebe7dc"}
+AVG = {BRICK: "#8b5242", "Brick paving": "#8d5a49", ROOF: "#5f564e", "Asphalt shingles gray": "#55585c", "Clay pantiles brick": "#a4603f", "White painted siding": "#dcd6c8"}
 for name, (data, w, h) in textures.all_of_them().items():
     cmd({"cmd": "texture", "name": name, "data": data, "width": w, "height": h, "color": c(AVG[name])})
-cmd({"cmd": "material", "name": "White painted siding", "roughness": .55})
+cmd({"cmd": "material", "name": "White painted siding", "roughness": .8})
 for name, h in {STUCCO: "#e9dcc0", TIMBER: "#35261d", STONE: "#cfc3aa", "Carved oak door": "#6a4024", "Oak floor": "#a37a4e", "Clay terracotta": "#a85c3c", "Linen curtain": "#efe8da", "Lawn": "#4d6b2c", "Bark mulch": "#4a3527", "Azalea pink flower": "#e0568e", "Azalea white flower": "#f4eef0", "Azalea rose flower": "#b8264f", "Sidewalk concrete": "#b9b4a9", "Concrete curb": "#aaa69c", "Concrete driveway": "#b0aba0", "Asphalt street": "#4e4e50", "White trim": "#f0ece2", "Spanish stucco": "#efe4cf", "Black shutters": "#20262a", "Green shutters": "#2c4438", "Red door": "#7c1f1f", "Dark window": "#2a2e30"}.items():
     cmd({"cmd": "material", "name": name, "color": c(h)})
 cmd({"cmd": "material", "name": STONE, "color": c("#cfc3aa"), "roughness": .75})
+# (house paint that has weathered: with a shine, a low sun turns a red door pink and black shutters gray)
+for n, h in (("Red door", "#7c1f1f"), ("Black shutters", "#20262a"), ("Green shutters", "#2c4438"), ("White trim", "#e6e1d5")): cmd({"cmd": "material", "name": n, "color": c(h), "roughness": .85})
 for n, h in (("Black iron", "#1d1d1f"), ("Lead iron", "#3c3d40"), ("Dark green iron", "#1f3029")): cmd({"cmd": "material", "name": n, "color": c(h), "roughness": .5})
 cmd({"cmd": "material", "name": "Window glass", "color": c("#b8c8cc"), "glass": True, "roughness": .03})
 for n, lm in (("Porch glow", 2600), ("Room glow", 16000), ("Street glow", 30000), ("Evening glow", 5000)):

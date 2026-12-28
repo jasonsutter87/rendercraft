@@ -71,7 +71,7 @@ def all_of_them():
         "Asphalt shingles": (url(shingles(12, 8, 64, 72, [(104, 94, 84), (92, 84, 78), (116, 104, 90), (84, 78, 74), (108, 90, 76)], 7)), 2.4, 1.8),
         "Asphalt shingles gray": (url(shingles(10, 8, 48, 56, [(92, 96, 100), (80, 84, 90), (102, 104, 106)], 9)), 2.0, 1.6),
         "Clay pantiles brick": (url(pantiles(8, 4, 48, 84, 11)), 1.9, 1.5),
-        "White painted siding": (url(siding(8, 24, 32, (238, 234, 224))), .3, 1.12),
+        "White painted siding": (url(siding(8, 24, 32, (222, 216, 202))), .3, 1.12),
     }
 if __name__ == "__main__":
     for n, (u, _, _) in all_of_them().items():
