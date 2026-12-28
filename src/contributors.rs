@@ -4,7 +4,7 @@
 //! - Authors only: `Co-authored-by` lines aren't read.
 //! - Bots (dependabot, github-actions, anything ending in `[bot]`) are left out.
 //! - One person once: commits are put together by email, by GitHub login (from a users.noreply.github.com address) and by
-//!   name, so a new laptop or a commit made on GitHub's website doesn't add a second name. `.mailmap` is honoured by git.
+//!   name (with or without its spaces), so a new laptop or a commit made on GitHub's website doesn't add a second name. `.mailmap` is honoured by git.
 //! - In the order they first came, so whoever started it is first.
 //!
 //! (Also built into `build.rs`, so it uses nothing but std.)
@@ -14,8 +14,8 @@
 /// People whose code isn't in the history, as a line of the log each (name, tab, email): they come last. With their GitHub
 /// no-reply address, they are still named once when a commit of theirs is merged.
 ///
-/// - Praveenduddu: pull request #81, which the `.glb` and `.dxf` import was taken up from.
-pub const ALSO: &str = "Praveenduddu\t119926998+Praveenduddu@users.noreply.github.com\n";
+/// - Praveen Duddu (Praveenduddu on GitHub): pull request #81, which the `.glb` and `.dxf` import was taken up from.
+pub const ALSO: &str = "Praveen Duddu\t119926998+Praveenduddu@users.noreply.github.com\n";
 
 /// Is it a bot, or GitHub itself?
 pub fn is_bot(name: &str, email: &str) -> bool {
@@ -45,7 +45,7 @@ pub fn from_log(text: &str) -> Vec<String> {
             continue;
         }
         let login = login(&email);
-        let mine: Vec<String> = [(!email.is_empty()).then(|| format!("e:{email}")), login.as_ref().map(|l| format!("l:{l}")), (!name.is_empty()).then(|| format!("n:{}", name.to_lowercase()))].into_iter().flatten().collect();
+        let mine: Vec<String> = [(!email.is_empty()).then(|| format!("e:{email}")), login.as_ref().map(|l| format!("l:{l}")), (!name.is_empty()).then(|| format!("n:{}", name.to_lowercase().replace(' ', "")))].into_iter().flatten().collect();
         let who = match mine.iter().find_map(|k| keys.iter().find(|(o, _)| o == k).map(|(_, i)| *i)) {
             Some(i) => i,
             None => {
@@ -82,7 +82,7 @@ mod tests {
     #[test]
     fn someone_added_by_hand_is_named_once_after_their_code_is_merged_too() {
         let log = "Jason Sutter\tjason@example.com\n";
-        assert_eq!(from_log(&format!("{log}{ALSO}")), ["Jason Sutter", "Praveenduddu"]);
+        assert_eq!(from_log(&format!("{log}{ALSO}")), ["Jason Sutter", "Praveen Duddu"]);
         let merged = format!("{log}Praveenduddu\tsomeone@example.com\nMing\tming@example.net\n");
         assert_eq!(from_log(&format!("{merged}{ALSO}")), ["Jason Sutter", "Praveenduddu", "Ming"]);
     }
