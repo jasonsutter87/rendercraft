@@ -62,6 +62,15 @@ pub(super) fn framed(space: egui::Vec2, aspect: f32) -> (egui::Vec2, f32) {
     (egui::vec2(w, w / aspect), (space.y * aspect / w).max(1.0))
 }
 
+/// The lines at a third and two thirds of what will be saved: two down and two across.
+pub(super) fn thirds(frame: egui::Rect) -> [[egui::Pos2; 2]; 4] {
+    let at = |part: f32| frame.min + frame.size() * part;
+    let (a, b) = (at(1.0 / 3.0), at(2.0 / 3.0));
+    let down = |x: f32| [egui::pos2(x, frame.top()), egui::pos2(x, frame.bottom())];
+    let across = |y: f32| [egui::pos2(frame.left(), y), egui::pos2(frame.right(), y)];
+    [down(a.x), down(b.x), across(a.y), across(b.y)]
+}
+
 /// Closer than this to what it looks at, the camera is a person in a room, who turns their head; further off, it goes round.
 const IN_A_ROOM: f32 = 6.0;
 /// What a press of a key is worth, as a part of the picture's height dragged.
@@ -124,6 +133,23 @@ pub(super) fn walk(c: &mut Camera, part: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_thirds_are_of_what_will_be_saved_whatever_its_shape() {
+        let space = egui::vec2(900.0, 600.0);
+        for aspect in [16.0 / 9.0, 1.0, 9.0 / 16.0, 3.0] {
+            let frame = egui::Rect::from_center_size(egui::pos2(450.0, 300.0), framed(space, aspect).0);
+            let [left, right, top, bottom] = thirds(frame);
+            for (line, part) in [(left, 1.0 / 3.0), (right, 2.0 / 3.0)] {
+                assert!(line[0].x == line[1].x && (line[0].x - (frame.left() + frame.width() * part)).abs() < 0.01, "{aspect}");
+                assert_eq!([line[0].y, line[1].y], [frame.top(), frame.bottom()]);
+            }
+            for (line, part) in [(top, 1.0 / 3.0), (bottom, 2.0 / 3.0)] {
+                assert!(line[0].y == line[1].y && (line[0].y - (frame.top() + frame.height() * part)).abs() < 0.01, "{aspect}");
+                assert_eq!([line[0].x, line[1].x], [frame.left(), frame.right()]);
+            }
+        }
+    }
 
     fn camera(away: f32) -> Camera {
         Camera { eye: Vec3::new(0.0, -away, 1.5), target: Vec3::new(0.0, 0.0, 1.5), fov: 45.0, lens: 0.0, focus: None, shape: Default::default(), cut: None }

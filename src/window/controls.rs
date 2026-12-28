@@ -378,6 +378,10 @@ impl App {
             self.touch(true);
         }
         self.lens_shape(ui);
+        let on = plain_row(ui, "Thirds", |ui| style::says(style::switch(ui, &mut self.desk.thirds, "Thirds"), "Lines over the picture at a third and two thirds of it, to compose by. They're never in what's saved."));
+        if on.changed() {
+            self.keep_desk();
+        }
         self.focus_controls(ui);
         self.my_views(ui);
     }
