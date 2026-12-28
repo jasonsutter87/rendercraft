@@ -74,6 +74,7 @@ fn said(a: &Was, b: &Was) -> String {
     list("prop", p.set.len(), q.set.len(), p.set == q.set);
     list("row of plants", p.rows.len(), q.rows.len(), p.rows == q.rows);
     list("planting", p.covers.len(), q.covers.len(), p.covers == q.covers);
+    list("woods", p.woods.len(), q.woods.len(), p.woods == q.woods);
     list("grass", p.lawns.len(), q.lawns.len(), p.lawns == q.lawns);
     list("terrain", p.lands.len(), q.lands.len(), p.lands == q.lands);
     list("decal", s.coats.decals.len(), t.coats.decals.len(), s.coats.decals == t.coats.decals);

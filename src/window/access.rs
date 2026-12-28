@@ -52,6 +52,8 @@ fn everything_that_can_be_used_has_a_name() {
     app.coats.props.covers.push(crate::cover::Cover::new(Vec3::ZERO, crate::cover::Mix::Lawn));
     app.coats.props.rows.push(crate::rows::Row::new(&["hedge"]));
     app.coats.props.lands.push(crate::land::Land::new(crate::land::Form::Hill, Vec3::X * 90.0));
+    let wood = crate::woods::Wood::new(crate::woods::Layer::Middle, crate::woods::Growth::Forest, &app.camera, app.seen().unwrap());
+    app.coats.props.woods.push(wood);
     for page in ["welcome", "top", "scene", "lights", "props", "film", "timeline", "picture", "saving", "library", "whole"] {
         app.tab = match page { "lights" => 1, "props" => 3, _ => 0 };
         app.reel.on = page == "film" || page == "timeline";
@@ -568,6 +570,40 @@ fn one_among_many_is_found_hidden_and_moved_from_the_list() {
     app.scene_find.clear();
     press_on(&mut app, "Remove");
     assert!(app.coats.props.set.len() == 50 && app.prop.is_none());
+}
+
+#[test]
+fn a_house_is_put_in_the_woods_with_a_click_and_each_layer_is_its_own() {
+    use crate::woods::{Growth, Layer};
+    use scene_list::Held;
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    let page = |app: &mut App, e: Vec<Event>| show(&ctx, e, |ui| app.props_page(ui));
+    // presses the one that's called this, as a screen reader does
+    let press_on = |app: &mut App, name: &str| {
+        let nodes = page(app, vec![]);
+        let id = nodes.iter().find(|(_, n)| n.label() == Some(name)).unwrap_or_else(|| panic!("no {name}")).0;
+        page(app, vec![Event::AccessKitActionRequest(accesskit::ActionRequest { action: accesskit::Action::Click, target_tree: accesskit::TreeId::ROOT, target_node: id, data: None })]);
+        page(app, vec![]);
+    };
+    app.tab = 3;
+    press_on(&mut app, "Put it in the woods");
+    let woods = app.coats.props.woods.clone();
+    assert!(woods.iter().map(|w| (w.layer, w.mix)).eq(Layer::ALL.map(|l| (l, Growth::Forest))) && app.prop == Some(Held::Wood(2)));
+    assert!(app.setup().coats.props.sane());
+    // another mix in one of them, and one taken out
+    press_on(&mut app, "Middle: Shrub border");
+    assert!(app.coats.props.woods.len() == 4 && app.prop == Some(Held::Wood(3)));
+    press_on(&mut app, "Foreground: Forest");
+    assert!(app.coats.props.woods.len() == 3 && app.coats.props.woods.iter().all(|w| w.layer != Layer::Foreground));
+    // it stays when the camera goes, until it's asked for
+    app.prop = Some(Held::Wood(0));
+    let was = app.coats.props.woods[0].clone();
+    app.camera.eye += Vec3::X;
+    press_on(&mut app, "Another way");
+    assert!(app.coats.props.woods[0] == crate::woods::Wood { seed: 1, ..was.clone() });
+    press_on(&mut app, "For this view");
+    assert!(app.coats.props.woods[0].eye.x == was.eye.x + 1.0);
 }
 
 #[test]

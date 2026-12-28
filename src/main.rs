@@ -47,6 +47,7 @@ mod walk;
 mod walkthrough;
 mod watercolor;
 mod weather;
+mod woods;
 mod window;
 
 use anyhow::{bail, ensure, Context, Result};
