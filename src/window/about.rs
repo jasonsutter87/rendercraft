@@ -6,10 +6,10 @@ use crate::style::{button, strong};
 use eframe::egui::{self, Align, Layout, RichText};
 use super::App;
 
-mod thanks {
+mod baked {
     include!(concat!(env!("OUT_DIR"), "/contributors.rs"));
 }
-pub(super) use thanks::CONTRIBUTORS;
+pub(super) use baked::CONTRIBUTORS;
 
 /// "Version 0.3.0", and for a build that isn't a release, "development" and its commit after it.
 fn version() -> String {
@@ -19,6 +19,11 @@ fn version() -> String {
     }
 }
 
+/// Who pays for the code signing that all our apps share (GitHub Sponsors), kept by hand. SketchCraft, BridgeCraft and SCORMCraft
+/// have the same list, so change all four together. Those who chose to stay private are counted, and never named.
+const SUPPORTERS: [&str; 4] = ["Alvaro Celis", "Clark Wray", "Endi Rabbit", "yangtzu520"];
+const PRIVATE_SUPPORTERS: usize = 3;
+
 pub(super) const WEBSITE: &str = "https://tryrendercraft.com/";
 const LINKS: [(&str, &str); 4] = [
     ("Website: tryrendercraft.com", WEBSITE),
@@ -27,6 +32,8 @@ const LINKS: [(&str, &str); 4] = [
     ("Changelog", "https://tryrendercraft.com/changelog/"),
 ];
 const WIDE: f32 = 440.0;
+/// What the window needs above and below what scrolls: its edges, and Close.
+const AROUND: f32 = 140.0;
 
 impl App {
     /// Over everything while it's open; Escape, a click outside or Close puts it away.
@@ -39,31 +46,29 @@ impl App {
         let shown = egui::Modal::new(egui::Id::new("about")).frame(frame).show(ctx, |ui| {
             ui.set_width(WIDE);
             let mut close = false;
-            ui.vertical_centered(|ui| {
-                ui.add(egui::Image::new(&self.art.logo).fit_to_exact_size(egui::vec2(96.0, 96.0)).corner_radius(20.0).alt_text("RenderCraft"));
-                ui.add_space(8.0);
-                ui.label(RichText::new("RenderCraft").font(strong(26.0)));
-                ui.label(RichText::new(version()).color(c.muted));
-                ui.add_space(10.0);
-                ui.label(RichText::new("Always free. Never freemium. Never paid.").font(strong(16.0)));
-                ui.label(RichText::new("It's a promise.").color(c.muted));
-                ui.add_space(12.0);
-                centred(ui, &LINKS.map(|l| l.0), 0.0, 14.0, |ui, i| {
-                    ui.hyperlink_to(LINKS[i].0, LINKS[i].1);
-                });
-                if !CONTRIBUTORS.is_empty() {
-                    ui.add_space(14.0);
-                    ui.separator();
+            // (in a small window this part scrolls, so Close is always there)
+            egui::ScrollArea::vertical().max_height(ctx.content_rect().height() - AROUND).min_scrolled_height(ctx.content_rect().height() - AROUND).show(ui, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add(egui::Image::new(&self.art.logo).fit_to_exact_size(egui::vec2(76.0, 76.0)).corner_radius(16.0).alt_text("RenderCraft"));
                     ui.add_space(8.0);
-                    ui.label(RichText::new("Thank you").font(strong(16.0)));
-                    ui.label(RichText::new("To everyone who has written code for RenderCraft:").color(c.muted));
-                    ui.add_space(6.0);
-                    centred(ui, CONTRIBUTORS, 26.0, 8.0, |ui, i| {
-                        egui::Frame::new().fill(c.bg).stroke(egui::Stroke::new(1.0, c.border)).corner_radius(14.0).inner_margin(egui::Margin::symmetric(12, 5)).show(ui, |ui| {
-                            ui.label(CONTRIBUTORS[i]);
-                        });
+                    ui.label(RichText::new("RenderCraft").font(strong(26.0)));
+                    ui.label(RichText::new(version()).color(c.muted));
+                    ui.add_space(10.0);
+                    ui.label(RichText::new("Always free. Never freemium. Never paid.").font(strong(16.0)));
+                    ui.label(RichText::new("It's a promise.").color(c.muted));
+                    ui.add_space(12.0);
+                    centred(ui, &LINKS.map(|l| l.0), 0.0, 14.0, |ui, i| {
+                        ui.hyperlink_to(LINKS[i].0, LINKS[i].1);
                     });
-                }
+                    if !CONTRIBUTORS.is_empty() {
+                        thanks(ui, c, "Thank you", "To everyone who has written code for RenderCraft:", CONTRIBUTORS);
+                    }
+                    let private = format!("{PRIVATE_SUPPORTERS} private sponsors");
+                    let supporters: Vec<&str> = SUPPORTERS.into_iter().chain([private.as_str()]).collect();
+                    thanks(ui, c, "Supporters", "Sponsors whose gifts pay for code signing:", &supporters);
+                });
+            });
+            ui.vertical_centered(|ui| {
                 ui.add_space(16.0);
                 close = button(ui, None, "Close", true, None).clicked();
             });
@@ -73,6 +78,21 @@ impl App {
             self.about_open = false;
         }
     }
+}
+
+/// A heading, what it's for, and the names.
+fn thanks(ui: &mut egui::Ui, c: crate::style::Colours, heading: &str, what: &str, names: &[&str]) {
+    ui.add_space(14.0);
+    ui.separator();
+    ui.add_space(8.0);
+    ui.label(RichText::new(heading).font(strong(16.0)));
+    ui.label(RichText::new(what).color(c.muted));
+    ui.add_space(6.0);
+    centred(ui, names, 26.0, 8.0, |ui, i| {
+        egui::Frame::new().fill(c.bg).stroke(egui::Stroke::new(1.0, c.border)).corner_radius(14.0).inner_margin(egui::Margin::symmetric(12, 5)).show(ui, |ui| {
+            ui.label(names[i]);
+        });
+    });
 }
 
 /// Side by side, going on to another line when there's no room, each line in the middle. `pad`: how much wider than its
