@@ -16,17 +16,21 @@ enum Way {
     File(PathBuf),
 }
 
+/// Is it a copy SketchCraft made of its model? They are at …/com.jasonsutter.sketchcraft/rendercraft/<which>/<its name>.sketchcraft.
+pub(super) fn is_copy(from: &Path) -> bool {
+    let mut up = from.ancestors().skip(1).filter_map(|a| a.file_name()?.to_str());
+    up.next().is_some_and(|which| which.len() == 16 && which.bytes().all(|b| b.is_ascii_hexdigit())) && up.next() == Some("rendercraft") && up.next() == Some(ID)
+}
+
 fn way(from: &Path) -> Option<Way> {
     let from = std::path::absolute(from).ok()?;
     if !from.extension()?.eq_ignore_ascii_case("sketchcraft") {
         return None;
     }
-    // (SketchCraft's own copies are at …/com.jasonsutter.sketchcraft/rendercraft/<which model>/<its name>.sketchcraft, and an
-    // assistant's in a folder of the system's that is gone afterwards. Neither is what should be edited)
-    let mut up = from.ancestors().skip(1).filter_map(|a| a.file_name()?.to_str());
-    let copy = up.next().is_some_and(|which| which.len() == 16 && which.bytes().all(|b| b.is_ascii_hexdigit())) && up.next() == Some("rendercraft") && up.next() == Some(ID);
+    // (an assistant's copy is in a folder of the system's that is gone afterwards. Neither that nor SketchCraft's own is what
+    // should be edited)
     let passing = from.ancestors().filter_map(|a| a.file_name()?.to_str()).any(|n| n.starts_with("sketchcraft-rendercraft"));
-    Some(if copy || passing { Way::Forward } else { Way::File(from) })
+    Some(if is_copy(&from) || passing { Way::Forward } else { Way::File(from) })
 }
 
 /// Where SketchCraft's installers put it.
