@@ -9,7 +9,7 @@ use glam::Vec3;
 use std::sync::Arc;
 use std::time::Duration;
 use super::App;
-use super::lens::{by_keys, framed, step, turn, walk, Lens};
+use super::lens::{by_keys, framed, step, thirds, turn, walk, Lens};
 use super::lights::{gel, is_flame, trace_colour, Click};
 
 /// The most pixels across a picture on the screen is drawn with, however sharp the screen is.
@@ -194,6 +194,13 @@ impl App {
             let (a, b) = (frame.min, frame.max);
             for r in [egui::Rect::from_min_max(space.min, egui::pos2(space.max.x, a.y)), egui::Rect::from_min_max(egui::pos2(space.min.x, b.y), space.max), egui::Rect::from_min_max(egui::pos2(space.min.x, a.y), egui::pos2(a.x, b.y)), egui::Rect::from_min_max(egui::pos2(b.x, a.y), egui::pos2(space.max.x, b.y))] {
                 ui.painter().rect_filled(r, 0.0, dim);
+            }
+        }
+        if self.desk.thirds && !self.saving() && self.reel.playing.is_none() {
+            // (light on dark, to be seen on a white wall and at night)
+            for line in thirds(frame) {
+                ui.painter().line_segment(line, Stroke::new(3.0, Color32::from_black_alpha(60)));
+                ui.painter().line_segment(line, Stroke::new(1.0, Color32::from_white_alpha(150)));
             }
         }
         let let_go = self.carry(ui, space);

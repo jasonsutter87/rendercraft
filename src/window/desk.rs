@@ -53,6 +53,9 @@ pub(super) struct Desk {
     /// the parts of the settings that are folded, by name
     #[serde(default = "folded")]
     pub(super) folded: Vec<String>,
+    /// lines over the picture at a third and two thirds of it, to compose by
+    #[serde(default)]
+    pub(super) thirds: bool,
 }
 
 /// To begin with: what's hardly ever changed.
@@ -84,7 +87,7 @@ impl Sane for Desk {
 
 impl Default for Desk {
     fn default() -> Desk {
-        Desk { panels: [Panel { place: Place::Last, at: None }; 2], zoom: as_it_is(), live_samples: most_samples(), live_seconds: 0, follow: true, gpu: None, side: true, strip: true, folded: folded() }
+        Desk { panels: [Panel { place: Place::Last, at: None }; 2], zoom: as_it_is(), live_samples: most_samples(), live_seconds: 0, follow: true, gpu: None, side: true, strip: true, folded: folded(), thirds: false }
     }
 }
 
@@ -404,7 +407,7 @@ mod tests {
         let r = Desk { panels: [Panel { place: Place::Hidden, at: None }, d.panels[1]], ..d.clone() }.renewed();
         assert!(!r.side && r.strip && r.panels.iter().all(|p| p.place == Place::Last));
         // and a new one comes back as it was kept
-        let mine = Desk { live_samples: 15, live_seconds: 8, follow: false, ..d };
+        let mine = Desk { live_samples: 15, live_seconds: 8, follow: false, thirds: true, ..d };
         assert_eq!(serde_json::from_str::<Desk>(&serde_json::to_string(&mine).unwrap()).unwrap(), mine);
     }
 
