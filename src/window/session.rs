@@ -25,7 +25,7 @@ impl App {
     /// Opens a model; and `watch`: it's taken in again whenever its file is saved.
     pub(super) fn load_with(&mut self, path: PathBuf, watch: bool) {
         (self.followed, self.changed_there, self.again) = (None, false, None);
-        self.from = Some(path.clone());
+        (self.from, self.whose) = (Some(path.clone()), None);
         if watch {
             self.follow(path.clone(), &self.ctx.clone());
         }
@@ -160,6 +160,7 @@ impl App {
         views.iter().for_each(|v| style::can_write(ctx, &v.0));
         plain.seen(&views[0].1, true).fixtures.iter().for_each(|f| style::can_write(ctx, &f.name));
         self.model = Some(plain);
+        self.whose = self.from.as_deref().and_then(super::told::whose);
         // (what was saved was in the same file the model came from, and is there as it was)
         self.mine = self.keep.as_deref().map(|k| crate::views::read(&crate::views::beside(k))).unwrap_or_default();
         self.mine_kept = self.mine.clone();

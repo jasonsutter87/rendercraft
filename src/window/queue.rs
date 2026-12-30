@@ -88,6 +88,8 @@ impl App {
 
     /// The one being saved is done, and what it made (if it did).
     pub(super) fn job_over(&mut self, made: impl IntoIterator<Item = PathBuf>, trouble: Option<String>) {
+        let made: Vec<PathBuf> = made.into_iter().collect();
+        self.tell_sketchcraft(&made);
         self.queue.saved.extend(made);
         if let Some(what) = trouble {
             // (it is said now, and again when the others are done)
@@ -226,6 +228,30 @@ mod tests {
         let job = pano(&app, "d.html");
         app.enqueue(job);
         assert_eq!(sent(&asks), vec!["d.html"]);
+    }
+
+    /// Saved from the window, a picture of SketchCraft's model is listed for SketchCraft; one of any other model isn't.
+    #[test]
+    fn sketchcraft_is_told_of_a_picture_of_its_model() {
+        let (mut app, _asks, tell) = quiet();
+        let ctx = egui::Context::default();
+        let base = std::env::temp_dir().join(format!("rendercraft-tells-{}", std::process::id()));
+        let at = base.join("com.jasonsutter.sketchcraft/rendercraft/0123456789abcdef");
+        std::fs::create_dir_all(&at).unwrap();
+        app.from = Some(at.join("live.sketchcraft"));
+        let save = |app: &mut App, to: &str| {
+            let job = pano(app, to);
+            app.enqueue(job);
+            tell.send(Tell::Saved(base.join(to))).unwrap();
+            app.listen(&ctx);
+        };
+        save(&mut app, "before.png");
+        assert!(!at.join("pictures.json").exists());
+        app.whose = Some("/me/House.sketchcraft".into());
+        save(&mut app, "after.png");
+        let said = std::fs::read_to_string(at.join("pictures.json")).unwrap();
+        assert!(said.contains("after.png") && said.contains("House.sketchcraft") && !said.contains("before.png"), "{said}");
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

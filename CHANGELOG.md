@@ -11,6 +11,7 @@
 - **Far haze**, a slider under **Daylight**: how much trees, hills and houses far off fade into the air. Turn it down to keep their colors rich. Commands have it as `far_haze`.
 - **Woods and borders** on the Props page: **Put it in the woods** surrounds a house with trees in one click. The **Foreground**, the **Middle** and the **Background** each have a forest, a shrub border or both, with **Density**, **Clumping** and **Size**. Nothing grows on paths or in the house. Commands have it as `woods`.
 - **Thirds**, a switch under **Camera**: lines over the picture to compose by, in the shape that will be saved. They're never in a saved picture or video.
+- **SketchCraft can show what you make of its model.** A picture or film saved here, of a model that came with **Open in RenderCraft**, is listed for SketchCraft, which shows it with that model. Only where the file is gets written down, on this computer. This needs the next SketchCraft.
 
 ## 0.3.3
 
