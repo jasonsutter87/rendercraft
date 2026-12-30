@@ -21,7 +21,7 @@ fn version() -> String {
 
 /// Who pays for the code signing that all our apps share (GitHub Sponsors), kept by hand. SketchCraft, BridgeCraft and SCORMCraft
 /// have the same list, so change all four together. Those who chose to stay private are counted, and never named.
-const SUPPORTERS: [&str; 4] = ["Alvaro Celis", "Clark Wray", "Endi Rabbit", "yangtzu520"];
+const SUPPORTERS: [&str; 5] = ["Alvaro Celis", "Clark Wray", "Endi Rabbit", "yangtzu520", "Evan Witek"];
 const PRIVATE_SUPPORTERS: usize = 3;
 
 pub(super) const WEBSITE: &str = "https://tryrendercraft.com/";
