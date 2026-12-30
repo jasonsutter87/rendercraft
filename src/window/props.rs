@@ -9,6 +9,7 @@ use crate::shapes;
 use crate::style::{self, button, hint, strong, WIDE};
 use crate::trace::placed::{self, Copy};
 use crate::trace::Scene;
+use crate::woods::{Growth, Layer, Wood, WOOD_SIZES};
 use eframe::egui::{self, RichText, Stroke};
 use glam::Vec3;
 use super::lens::Lens;
@@ -371,6 +372,77 @@ impl App {
         }
     }
 
+    /// Trees and shrubs in the layers of the picture: what's in each.
+    fn wood_list(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(12.0);
+        ui.label(RichText::new("Woods and borders").font(strong(15.0)));
+        let mut new = vec![];
+        if self.coats.props.woods.is_empty() && style::says(button(ui, None, "Put it in the woods", false, Some(WIDE)), "Trees behind it, round it and close by, for where the camera is now. Change each layer after that.").clicked() {
+            new.extend(Layer::ALL.map(|l| (l, Growth::Forest)));
+        }
+        for layer in Layer::ALL {
+            ui.horizontal(|ui| {
+                ui.add_sized(egui::vec2(84.0, 28.0), egui::Label::new(layer.name()).halign(egui::Align::Min));
+                for mix in Growth::ALL {
+                    let there = self.coats.props.woods.iter().position(|w| (w.layer, w.mix) == (layer, mix));
+                    // (a short name: the panel is narrow)
+                    let short = if mix == Growth::ShrubBorder { "Shrubs" } else { mix.name() };
+                    let r = ui.selectable_label(there.is_some(), short);
+                    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), there.is_some(), format!("{}: {}", layer.name(), mix.name())));
+                    let says = match layer {
+                        Layer::Foreground => "Close to the camera, at the sides of the picture",
+                        Layer::Middle => "Round what's in the middle of the picture, leaving it to be seen",
+                        Layer::Background => "Behind it",
+                    };
+                    if style::says(r, says).clicked() {
+                        match there {
+                            Some(i) => self.remove_held(Held::Wood(i)),
+                            None => new.push((layer, mix)),
+                        }
+                    }
+                }
+            });
+        }
+        for (layer, mix) in new {
+            let Some(w) = self.seen().map(|s| Wood::new(layer, mix, &self.camera, s)) else { return };
+            self.prop = Some(Held::Wood(self.props().plant(w)));
+            self.prop_click = PropClick::Pick;
+            self.rearranged(false);
+        }
+    }
+
+    /// How a wood is set.
+    pub(super) fn wood_settings(&mut self, ui: &mut egui::Ui, i: usize) {
+        let mut moving = false;
+        let mut again = false;
+        if let Some(w) = self.coats.props.woods.get_mut(i) {
+            let percent = |v: f32| format!("{:.0}%", v * 100.0);
+            ui.push_id(("wood", i), |ui| {
+                moving |= slider(ui, "Density", &mut w.density, 0.0..=1.0, 0.05, percent);
+                let r = ui.scope(|ui| slider(ui, "Clumping", &mut w.clumping, 0.0..=1.0, 0.05, percent));
+                style::says(r.response, "From evenly spread to natural: in groups, with gaps between, of different sizes.");
+                moving |= r.inner;
+                moving |= slider(ui, "Size", &mut w.size, WOOD_SIZES, 0.05, percent);
+                ui.horizontal(|ui| {
+                    if style::says(button(ui, None, "Another way", false, None), "The same planting, arranged differently").clicked() {
+                        w.seed = w.seed.wrapping_add(1);
+                        moving = true;
+                    }
+                    again = style::says(button(ui, None, "For this view", false, None), "Set out again for where the camera is now. It stays where it is otherwise.").clicked();
+                });
+            });
+        }
+        if again {
+            if let Some(w) = self.seen().and_then(|s| Some(self.coats.props.woods.get(i)?.clone().set_out(&self.camera, s))) {
+                self.coats.props.woods[i] = w;
+                moving = true;
+            }
+        }
+        if moving {
+            self.touch(true);
+        }
+    }
+
     /// How a row is set.
     pub(super) fn row_settings(&mut self, ui: &mut egui::Ui, i: usize) {
         let mut moving = false;
@@ -473,6 +545,7 @@ impl App {
             _ => hint(ui, "Pick something in the library, then click where it goes, or drag it into the picture."),
         }
         self.scene_list(ui);
+        self.wood_list(ui);
         let room = self.coats.props.set.len() < MOST_PROPS;
         self.own_list(ui, room);
         if let Some(t) = self.cover_trouble {
@@ -487,7 +560,7 @@ impl App {
     /// How much the plants move in a video. False if there are none.
     pub(super) fn breeze(&mut self, ui: &mut egui::Ui) -> bool {
         let p = &self.coats.props;
-        if p.covers.is_empty() && p.rows.is_empty() && p.lawns.is_empty() && !p.set.iter().any(Prop::grows) {
+        if p.woods.is_empty() && p.covers.is_empty() && p.rows.is_empty() && p.lawns.is_empty() && !p.set.iter().any(Prop::grows) {
             return false;
         }
         if slider(ui, "Breeze", &mut self.coats.props.breeze, 0.0..=1.0, 0.05, |v| if v == 0.0 { "None".into() } else { format!("{:.0}%", v * 100.0) }) {

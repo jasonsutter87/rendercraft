@@ -3,6 +3,7 @@
 
 use crate::cover::{Cover, MOST_COVERS};
 use crate::rows::{Row, MOST_ROWS};
+use crate::woods::{Wood, MOST_WOODS};
 use crate::land::{self, Land, MOST_LANDS};
 use crate::setup::usual;
 use crate::shapes;
@@ -92,6 +93,8 @@ pub struct Props {
     pub rows: Vec<Row>,
     /// hills and mountains
     pub lands: Vec<Land>,
+    /// trees and shrubs over an area, in layers: each layer has one of each mix
+    pub woods: Vec<Wood>,
     /// how much the plants move in a film, 0 (not at all) to 1
     pub breeze: f32,
     /// in a film: how far into it this is (seconds). Not kept.
@@ -99,8 +102,8 @@ pub struct Props {
     pub now: Option<f32>,
 }
 
-/// Lawns, covered surfaces and rows, with the hills they're on, and what grew in them.
-pub type Grown = ((Vec<Lawn>, Vec<Cover>, Vec<Row>, Vec<Land>), Vec<Copy>);
+/// Lawns, covered surfaces, rows and woods, with the hills they're on, and what grew in them.
+pub type Grown = ((Vec<Lawn>, Vec<Cover>, Vec<Row>, Vec<Land>, Vec<Wood>), Vec<Copy>);
 
 fn place(v: Vec3) -> bool {
     v.to_array().into_iter().all(usual)
@@ -114,16 +117,27 @@ impl Props {
         self.covers.extend(more.covers);
         self.rows.extend(more.rows);
         self.lands.extend(more.lands);
+        more.woods.into_iter().for_each(|w| _ = self.plant(w));
         if more.breeze > 0.0 {
             self.breeze = more.breeze;
         }
+    }
+
+    /// Puts a wood in its layer, in place of the same mix there. Which it is.
+    pub fn plant(&mut self, w: Wood) -> usize {
+        let there = self.woods.iter().position(|o| (o.layer, o.mix) == (w.layer, w.mix));
+        match there {
+            Some(i) => self.woods[i] = w,
+            None => self.woods.push(w),
+        }
+        there.unwrap_or(self.woods.len() - 1)
     }
 
     /// Could a person have meant all of it? (A kind that isn't known is kept, not drawn: a later version may have made it.)
     pub fn sane(&self) -> bool {
         let prop = |p: &Prop| p.kind.len() <= 100 && place(p.at) && usual(p.turn) && SIZES.contains(&p.scale) && p.walk.len() <= MOST_STEPS && p.walk.iter().all(|w| place(*w)) && PACES.contains(&p.pace);
         let lawn = |l: &Lawn| place(l.from) && place(l.to) && [l.thick, l.plants].iter().all(|v| (0.0..=1.0).contains(v)) && (0.1..=10.0).contains(&l.tall);
-        (0.0..=1.0).contains(&self.breeze) && self.set.len() <= MOST_PROPS && self.lawns.len() <= MOST_LAWNS && self.set.iter().all(prop) && self.lawns.iter().all(lawn) && self.covers.len() <= MOST_COVERS && self.covers.iter().all(Cover::sane) && self.rows.len() <= MOST_ROWS && self.rows.iter().all(Row::sane) && self.lands.len() <= MOST_LANDS && self.lands.iter().all(Land::sane)
+        self.woods.len() <= MOST_WOODS && self.woods.iter().all(Wood::sane) && (0.0..=1.0).contains(&self.breeze) && self.set.len() <= MOST_PROPS && self.lawns.len() <= MOST_LAWNS && self.set.iter().all(prop) && self.lawns.iter().all(lawn) && self.covers.len() <= MOST_COVERS && self.covers.iter().all(Cover::sane) && self.rows.len() <= MOST_ROWS && self.rows.iter().all(Row::sane) && self.lands.len() <= MOST_LANDS && self.lands.iter().all(Land::sane)
     }
 
     /// Everything there is to draw, in this scene.
@@ -133,7 +147,7 @@ impl Props {
     }
 
     /// The same, each with which it's of: the things in their order, then the lawns, the covered
-    /// surfaces and the rows (each with all that grows in it), and the hills.
+    /// surfaces and the rows (each with all that grows in it), the hills, and the woods.
     pub fn each(&self, s: &Scene) -> Vec<(u32, Copy)> {
         let mut grown = self.grown(s);
         self.sway(grown.iter_mut().map(|c| &mut c.1));
@@ -144,7 +158,7 @@ impl Props {
 
     /// Does any of it move in a film?
     pub fn moves(&self) -> bool {
-        self.set.iter().any(Prop::walks) || self.breeze > 0.0 && (!self.lawns.is_empty() || !self.covers.is_empty() || !self.rows.is_empty() || self.set.iter().any(Prop::grows))
+        self.set.iter().any(Prop::walks) || self.breeze > 0.0 && (!self.woods.is_empty() || !self.lawns.is_empty() || !self.covers.is_empty() || !self.rows.is_empty() || self.set.iter().any(Prop::grows))
     }
 
     /// The same, as it is this far into a film.
@@ -192,14 +206,15 @@ impl Props {
         let after = self.set.len() + self.lawns.len();
         let cover = |(i, c): (usize, &Cover)| c.copies(s, lands).into_iter().map(move |c| ((after + i) as u32, c));
         let row = |(i, r): (usize, &Row)| r.copies(s, lands).into_iter().map(move |c| ((after + self.covers.len() + i) as u32, c));
-        self.lawns.iter().enumerate().flat_map(lawn).chain(self.covers.iter().enumerate().flat_map(cover)).chain(self.rows.iter().enumerate().flat_map(row)).collect()
+        let wood = |(i, w): (usize, &Wood)| w.copies(s, lands).into_iter().map(move |c| ((after + self.covers.len() + self.rows.len() + self.lands.len() + i) as u32, c));
+        self.lawns.iter().enumerate().flat_map(lawn).chain(self.covers.iter().enumerate().flat_map(cover)).chain(self.rows.iter().enumerate().flat_map(row)).chain(self.woods.iter().enumerate().flat_map(wood)).collect()
     }
 
     /// `copies`, with what grew last time in this scene used again if the lawns are the same: finding where grass can stand
     /// takes a while, and a thing that's dragged about is placed anew many times a second.
     pub fn copies_after(&self, s: &Scene, last: &mut Grown) -> Vec<Copy> {
-        if last.0 .0 != self.lawns || last.0 .1 != self.covers || last.0 .2 != self.rows || last.0 .3 != self.lands {
-            *last = ((self.lawns.clone(), self.covers.clone(), self.rows.clone(), self.lands.clone()), self.grown(s).into_iter().map(|c| c.1).collect());
+        if last.0 .0 != self.lawns || last.0 .1 != self.covers || last.0 .2 != self.rows || last.0 .3 != self.lands || last.0 .4 != self.woods {
+            *last = ((self.lawns.clone(), self.covers.clone(), self.rows.clone(), self.lands.clone(), self.woods.clone()), self.grown(s).into_iter().map(|c| c.1).collect());
         }
         let mut grown = last.1.clone();
         self.sway(grown.iter_mut());
@@ -247,7 +262,7 @@ impl Props {
         for c in &self.covers {
             out.extend(s.map_or(vec![], |s| c.stand_in(s, lands)));
         }
-        for c in s.map_or(vec![], |s| self.rows.iter().flat_map(|r| r.stand_ins(s, lands)).collect()) {
+        for c in s.map_or(vec![], |s| self.rows.iter().flat_map(|r| r.stand_ins(s, lands)).chain(self.woods.iter().flat_map(|w| w.stand_ins(s, lands))).collect::<Vec<_>>()) {
             if out.len() > MOST_STAND_INS {
                 break;
             }

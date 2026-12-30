@@ -116,7 +116,8 @@ impl App {
         let wall = on.map_or(f32::MAX, |m| m.0.distance(o));
         let one = self.coats_now().props.hit(o, d).map(|h| (h.0, Held::Prop(h.1)));
         let rows = props.rows.iter().enumerate().filter(|(_, r)| !r.hidden).filter_map(|(i, r)| Some((placed::hit(&r.copies(s, &hills), o, d)?.0, Held::Row(i))));
-        if let Some((_, h)) = one.into_iter().chain(rows).filter(|h| h.0 < wall).min_by(|a, b| a.0.total_cmp(&b.0)) {
+        let woods = props.woods.iter().enumerate().filter(|(_, w)| !w.hidden).filter_map(|(i, w)| Some((placed::hit(&w.copies(s, &hills), o, d)?.0, Held::Wood(i))));
+        if let Some((_, h)) = one.into_iter().chain(rows).chain(woods).filter(|h| h.0 < wall).min_by(|a, b| a.0.total_cmp(&b.0)) {
             return Some(h);
         }
         let (at, _) = on?;

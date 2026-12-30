@@ -21,6 +21,7 @@ pub(super) enum Held {
     Cover(usize),
     Lawn(usize),
     Land(usize),
+    Wood(usize),
     /// a light added by hand
     Lamp(usize),
 }
@@ -46,6 +47,7 @@ impl App {
         all.extend(p.covers.iter().enumerate().map(|(i, c)| (Held::Cover(i), format!("Cover: {}", c.mix.name()))));
         all.extend(p.lawns.iter().enumerate().map(|(i, _)| (Held::Lawn(i), "Grass".into())));
         all.extend(p.lands.iter().enumerate().map(|(i, l)| (Held::Land(i), l.form.name())));
+        all.extend(p.woods.iter().enumerate().map(|(i, w)| (Held::Wood(i), w.name())));
         let count = |n: &str| all.iter().filter(|a| a.1 == n).count();
         let mut names: Vec<String> = all.iter().enumerate().map(|(i, (_, n))| if count(n) > 1 { format!("{n} {}", all[..=i].iter().filter(|a| a.1 == *n).count()) } else { n.clone() }).collect();
         let mut out: Vec<(Held, String)> = all.iter().map(|a| a.0).zip(names.drain(..)).collect();
@@ -63,6 +65,7 @@ impl App {
             Held::Cover(i) => p.covers.get(i).is_some_and(|x| x.hidden),
             Held::Lawn(i) => p.lawns.get(i).is_some_and(|x| x.hidden),
             Held::Land(i) => p.lands.get(i).is_some_and(|x| x.hidden),
+            Held::Wood(i) => p.woods.get(i).is_some_and(|x| x.hidden),
             Held::Lamp(i) => self.dials.own.get(i).is_some_and(|o| !o.dial.on),
         }
     }
@@ -76,6 +79,7 @@ impl App {
             Held::Cover(i) => p.covers.get_mut(i).map(|x| &mut x.hidden),
             Held::Lawn(i) => p.lawns.get_mut(i).map(|x| &mut x.hidden),
             Held::Land(i) => p.lands.get_mut(i).map(|x| &mut x.hidden),
+            Held::Wood(i) => p.woods.get_mut(i).map(|x| &mut x.hidden),
             Held::Lamp(i) => {
                 if let Some(o) = self.dials.own.get_mut(i) {
                     o.dial.on = !to;
@@ -140,6 +144,7 @@ impl App {
             Held::Cover(i) if i < p.covers.len() => _ = p.covers.remove(i),
             Held::Lawn(i) if i < p.lawns.len() => _ = p.lawns.remove(i),
             Held::Land(i) if i < p.lands.len() => _ = p.lands.remove(i),
+            Held::Wood(i) if i < p.woods.len() => _ = p.woods.remove(i),
             Held::Lamp(i) if i < self.dials.own.len() => self.remove_own(i),
             _ => {}
         }
@@ -213,6 +218,7 @@ impl App {
             Held::Cover(i) => self.cover_settings(ui, i),
             Held::Lawn(i) => self.lawn_settings(ui, i),
             Held::Land(i) => self.land_settings(ui, i),
+            Held::Wood(i) => self.wood_settings(ui, i),
             Held::Lamp(i) => {
                 if button(ui, None, "How it shines…", false, Some(WIDE)).clicked() {
                     (self.pick, self.tab, self.reveal) = (Some(Pick::Own(i)), 1, true);
@@ -220,8 +226,8 @@ impl App {
             }
         }
         ui.horizontal(|ui| {
-            // (a surface is only covered once)
-            if !matches!(h, Held::Cover(_)) && style::says(button(ui, None, "Duplicate", false, None), "Another of the same, beside it").clicked() {
+            // (a surface is only covered once, and a layer has one of each)
+            if !matches!(h, Held::Cover(_) | Held::Wood(_)) && style::says(button(ui, None, "Duplicate", false, None), "Another of the same, beside it").clicked() {
                 self.duplicate(h);
             }
             if style::says(button(ui, None, "Remove", false, None), "Or press Delete").clicked() {
@@ -242,8 +248,8 @@ impl App {
             Held::Lawn(i) => p.lawns.get(i).map(|l| (l.from + l.to) * 0.5),
             Held::Land(i) => p.lands.get(i).map(|l| l.at),
             Held::Lamp(i) => self.dials.own.get(i).map(|o| o.at),
-            // (it's where its surface is)
-            Held::Cover(_) => None,
+            // (it's where its surface is, or its layer)
+            Held::Cover(_) | Held::Wood(_) => None,
         };
         let Some(first) = first else { return };
         let mut at = first;
@@ -266,7 +272,7 @@ impl App {
                 Held::Lawn(i) => (p.lawns[i].from, p.lawns[i].to) = (p.lawns[i].from + by, p.lawns[i].to + by),
                 Held::Land(i) => p.lands[i].at += by,
                 Held::Lamp(i) => self.dials.own[i].at += by,
-                Held::Cover(_) => {}
+                Held::Cover(_) | Held::Wood(_) => {}
             }
         }
         let p = &mut self.coats.props;

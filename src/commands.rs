@@ -7,6 +7,7 @@ use crate::props::{Lawn, Prop, Props, SIZES};
 use crate::cover::{Cover, Mix};
 use crate::land::{Form, Land};
 use crate::rows::Row;
+use crate::woods::{Growth, Layer, Wood, WOOD_SIZES};
 use crate::setup::Setup;
 use crate::studio::{self, Stage, Take};
 use crate::trace::{Camera, Card, Coat, Dial, Own, Scene, MOST_OWN, READY};
@@ -211,6 +212,30 @@ fn placed(s: &Scene, a: &LightArgs, there: &[Land]) -> Result<Props> {
     Ok(all)
 }
 
+/// Trees and shrubs over an area, in one layer of the picture.
+#[derive(Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+struct WoodArg {
+    layer: Layer,
+    #[serde(default)]
+    mix: Growth,
+    density: Option<f32>,
+    clumping: Option<f32>,
+    size: Option<f32>,
+    #[serde(default)]
+    seed: u32,
+}
+
+/// (They're set out from where the picture is taken.)
+fn woods(all: &[WoodArg], camera: &Camera, s: &Scene) -> Result<Vec<Wood>> {
+    all.iter().map(|w| {
+        ensure!([w.density, w.clumping, w.size].into_iter().flatten().all(f32::is_finite), "a wood's numbers have to be numbers");
+        let usual = Wood::new(w.layer, w.mix, camera, s);
+        let of = |v: Option<f32>, usual: f32, most: std::ops::RangeInclusive<f32>| v.unwrap_or(usual).clamp(*most.start(), *most.end());
+        Ok(Wood { density: of(w.density, usual.density, 0.0..=1.0), clumping: of(w.clumping, usual.clumping, 0.0..=1.0), size: of(w.size, usual.size, WOOD_SIZES), seed: w.seed, ..usual })
+    }).collect()
+}
+
 /// Plants along a path.
 #[derive(Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
@@ -391,6 +416,7 @@ struct LightArgs {
     props: Vec<PropArg>,
     cover: Vec<CoverArg>,
     rows: Vec<RowArg>,
+    woods: Vec<WoodArg>,
     terrain: Vec<LandArg>,
     grass: Vec<GrassArg>,
     breeze: Option<f32>,
@@ -696,7 +722,8 @@ fn setup_in(scene: &Scene, camera: &Camera, kept: Option<&Setup>, a: &LightArgs,
     }
     let mut coats = kept.map(|k| k.coats.clone()).unwrap_or_default();
     ensure!(coats.decals.len() + a.decals.len() <= crate::trace::MOST_DECALS, "not more than {} decals", crate::trace::MOST_DECALS);
-    let new = placed(scene, a, &coats.props.lands)?;
+    let mut new = placed(scene, a, &coats.props.lands)?;
+    new.woods = woods(&a.woods, camera, scene)?;
     coats.props.add(new);
     ensure!(coats.props.sane(), "that's more than a scene can have in it");
     for d in &a.decals {
@@ -1485,6 +1512,14 @@ pub fn catalog() -> Value {
         "focus": number("how far from the camera is sharp, in meters (what it looks at, if not said). The picture is sharp there and soft in front and behind, if there's any blur"),
     });
     let air = json!({
+        "woods": { "type": "array", "description": "trees and shrubs over an area, set out from where the camera is: they grow on open ground, lawns and soil, not on paths or in the house. One of each mix in each layer", "items": { "type": "object", "required": ["layer"], "additionalProperties": false, "properties": {
+            "layer": { "type": "string", "enum": ["foreground", "middle", "background"], "description": "foreground: close to the camera, at the sides of the picture; middle: round what it looks at; background: behind that" },
+            "mix": { "type": "string", "enum": ["forest", "shrub_border"], "description": "forest (if not said): mixed trees with shrubs under them; shrub_border: shrubs and grasses" },
+            "density": number("0 (a few) to 1 (as many as there's room for)"),
+            "clumping": number("0 (evenly) to 1 (in groups, with gaps, of different sizes); 0.5 if not said"),
+            "size": number("1 is life size (0.3 to 2)"),
+            "seed": { "type": "integer", "minimum": 0, "description": "another number, another arrangement" },
+        } } },
         "far_haze": number("0 to 100: how much things far off fade into the air (100 as usual)"),
     });
     let light = json!({
@@ -1714,7 +1749,7 @@ mod tests {
         vec![
             json!({ "cmd": "open_model", "model": "scene/room.sketchcraft" }),
             json!({ "cmd": "scene_info", "model": "scene/room.sketchcraft" }),
-            json!({ "cmd": "render_picture", "model": "m.sketchcraft", "view": "Sofa", "materials": [{ "name": "fabric", "ready": "Walnut", "color": "#ff8800" }], "eye": [1, 2, 3], "blur": 40, "focus": 2.5, "size": [64, 36], "samples": 1, "time": "dusk", "cover": [{ "at": [1, 2, 0], "mix": "forest", "seed": 3 }], "terrain": [{ "form": "mountain", "at": [0, 900, 0] }], "rows": [{ "path": [[0, 0, 0], [9, 0, 0]], "kinds": ["tree-pine"], "spacing": 3 }], "sky": "sky.hdr", "sky_turn": 90, "sky_behind": 0.5, "lights": [{ "name": "Lamp", "on": false }], "date": "2026-06-21", "clock": "15:30", "image": true }),
+            json!({ "cmd": "render_picture", "model": "m.sketchcraft", "view": "Sofa", "materials": [{ "name": "fabric", "ready": "Walnut", "color": "#ff8800" }], "eye": [1, 2, 3], "blur": 40, "focus": 2.5, "size": [64, 36], "samples": 1, "time": "dusk", "cover": [{ "at": [1, 2, 0], "mix": "forest", "seed": 3 }], "terrain": [{ "form": "mountain", "at": [0, 900, 0] }], "rows": [{ "path": [[0, 0, 0], [9, 0, 0]], "kinds": ["tree-pine"], "spacing": 3 }], "woods": [{ "layer": "background", "mix": "forest", "density": 0.6, "clumping": 0.5, "size": 1, "seed": 2 }], "sky": "sky.hdr", "sky_turn": 90, "sky_behind": 0.5, "lights": [{ "name": "Lamp", "on": false }], "date": "2026-06-21", "clock": "15:30", "image": true }),
             json!({ "cmd": "save_scene", "model": "scene/room.sketchcraft", "save_to": "a.rendercraft", "haze": 20, "far_haze": 25, "with_model": false }),
             json!({ "cmd": "make_film", "model": "m.sketchcraft", "save_to": "f.mp4", "seconds": 2, "move": "push-in", "ease": "soft", "fps": 30, "camera_points": [{ "at": 0 }] }),
             json!({ "cmd": "make_walkthrough", "model": "m.sketchcraft", "save_to": "w.html", "views": ["all", "Sofa"], "places": [{ "eye": [1, 2, 1.6], "name": "Hall" }], "height": 512, "samples": 4, "time": "dusk" }),
