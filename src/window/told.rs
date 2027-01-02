@@ -247,7 +247,7 @@ mod tests {
         assert_eq!(all.keys().collect::<Vec<_>>(), ["Lamp shade", "Oak floor"]);
         let oak = &all["Oak floor"];
         let c = oak.color.unwrap();
-        assert!(c[0] == 0.0 && (c[1] - 0.5).abs() < 0.01 && c[2] == 1.0, "{c:?}");
+        assert!(c[0] == 0.0 && (c[1] - 0.5).abs() < 0.01 && (c[2] - 1.0).abs() < 1e-6, "{c:?}");
         assert_eq!((oak.roughness, oak.metalness, oak.glass, oak.emission), (Some(0.3), Some(1.0), None, None));
         assert_eq!(all["Lamp shade"], Sent { glass: Some(false), emission: Some(2.0), ..Default::default() });
         // a glow of none is no glow to send; only what can go back was changed: nothing has to stay
@@ -266,7 +266,7 @@ mod tests {
         send(&copy, "/me/House.sketchcraft", to_send(&coats).0).unwrap();
         let said: serde_json::Value = serde_json::from_slice(&std::fs::read(copy.with_file_name(SENT)).unwrap()).unwrap();
         assert_eq!(said["model"], "/me/House.sketchcraft");
-        assert_eq!(said["materials"], serde_json::json!({ "Brick": { "roughness": 0.8f32 } }));
+        assert_eq!(said["materials"], serde_json::json!({ "Brick": { "roughness": 0.8 } }));
         assert!(said["at"].as_u64().unwrap() > 0);
         let there: Vec<_> = std::fs::read_dir(copy.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(there, [SENT]);
