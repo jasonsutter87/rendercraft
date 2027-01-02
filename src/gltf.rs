@@ -107,7 +107,7 @@ impl<'a> File<'a> {
     }
 }
 
-fn srgb(x: f32) -> f32 {
+pub(crate) fn srgb(x: f32) -> f32 {
     if x <= 0.0031308 { x * 12.92 } else { 1.055 * x.powf(1.0 / 2.4) - 0.055 }
 }
 
