@@ -380,6 +380,10 @@ mod tests {
     fn what_nobody_could_have_meant_is_not_sane() {
         let w = Wood::new(Layer::Middle, Growth::Forest, &camera(), &yard());
         assert!(w.sane() && !Wood { density: 2.0, ..w.clone() }.sane() && !Wood { eye: Vec3::NAN, ..w.clone() }.sane() && !Wood { size: 0.0, ..w.clone() }.sane());
-        assert!(Wood { hidden: true, ..w }.plants(&yard(), &[]).is_empty());
+        assert!(Wood { hidden: true, ..w.clone() }.plants(&yard(), &[]).is_empty());
+        // one mix is in a layer once, as planting leaves it: a file that says it twice makes it twice the work
+        let with = |woods: Vec<Wood>| crate::props::Props { woods, ..Default::default() }.sane();
+        assert!(with(vec![w.clone(), Wood { layer: Layer::Background, ..w.clone() }]));
+        assert!(!with(vec![w.clone(), Wood { density: 1.0, ..w }]));
     }
 }

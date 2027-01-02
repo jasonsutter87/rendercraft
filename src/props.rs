@@ -137,7 +137,7 @@ impl Props {
     pub fn sane(&self) -> bool {
         let prop = |p: &Prop| p.kind.len() <= 100 && place(p.at) && usual(p.turn) && SIZES.contains(&p.scale) && p.walk.len() <= MOST_STEPS && p.walk.iter().all(|w| place(*w)) && PACES.contains(&p.pace);
         let lawn = |l: &Lawn| place(l.from) && place(l.to) && [l.thick, l.plants].iter().all(|v| (0.0..=1.0).contains(v)) && (0.1..=10.0).contains(&l.tall);
-        self.woods.len() <= MOST_WOODS && self.woods.iter().all(Wood::sane) && (0.0..=1.0).contains(&self.breeze) && self.set.len() <= MOST_PROPS && self.lawns.len() <= MOST_LAWNS && self.set.iter().all(prop) && self.lawns.iter().all(lawn) && self.covers.len() <= MOST_COVERS && self.covers.iter().all(Cover::sane) && self.rows.len() <= MOST_ROWS && self.rows.iter().all(Row::sane) && self.lands.len() <= MOST_LANDS && self.lands.iter().all(Land::sane)
+        self.woods.len() <= MOST_WOODS && self.woods.iter().all(Wood::sane) && self.woods.iter().enumerate().all(|(i, w)| self.woods[..i].iter().all(|o| (o.layer, o.mix) != (w.layer, w.mix))) && (0.0..=1.0).contains(&self.breeze) && self.set.len() <= MOST_PROPS && self.lawns.len() <= MOST_LAWNS && self.set.iter().all(prop) && self.lawns.iter().all(lawn) && self.covers.len() <= MOST_COVERS && self.covers.iter().all(Cover::sane) && self.rows.len() <= MOST_ROWS && self.rows.iter().all(Row::sane) && self.lands.len() <= MOST_LANDS && self.lands.iter().all(Land::sane)
     }
 
     /// Everything there is to draw, in this scene.

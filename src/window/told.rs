@@ -24,6 +24,8 @@ const SENT: &str = "materials.json";
 /// The newest that are listed, of all models together.
 const MOST: usize = 500;
 const BIGGEST: u64 = 4 << 20;
+/// The longest a model's place may be, in bytes (Windows allows 32767 characters at most)
+const MOST_SAID: usize = 32 << 10;
 /// What SketchCraft can show. (A web page to walk about in is neither.)
 const KINDS: &[&str] = &["png", "jpg", "jpeg", "mp4", "gif"];
 
@@ -51,8 +53,18 @@ pub(super) fn whose(from: &Path) -> Option<String> {
     if !super::back::is_copy(from) {
         return None;
     }
-    let said = crate::safe::read_text(&from.with_file_name(MODEL), 64 << 10).ok()?;
-    serde_json::from_str::<Whose>(&said).ok()?.model.filter(|m| !m.is_empty())
+    let said = read_own(&from.with_file_name(MODEL), 64 << 10)?;
+    // (what it says is only ever written back, but it's for SketchCraft to read: a file's place, no more)
+    serde_json::from_str::<Whose>(&said).ok()?.model.filter(|m| !m.is_empty() && m.len() <= MOST_SAID && !m.chars().any(char::is_control))
+}
+
+/// What is in a file beside the copy, if it's one of its own: one that leads elsewhere isn't read.
+fn read_own(at: &Path, most: u64) -> Option<String> {
+    let linked = std::fs::symlink_metadata(at).ok()?.file_type().is_symlink();
+    if linked {
+        return None;
+    }
+    crate::safe::read_text(at, most).ok()
 }
 
 /// Adds what was made to the list beside the copy. One that's saved over is listed once, as the new one.
@@ -63,7 +75,7 @@ fn add(from: &Path, model: &str, made: &[PathBuf]) -> Result<()> {
     }
     let to = from.with_file_name(LIST);
     // (a list that can't be read is begun again: the pictures themselves are where they were saved)
-    let mut list: List = crate::safe::read_text(&to, BIGGEST).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let mut list: List = read_own(&to, BIGGEST).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     list.pictures.retain(|p| !new.contains(&p.file));
     let at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
     list.pictures.extend(new.into_iter().map(|file| Made { model: model.into(), file, at }));
@@ -197,7 +209,8 @@ mod tests {
         assert_eq!(whose(&copy), None);
         says(r#"{"model": "/me/House.sketchcraft"}"#);
         assert_eq!(whose(&copy).as_deref(), Some("/me/House.sketchcraft"));
-        for odd in [r#"{"model": null}"#, r#"{"model": ""}"#, "{}", "not json"] {
+        let long = format!(r#"{{"model": "/{}"}}"#, "a".repeat(MOST_SAID));
+        for odd in [r#"{"model": null}"#, r#"{"model": ""}"#, "{}", "not json", r#"{"model": "/me/a\u001b[2Jb"}"#, &long] {
             says(odd);
             assert_eq!(whose(&copy), None, "{odd}");
         }
@@ -230,6 +243,25 @@ mod tests {
         std::fs::remove_file(copy.with_file_name(LIST)).unwrap();
         add(&copy, &shed, &[base.join("walk.html")]).unwrap();
         assert!(!copy.with_file_name(LIST).exists());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_beside_the_copy_that_leads_elsewhere_is_not_read() {
+        let (base, copy) = copy("linked");
+        let (elsewhere, other) = (base.join("elsewhere.json"), base.join("other.png"));
+        std::fs::write(&elsewhere, serde_json::to_vec(&List { pictures: vec![Made { model: "/me/x".into(), file: other.clone(), at: 1 }] }).unwrap()).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, copy.with_file_name(LIST)).unwrap();
+        std::fs::write(base.join("says.json"), r#"{"model": "/me/House.sketchcraft"}"#).unwrap();
+        std::os::unix::fs::symlink(base.join("says.json"), copy.with_file_name(MODEL)).unwrap();
+        assert_eq!(whose(&copy), None);
+        let a = base.join("a.png");
+        add(&copy, "/me/House.sketchcraft", &[a.clone()]).unwrap();
+        // the list is begun again in its own place, and what the link led to is as it was
+        assert!(!std::fs::symlink_metadata(copy.with_file_name(LIST)).unwrap().file_type().is_symlink());
+        assert_eq!(list(&copy).iter().map(|p| p.file.clone()).collect::<Vec<_>>(), [a]);
+        assert_eq!(serde_json::from_slice::<List>(&std::fs::read(&elsewhere).unwrap()).unwrap().pictures[0].file, other);
         std::fs::remove_dir_all(&base).unwrap();
     }
 
