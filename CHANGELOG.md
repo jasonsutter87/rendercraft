@@ -12,6 +12,7 @@
 - **Woods and borders** on the Props page: **Put it in the woods** surrounds a house with trees in one click. The **Foreground**, the **Middle** and the **Background** each have a forest, a shrub border or both, with **Density**, **Clumping** and **Size**. Nothing grows on paths or in the house. Commands have it as `woods`.
 - **Thirds**, a switch under **Camera**: lines over the picture to compose by, in the shape that will be saved. They're never in a saved picture or video.
 - **SketchCraft can show what you make of its model.** A picture or film saved here, of a model that came with **Open in RenderCraft**, is listed for SketchCraft, which shows it with that model. Only where the file is gets written down, on this computer. This needs the next SketchCraft.
+- **Send materials to SketchCraft**, in the Edit menu: the colors, finish, metal, glass and glow you changed here go back to the model in SketchCraft, which shows what would change and makes it one step you can undo, only after you say yes. Nothing is written to the model's file from here. Water, glass that bends light and names you gave stay here. This needs the next SketchCraft.
 
 ## 0.3.3
 

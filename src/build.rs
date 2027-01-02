@@ -97,7 +97,7 @@ struct Lay {
 }
 
 /// The glow of a lamp's material, beside the light the sky gives.
-const GLOW: f32 = 20.0;
+pub(crate) const GLOW: f32 = 20.0;
 /// The glow of what is only called a light: a downlight, a strip of LEDs.
 const FITTING: f32 = 5.0;
 
